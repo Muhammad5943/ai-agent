@@ -1,0 +1,77 @@
+import streamlit as st
+import base64
+
+def render_file_uploader() -> tuple[list[dict], list[dict]]:
+    """
+    Menampilkan file uploader dan memproses file gambar/teks yang diunggah.
+    Mengembalikan tuple (attached_images, attached_text_files).
+    """
+    st.markdown("---")
+    upload_cols = st.columns([3, 1])
+    with upload_cols[0]:
+        uploaded_files = st.file_uploader(
+            "📎 Lampirkan File (Gambar untuk multimodal, atau file teks)",
+            type=["png", "jpg", "jpeg", "gif", "webp", "txt", "py", "js", "md", "json"],
+            accept_multiple_files=True,
+            help="Upload gambar untuk analisis vision, atau file teks untuk dibaca AI"
+        )
+    
+    attached_images = []
+    attached_text_files = []
+    
+    if uploaded_files:
+        for uploaded_file in uploaded_files:
+            file_type = uploaded_file.type
+            file_bytes = uploaded_file.getvalue()
+            
+            if file_type.startswith("image/"):
+                # Encode image to base64 for multimodal
+                base64_image = base64.b64encode(file_bytes).decode('utf-8')
+                mime_type = file_type
+                attached_images.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{mime_type};base64,{base64_image}"
+                    }
+                })
+                st.image(uploaded_file, caption=f"📷 {uploaded_file.name}", width=200)
+            else:
+                # Text file - read content
+                try:
+                    text_content = file_bytes.decode('utf-8', errors='ignore')
+                    attached_text_files.append({
+                        "name": uploaded_file.name,
+                        "content": text_content
+                    })
+                    with st.expander(f"📄 {uploaded_file.name}"):
+                        st.code(text_content[:1000] + ("..." if len(text_content) > 1000 else ""), language="text")
+                except Exception:
+                    st.warning(f"Tidak dapat membaca {uploaded_file.name}")
+                    
+    st.markdown("---")
+    return attached_images, attached_text_files
+
+def render_chat_history(messages: list[dict]):
+    """
+    Menampilkan seluruh riwayat percakapan.
+    """
+    for msg in messages:
+        role = msg["role"]
+        # Skip system messages in UI
+        if role == "system":
+            continue
+            
+        content = msg.get("content", "")
+        
+        # Sembunyikan tool response / internal messages dari rendering chat utama
+        if role == "tool":
+            continue
+            
+        if role == "user":
+            if isinstance(content, list):
+                text_parts = [p["text"] for p in content if p.get("type") == "text"]
+                st.chat_message("user").write("\n".join(text_parts))
+            else:
+                st.chat_message("user").write(content)
+        elif role == "assistant" and content:
+            st.chat_message("assistant").write(content)
