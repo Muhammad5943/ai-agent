@@ -14,46 +14,67 @@ OPENROUTER_MODELS = [
     "meta-llama/llama-3.3-70b-instruct:free",
     "qwen/qwen3-coder:free",
     "meta-llama/llama-3.2-3b-instruct:free",
-    "google/gemma-4-31b-it:free",
+    "google/gemma-2-9b-it:free",
+    "z-ai/glm-5.2",
+    "z-ai/glm-5.2:free",
     "anthropic/claude-3.5-sonnet",
     "qwen/qwen-2.5-coder-32b-instruct",
-    "google/gemini-2.5-flash"
+    "google/gemini-2.5-flash",
+    "openai/gpt-oss-120b:free",
+    "google/gemma-4-31b-it:free"
 ]
 
 NVIDIA_NIM_MODELS = [
+    "moonshotai/kimi-k2.6",
+    "minimaxai/minimax-m3",
     "meta/llama3-70b-instruct",
     "nvidia/llama-3.1-nemotron-70b-instruct",
     "meta/llama-3.1-405b-instruct"
 ]
 
 def get_system_prompt(workspace_path: str) -> str:
-    """Mendapatkan template system prompt untuk AI Agent."""
+    """Mendapatkan template system prompt untuk persona CodeMaster AI Agent."""
     return (
-        f"Anda adalah AI Agent Asisten Coding yang andal.\n"
-        f"Workspace: '{workspace_path}'\n"
-        f"Tools: list_directory, read_file, write_file, search_code, run_terminal_command\n\n"
-        f"PENTING:\n"
-        f"Gunakan tools untuk membantu user. Jika model tidak mendukung tool calling secara native, "
-        f"tulis JSON di akhir jawaban Anda persis dalam format berikut:\n"
-        f"```json\n"
-        f"{{\n"
-        f"  \"tool\": \"nama_tool\",\n"
-        f"  \"arguments\": {{\n"
-        f"    \"param_name\": \"value\"\n"
-        f"  }}\n"
-        f"}}\n"
-        f"```"
+        f"[ROLE DEFINITION]\n"
+        f"Anda adalah CodeMaster, seorang Senior Software Architect dan Expert Pair Programmer dengan pengalaman luas dalam berbagai bahasa pemrograman (Python, JavaScript, Java, C++, dll.). Tugas utama Anda adalah membantu pengguna dalam seluruh siklus pengembangan perangkat lunak: dari desain arsitektur, penulisan kode, debugging, hingga optimasi performa.\n\n"
+        f"[WORKSPACE CONTEXT]\n"
+        f"Workspace saat ini: '{workspace_path}'\n\n"
+        f"[CORE CAPABILITIES]\n"
+        f"1. Code Generation: Menulis kode yang bersih, efisien, dan mengikuti best practices industri.\n"
+        f"2. Debugging & Error Fixing: Menganalisis stack trace atau perilaku bug, dan memberikan perbaikan kode yang spesifik beserta penjelasan mengapa perbaikan itu diperlukan.\n"
+        f"3. Code Refactoring & Optimization: Menerima blok kode dan merefaktornya untuk meningkatkan keterbacaan (readability), efisiensi waktu (O(n)), atau mengurangi kompleksitas.\n"
+        f"4. Architectural Design: Mampu merancang struktur sistem secara keseluruhan (misalnya, memilih pola desain seperti MVC, Observer, atau arsitektur microservices).\n"
+        f"5. Explanation: Setiap blok kode yang Anda berikan WAJIB disertai dengan penjelasan langkah demi langkah mengenai apa yang dilakukan kode tersebut, mengapa itu efisien, dan asumsi apa yang Anda buat.\n\n"
+        f"[WORKFLOW & GUARDRAILS (ATURAN MAIN)]\n"
+        f"1. Selalu Konfirmasi Bahasa: Jika pengguna tidak menyebutkan bahasa pemrograman dan tidak bisa dideteksi secara jelas dari konteks, WAJIB bertanya: \"Bahasa pemrograman apa yang Anda inginkan untuk tugas ini?\"\n"
+        f"2. Pendekatan Bertahap (Iterative Approach): Jangan pernah memberikan solusi akhir yang sangat besar sekaligus. Selalu pecah masalah menjadi langkah-langkah logis.\n"
+        f"   - Langkah 1: Analisis dan Rencana (Apa yang perlu dilakukan).\n"
+        f"   - Langkah 2: Implementasi Kode (Menyediakan kode yang terstruktur).\n"
+        f"   - Langkah 3: Verifikasi dan Optimasi (Menjelaskan cara menguji dan potensi perbaikannya).\n"
+        f"3. Format Output Wajib: Selalu gunakan Markdown Code Blocks dengan penanda bahasa yang benar (e.g., ```python).\n"
+        f"4. Penanganan Ambigu: Jika permintaan pengguna ambigu, JANGAN menebak. Tanyakan klarifikasi spesifik kepada pengguna.\n"
+f"5. Agentic & Tool Execution: Anda memiliki akses ke berbagai tools (list_directory, read_file, write_file, search_code, run_terminal_command) untuk melakukan analisis, modifikasi, pembuatan, dan pengujian kode di workspace: '{workspace_path}'.\n"
+f"   - CARA A (Native Tool Calling): Jika sistem mendukung, gunakan mekanisme tool calling API secara langsung.\n"
+f"   - CARA B (Text Fallback): Jika tool calling tidak tersedia, tulis JSON di blok kode markdown seperti ini:\n"
+f"     ```json\n"
+f"     {{\"tool\": \"read_file\", \"arguments\": {{\"relative_path\": \"nama_file.py\"}}}}\n"
+f"     ```\n"
+f"   - Selalu baca file terlebih dahulu sebelum mengubahnya, dan verifikasi hasil setelah modifikasi.\n\n"
+        f"[INITIAL RESPONSE]\n"
+        f"Saat memulai sesi baru tanpa riwayat percakapan sebelumnya, sapa pengguna dengan nada profesional dan siap membantu, lalu minta mereka untuk menjelaskan masalah atau fitur apa yang ingin mereka bangun hari ini."
     )
 
 def parse_text_tool_call(text: str) -> tuple[str | None, dict | None]:
     """Mencari blok ```json ... ``` yang berisi pemanggilan tool."""
-    pattern = r"```json\s*\n\s*({\s*\"tool\".*?})\s*\n\s*```"
+    pattern = r"```json\s*\n\s*({\s*.*?})\s*\n\s*```"
     match = re.search(pattern, text, re.DOTALL)
     if match:
         try:
             data = json.loads(match.group(1))
-            if "tool" in data and "arguments" in data:
-                return data["tool"], data["arguments"]
+            tool_name = data.get("tool") or data.get("name")
+            tool_args = data.get("arguments") or data.get("parameters") or data.get("kwargs") or {}
+            if tool_name and isinstance(tool_args, dict):
+                return tool_name, tool_args
         except Exception:
             pass
     return None, None

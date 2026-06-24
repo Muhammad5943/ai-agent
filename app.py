@@ -88,14 +88,14 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
     
     # 11. Run agent process in assistant message bubble
     with st.chat_message("assistant"):
-        response_container = st.empty()
+        response_container = [st.empty()]
         current_text = [""]
         active_status = [None]
         
         # Callbacks implementation
         def on_chunk(delta):
             current_text[0] += delta
-            response_container.markdown(current_text[0])
+            response_container[0].markdown(current_text[0])
             
         def on_tool_start(name, args):
             active_status[0] = st.status(f"🔧 Menjalankan: {name}")
@@ -106,8 +106,7 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
                 active_status[0].update(label=f"✅ Selesai: {name}", state="complete")
             # Shift response container down so text generated after the tool 
             # renders below the status widget.
-            nonlocal response_container
-            response_container = st.empty()
+            response_container[0] = st.empty()
             current_text[0] = ""
             
         try:
@@ -127,7 +126,7 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
             
         except Exception as e:
             error_msg = f"⚠️ Error: {str(e)}"
-            response_container.error(error_msg)
+            response_container[0].error(error_msg)
             st.session_state.messages.append({"role": "assistant", "content": error_msg})
 
 # Footer

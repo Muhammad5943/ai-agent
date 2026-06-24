@@ -100,7 +100,21 @@ def render_sidebar(ollama_provider) -> dict:
                 except Exception as e:
                     st.error(f"Gagal membuat folder: {str(e)}")
         else:
-            st.caption(f"Status: ✅ Terhubung ({workspace_path})")
+            st.caption(f"Status: ✅ Terhubung")
+            
+            # Show quick file browser
+            with st.expander("📂 Lihat File di Workspace"):
+                try:
+                    files = os.listdir(workspace_path)
+                    files.sort()
+                    for f in files[:20]:  # Show max 20 files
+                        fpath = os.path.join(workspace_path, f)
+                        emoji = "📁" if os.path.isdir(fpath) else "📄"
+                        st.caption(f"{emoji} {f}")
+                    if len(files) > 20:
+                        st.caption(f"... dan {len(files)-20} file lainnya")
+                except Exception as e:
+                    st.error(f"Error membaca folder: {e}")
         
         # Multimodal support indicator
         st.markdown("---")

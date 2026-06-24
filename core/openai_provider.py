@@ -2,6 +2,29 @@ import json
 from openai import OpenAI
 from core.llm_provider import LLMProvider
 
+def sanitize_messages_for_fallback(messages: list[dict]) -> list[dict]:
+    """Mengubah format pesan agar aman digunakan pada model tanpa dukungan vision/tools."""
+    clean_msgs = []
+    for m in messages:
+        if m.get("role") == "tool":
+            clean_msgs.append({
+                "role": "user",
+                "content": f"[Tool Result]:\n{m.get('content', '')}"
+            })
+            continue
+            
+        new_msg = {"role": m.get("role", "user")}
+        content = m.get("content", "")
+        
+        if isinstance(content, list):
+            text_parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+            new_msg["content"] = "\n".join(text_parts)
+        else:
+            new_msg["content"] = str(content)
+            
+        clean_msgs.append(new_msg)
+    return clean_msgs
+
 class OpenAIProvider(LLMProvider):
     def __init__(self, base_url: str, api_key: str, provider_name: str = "OpenRouter"):
         self.provider_name = provider_name
@@ -31,10 +54,11 @@ class OpenAIProvider(LLMProvider):
                 )
             except Exception as e:
                 err_str = str(e).lower()
-                if "tool" in err_str or "function" in err_str or "400" in err_str:
+                if "tool" in err_str or "function" in err_str or "400" in err_str or "image" in err_str or "vision" in err_str:
+                    fallback_msgs = sanitize_messages_for_fallback(messages)
                     response = self.client.chat.completions.create(
                         model=model,
-                        messages=messages,
+                        messages=fallback_msgs,
                         temperature=temperature,
                         max_tokens=max_tokens
                     )
@@ -74,10 +98,11 @@ class OpenAIProvider(LLMProvider):
                 )
             except Exception as e:
                 err_str = str(e).lower()
-                if "tool" in err_str or "function" in err_str or "400" in err_str:
+                if "tool" in err_str or "function" in err_str or "400" in err_str or "image" in err_str or "vision" in err_str:
+                    fallback_msgs = sanitize_messages_for_fallback(messages)
                     stream = self.client.chat.completions.create(
                         model=model,
-                        messages=messages,
+                        messages=fallback_msgs,
                         temperature=temperature,
                         max_tokens=max_tokens,
                         stream=True

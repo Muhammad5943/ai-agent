@@ -32,7 +32,7 @@ class ListDirectoryTool(BaseTool):
         }
         
     def execute(self, workspace_path: str, **kwargs) -> str:
-        relative_path = kwargs.get("relative_path", ".")
+        relative_path = kwargs.get("relative_path") or kwargs.get("path") or kwargs.get("dir_path") or kwargs.get("directory") or "."
         try:
             target_dir = validate_path(workspace_path, relative_path)
             
@@ -75,17 +75,32 @@ class ReadFileTool(BaseTool):
         }
         
     def execute(self, workspace_path: str, **kwargs) -> str:
-        relative_path = kwargs.get("relative_path")
+        relative_path = kwargs.get("relative_path") or kwargs.get("path") or kwargs.get("file_path") or kwargs.get("file")
         if not relative_path:
             return "Error: parameter 'relative_path' wajib diisi."
         try:
-            target_file = validate_path(workspace_path, relative_path)
+            # Validate and resolve path
+            workspace_abs = os.path.abspath(os.path.expanduser(workspace_path))
+            target_file = os.path.abspath(os.path.join(workspace_abs, relative_path))
+            
+            # Security check - prevent directory traversal
+            if not target_file.startswith(workspace_abs):
+                return f"Error: Akses di luar direktori workspace tidak diperbolehkan. Workspace: {workspace_abs}"
             
             if not os.path.exists(target_file):
-                return f"Error: File '{relative_path}' tidak ditemukan."
+                # List available files to help user
+                available = []
+                try:
+                    for f in os.listdir(workspace_abs):
+                        if os.path.isfile(os.path.join(workspace_abs, f)):
+                            available.append(f)
+                except:
+                    pass
+                hint = f" File yang tersedia: {', '.join(available[:10])}" if available else ""
+                return f"Error: File '{relative_path}' tidak ditemukan di {workspace_abs}.{hint}"
                 
             if os.path.isdir(target_file):
-                return f"Error: '{relative_path}' adalah direktori, bukan file."
+                return f"Error: '{relative_path}' adalah direktori, bukan file. Gunakan list_directory untuk melihat isinya."
             
             # Check file size (limit 5MB)
             file_size = os.path.getsize(target_file)
@@ -95,8 +110,6 @@ class ReadFileTool(BaseTool):
             with open(target_file, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
             return content
-        except ValueError as ve:
-            return f"Error: {str(ve)}"
         except Exception as e:
             return f"Error: Gagal membaca file: {str(e)}"
 
@@ -127,8 +140,8 @@ class WriteFileTool(BaseTool):
         }
         
     def execute(self, workspace_path: str, **kwargs) -> str:
-        relative_path = kwargs.get("relative_path")
-        content = kwargs.get("content")
+        relative_path = kwargs.get("relative_path") or kwargs.get("path") or kwargs.get("file_path") or kwargs.get("file")
+        content = kwargs.get("content") or kwargs.get("code") or kwargs.get("text")
         if not relative_path or content is None:
             return "Error: parameter 'relative_path' dan 'content' wajib diisi."
         try:
