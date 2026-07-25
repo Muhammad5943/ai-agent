@@ -1,0 +1,85 @@
+"""AI Agent - Main Entry"""
+import asyncio
+from agent_core import get_agent
+from agentic_tools import get_tools
+
+class Agent:
+    def __init__(self, ws=".", mem=".memory"):
+        c = get_agent(mem)
+        self.learner, self.reasoner, self.planner = c["learner"], c["reasoner"], c["planner"]
+        f, e = get_tools(ws)
+        self.files, self.executor = f, e
+        self.ws = ws
+    
+    # Deep Learning
+    def learn(self, i, o, c=None): return self.learner.learn(i, o, c)
+    def predict(self, d): return self.learner.predict(d)
+    def add_knowledge(self, s, p, o, c=1.0): return self.learner.update_knowledge(s, p, o, c)
+    
+    # Reasoning
+    async def reason(self, q, t="hybrid", c=None): return await self.reasoner.reason(q, c, t)
+    async def analyze(self, d): return await self.reason(f"Analyze: {str(d)[:200]}")
+    
+    # Planning
+    async def plan(self, g, c=None): return await self.planner.create_plan(g, c)
+    async def execute_plan(self, p, e=None): return await self.planner.execute_plan(p, e)
+    def get_plan(self, p): return self.planner.get_plan(p)
+    def list_plans(self): return self.planner.list_plans()
+    
+    # Agentic Code
+    def read(self, p): return self.files.read(p)
+    def write(self, p, c, b=True): return self.files.write(p, c, b)
+    def edit(self, p, f, r, rx=False): return self.files.edit(p, f, r, rx)
+    def delete(self, p, b=True): return self.files.delete(p, b)
+    def search(self, pat, p="."): return self.files.search(pat, p)
+    def grep(self, pat, p="."): return self.files.grep(pat, p)
+    async def run_code(self, l, c, t=30): return await self.executor.run(l, c, t)
+    
+    # Project Analysis
+    async def analyze_project(self):
+        files = self.search("*")["matches"]
+        py = [f for f in files if f.endswith(".py")]
+        analysis = {"total": len(files), "python": len(py), "sample": files[:10]}
+        r = await self.reason(f"Analyze: {analysis}")
+        analysis["insights"] = r.get("conclusion", "")
+        return analysis
+
+async def demo():
+    print("="*50 + "AI AGENT DEMO" + "="*50)
+    a = Agent()
+    
+    print("1. DEEP LEARNING")
+    a.learn("API endpoint", "FastAPI with auth")
+    a.learn("database", "PostgreSQL")
+    print(f"   Learned patterns: {len(a.learner.patterns)}")
+    print(f"   Prediction: {a.predict('web API')}")
+    
+    print("2. REASONING")
+    r = await a.reason("Best architecture?")
+    print(f"   {r['conclusion'][:50]}...")
+    print(f"   Confidence: {r['confidence']}")
+    
+    print("3. PLANNING")
+    p = await a.plan("Build REST API")
+    print(f"   Plan: {p.id}")
+    print(f"   Steps: {len(p.steps)}")
+    e = await a.execute_plan(p.id)
+    print(f"   Status: {e['status']}")
+    
+    print("4. AGENTIC CODE")
+    w = a.write("demo.py", "print('AI Agent!') print(2+2)")
+    print(f"   Write: {'OK' if w['success'] else 'FAIL'}")
+    r = a.read("demo.py")
+    print(f"   Content: {r.get('content', '')[:30]}")
+    x = await a.run_code("python", "print(2+2)")
+    print(f"   Execute: {x.get('out', '').strip()}")
+    
+    print("5. PROJECT ANALYSIS")
+    pa = await a.analyze_project()
+    print(f"   Total files: {pa['total']}")
+    print(f"   Python files: {pa['python']}")
+    print(f"   Insights: {pa['insights'][:60]}...")
+    print("" + "="*50)
+
+if __name__ == "__main__":
+    asyncio.run(demo())

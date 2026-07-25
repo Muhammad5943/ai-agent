@@ -3,7 +3,7 @@ import json
 from typing import Generator, Union
 
 OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen-coder:32b"
+DEFAULT_MODEL = "gemma4:12b"
 
 def chat(
     messages: list[dict],

@@ -1,0 +1,80 @@
+
+=== DEMO COMMANDS TO TEST ENHANCEMENTS ===
+
+1. DEBUG MODE
+   Prompt: "I'm getting AttributeError: 'NoneType' object has no attribute 'value'. 
+            Can you debug this? The error happens in my code when processing user input."
+   
+   Expected: Agent will:
+   - Use DEBUG_SYSTEM_PROMPT
+   - Ask for error details & code
+   - Use analyze_error tool
+   - Suggest fixes & prevention
+   - Log error untuk history
+
+2. CODE GENERATION MODE
+   Prompt: "Generate a Python function that validates email addresses. 
+            Include error handling, docstring, and test cases."
+   
+   Expected: Agent will:
+   - Use CODE_GENERATION_SYSTEM_PROMPT
+   - Design architecture
+   - Generate complete code with tests
+   - Explain design decisions
+   - Save solution for reuse
+
+3. CODE ANALYSIS MODE
+   Prompt: "Analyze my code for quality issues. 
+            Check for complexity, duplicates, and best practices."
+   
+   Expected: Agent will:
+   - Use ANALYSIS_SYSTEM_PROMPT
+   - find_code_issues() tool
+   - analyze_code_complexity() tool
+   - Generate report with suggestions
+   - Learn patterns
+
+4. TESTING MODE
+   Prompt: "Help me write comprehensive unit tests for my authentication module."
+   
+   Expected: Agent will:
+   - Use task-specific prompts
+   - suggest_tests() tool
+   - Generate test templates
+   - Include edge cases
+
+5. MEMORY CHECK
+   In sidebar: Click "Show Agent Stats"
+   
+   Expected: See:
+   - Patterns Learned count
+   - Errors Tracked
+   - Solutions Saved
+   - Knowledge Facts
+
+6. REPEATED ERROR
+   After debugging one error, try similar error again
+   
+   Expected: Agent will:
+   - Recognize similar error dari history
+   - Suggest known solutions faster
+   - Increase efficiency
+
+=== CHECKING MEMORY FILES ===
+
+After interactions, check:
+  .agent_memory/patterns.json      - Learned patterns
+  .agent_memory/errors.json        - Error history
+  .agent_memory/solutions.json     - Successful solutions
+  .agent_memory/knowledge.json     - Knowledge base
+
+=== PERFORMANCE METRICS ===
+
+Before enhancement: Agent gives generic responses
+After enhancement: Agent is context-aware, learns, & gives specific solutions
+
+Track improvement:
+- Response quality
+- Solution reusability  
+- Error frequency reduction
+- Memory growth

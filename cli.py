@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 # Import the core modules and tools from our refactored codebase
 from core import CodingAgent, OllamaProvider, OpenAIProvider
 from core.config import OLLAMA_BASE_URL, DEFAULT_WORKSPACE
+from core.bilingual_support import detect_language, get_system_prompt_bilingual, get_help_message
 from tools import get_default_registry
 
 # Rich library imports for premium styling
@@ -27,17 +28,27 @@ if os.path.exists(env_path):
 console = Console()
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="AJ-Bot AI Agent CLI Interface")
+    parser = argparse.ArgumentParser(description="AJ-Bot AI Agent CLI Interface", add_help=False)
     parser.add_argument("prompt", nargs="?", default=None, help="One-shot prompt to execute. If empty, starts interactive session.")
     parser.add_argument("-w", "--workspace", default=".", help="Workspace path (default: current directory)")
     parser.add_argument("-p", "--provider", choices=["ollama", "openrouter", "nvidia"], default="ollama", help="LLM Provider (default: ollama)")
     parser.add_argument("-m", "--model", default=None, help="Model name (default: qwen2.5-coder:14b-instruct for ollama)")
     parser.add_argument("-t", "--temperature", type=float, default=0.2, help="Temperature (default: 0.2)")
     parser.add_argument("--max-tokens", type=int, default=2048, help="Max Output Tokens (default: 2048)")
+    parser.add_argument("-l", "--lang", choices=["id", "en", "auto"], default="auto", help="Language (id/en/auto, default: auto-detect)")
+    parser.add_argument("-h", "--help", action="store_true", help="Show this help message")
     return parser.parse_args()
 
 def main():
     args = parse_args()
+    
+    # Handle help flag with bilingual support
+    if args.help:
+        # Detect language from environment or default to Indonesian
+        lang = args.lang if args.lang != "auto" else "id"
+        help_text = get_help_message(lang)
+        console.print(help_text)
+        sys.exit(0)
     
     # 1. Resolve workspace path
     workspace_path = os.path.abspath(args.workspace)
@@ -155,7 +166,9 @@ def main():
             f"Workspace : [bold green]{workspace_path}[/bold green]\n"
             f"Provider  : [bold]{provider_name}[/bold]\n"
             f"Model     : [bold cyan]{model_name}[/bold cyan]\n"
-            f"Ketik [bold red]exit[/bold red] atau [bold red]quit[/bold red] untuk keluar.",
+            f"Language  : [bold]Auto-detect (Indonesian/English)[/bold]\n"
+            f"Ketik [bold red]exit[/bold red] atau [bold red]quit[/bold red] untuk keluar.\n"
+            f"Ketik [bold red]--help[/bold red] untuk bantuan.",
             title="🤖 AJ-Bot Agent CLI",
             border_style="green"
         ))
@@ -163,7 +176,14 @@ def main():
         while True:
             try:
                 user_input = Prompt.ask("\n[bold blue]You[/bold blue]")
-                if user_input.strip().lower() in ["exit", "quit"]:
+                
+                if user_input.strip().lower() in ["--help", "-h", "help", "bantuan"]:
+                    detected_lang = detect_language(user_input)
+                    help_text = get_help_message(detected_lang)
+                    console.print(help_text)
+                    continue
+                
+                if user_input.strip().lower() in ["exit", "quit", "keluar"]:
                     console.print("[yellow]Sampai jumpa![/yellow]")
                     break
                 if not user_input.strip():

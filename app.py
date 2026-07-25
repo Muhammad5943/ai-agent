@@ -2,7 +2,17 @@ import streamlit as st
 import os
 import json
 from core import OLLAMA_BASE_URL, DEFAULT_WORKSPACE
+import streamlit as st
+import os
+import json
+from core import OLLAMA_BASE_URL, DEFAULT_WORKSPACE
 from core import OllamaProvider, OpenAIProvider, CodingAgent
+from core.enhanced_agent import EnhancedCodingAgent
+from core.advanced_tools import register_advanced_tools
+from core.learning_engine import LearningMemory
+from tools import get_default_registry
+from ui import apply_styling, init_session_state, render_sidebar, render_file_uploader, render_chat_history
+
 from tools import get_default_registry
 from ui import apply_styling, init_session_state, render_sidebar, render_file_uploader, render_chat_history
 
@@ -30,6 +40,31 @@ tool_registry = get_default_registry()
 
 # 6. Render Sidebar & Get configuration
 config = render_sidebar(ollama_base_provider)
+# Display enhanced statistics
+with st.sidebar:
+    st.divider()
+    st.markdown("### 🧠 Agent Intelligence")
+    
+    if st.button("Show Agent Stats"):
+        try:
+            stats = agent.get_agent_stats()
+            if stats.get("memory_system"):
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.metric("Patterns Learned", stats["memory_system"].get("patterns_learned", 0))
+                    st.metric("Errors Tracked", stats["memory_system"].get("errors_encountered", 0))
+                with col2:
+                    st.metric("Solutions Saved", stats["memory_system"].get("solutions_saved", 0))
+                    st.metric("Knowledge Facts", stats["memory_system"].get("knowledge_facts", 0))
+                
+                # Show suggestions
+                if stats.get("suggestions"):
+                    st.write("**Next Actions:**")
+                    for suggestion in stats["suggestions"][:3]:
+                        st.info(suggestion)
+        except Exception as e:
+            st.warning(f"Could not load stats: {e}")
+
 
 provider = config["provider"]
 api_key = config["api_key"]
@@ -84,7 +119,7 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
         llm_provider = OpenAIProvider(base_url=api_base, api_key=api_key, provider_name=provider)
         
     # Instantiate Agent
-    agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry)
+    agent = EnhancedCodingAgent(provider=llm_provider, tool_registry=tool_registry, memory_dir=os.path.join(workspace_path, ".agent_memory"))
     
     # 11. Run agent process in assistant message bubble
     with st.chat_message("assistant"):
