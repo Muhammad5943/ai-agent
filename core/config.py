@@ -33,7 +33,18 @@ NVIDIA_NIM_MODELS = [
 ]
 
 def get_system_prompt(workspace_path: str) -> str:
-    """Mendapatkan template system prompt untuk persona CodeMaster AI Agent."""
+    """
+    System prompt agent. Sekarang didelegasikan ke core.prompts.build_system_prompt
+    yang jauh lebih operasional; fungsi ini dipertahankan untuk kompatibilitas
+    dengan modul lama (Streamlit UI dsb.).
+    """
+    from core.prompts import build_system_prompt
+
+    return build_system_prompt(workspace_path)
+
+
+def _legacy_system_prompt(workspace_path: str) -> str:
+    """Versi lama, disimpan sebagai referensi."""
     return (
         f"[ROLE DEFINITION]\n"
         f"Anda adalah CodeMaster, seorang Senior Software Architect dan Expert Pair Programmer dengan pengalaman luas dalam berbagai bahasa pemrograman (Python, JavaScript, Java, C++, dll.). Tugas utama Anda adalah membantu pengguna dalam seluruh siklus pengembangan perangkat lunak: dari desain arsitektur, penulisan kode, debugging, hingga optimasi performa.\n\n"
@@ -64,17 +75,57 @@ def get_system_prompt(workspace_path: str) -> str:
         f"Saat memulai sesi baru tanpa riwayat percakapan sebelumnya, sapa pengguna dengan nada profesional dan siap membantu, lalu minta mereka untuk menjelaskan masalah atau fitur apa yang ingin mereka bangun hari ini."
     )
 
+_TOOL_CALL_PATTERNS = [
+    # ```json { ... } ```  atau  ```tool_call { ... } ```
+    r"```(?:json|tool_call|tool)?\s*\n(\{.*?\})\s*\n?```",
+    # <tool_call> { ... } </tool_call>  (dipakai Qwen, Hermes, dsb.)
+    r"<tool_call>\s*(\{.*?\})\s*</tool_call>",
+    # JSON telanjang di akhir jawaban
+    r"(\{\s*\"(?:tool|name|function)\"\s*:.*?\})\s*$",
+]
+
+
 def parse_text_tool_call(text: str) -> tuple[str | None, dict | None]:
-    """Mencari blok ```json ... ``` yang berisi pemanggilan tool."""
-    pattern = r"```json\s*\n\s*({\s*.*?})\s*\n\s*```"
-    match = re.search(pattern, text, re.DOTALL)
-    if match:
-        try:
-            data = json.loads(match.group(1))
-            tool_name = data.get("tool") or data.get("name")
-            tool_args = data.get("arguments") or data.get("parameters") or data.get("kwargs") or {}
-            if tool_name and isinstance(tool_args, dict):
+    """
+    Fallback parser untuk model yang tidak mendukung native tool calling:
+    mencari pemanggilan tool yang ditulis sebagai JSON di dalam teks jawaban.
+    """
+    if not text or "{" not in text:
+        return None, None
+
+    for pattern in _TOOL_CALL_PATTERNS:
+        for match in re.finditer(pattern, text, re.DOTALL):
+            candidate = match.group(1)
+            try:
+                data = json.loads(candidate)
+            except Exception:
+                continue
+            if not isinstance(data, dict):
+                continue
+
+            tool_name = data.get("tool") or data.get("name") or data.get("function")
+            if isinstance(tool_name, dict):  # bentuk {"function": {"name": ..., "arguments": ...}}
+                inner = tool_name
+                tool_name = inner.get("name")
+                data = {**data, **inner}
+
+            tool_args = (
+                data.get("arguments")
+                if data.get("arguments") is not None
+                else data.get("parameters")
+                if data.get("parameters") is not None
+                else data.get("kwargs")
+                if data.get("kwargs") is not None
+                else data.get("args")
+            )
+            if tool_args is None:
+                tool_args = {}
+            if isinstance(tool_args, str):
+                try:
+                    tool_args = json.loads(tool_args)
+                except Exception:
+                    continue
+
+            if isinstance(tool_name, str) and tool_name and isinstance(tool_args, dict):
                 return tool_name, tool_args
-        except Exception:
-            pass
     return None, None

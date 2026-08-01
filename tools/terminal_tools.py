@@ -1,16 +1,64 @@
 import os
+import re
+import shutil
 import subprocess
-from tools.base import BaseTool
+
+from tools.base import BaseTool, truncate_output
+
+# Pola perintah yang berpotensi merusak / tidak bisa dibatalkan.
+# Dipakai oleh layer permission di CLI untuk minta konfirmasi user.
+DANGEROUS_PATTERNS: list[tuple[str, str]] = [
+    (r"\brm\s+(-[a-zA-Z]*\s+)*-?[a-zA-Z]*[rf]", "menghapus file/direktori secara rekursif atau paksa"),
+    (r"\bsudo\b", "menjalankan perintah sebagai root"),
+    (r"\bmkfs(\.|\s)", "memformat filesystem"),
+    (r"\bdd\s+if=", "menulis langsung ke device/disk"),
+    (r">\s*/dev/(sd|nvme|hd)", "menulis langsung ke disk"),
+    (r"\bchmod\s+(-R\s+)?777\b", "membuka izin file sepenuhnya"),
+    (r"\bgit\s+(push\s+.*--force|push\s+-f\b)", "force push ke remote"),
+    (r"\bgit\s+reset\s+--hard\b", "membuang perubahan lokal permanen"),
+    (r"\bgit\s+clean\s+-[a-zA-Z]*f", "menghapus file untracked"),
+    (r"\b(shutdown|reboot|halt|poweroff)\b", "mematikan/merestart sistem"),
+    (r"\bkill(all)?\s+-9\b", "membunuh proses secara paksa"),
+    (r":\(\)\s*\{.*\}\s*;\s*:", "fork bomb"),
+    (r"\bcurl\b[^|]*\|\s*(ba)?sh", "mengeksekusi script dari internet langsung"),
+    (r"\bwget\b[^|]*\|\s*(ba)?sh", "mengeksekusi script dari internet langsung"),
+    (r"\b(npm|yarn|pnpm)\s+publish\b", "mempublikasikan package"),
+    (r"\bdocker\s+(system\s+prune|rm\s+-f)", "menghapus resource docker"),
+    (r"\bDROP\s+(TABLE|DATABASE)\b", "menghapus tabel/database"),
+]
+
+
+def classify_command(command: str) -> str | None:
+    """
+    Mengembalikan alasan bahaya jika perintah cocok pola berisiko, atau None jika aman.
+    """
+    if not command:
+        return None
+    for pattern, reason in DANGEROUS_PATTERNS:
+        if re.search(pattern, command, re.IGNORECASE):
+            return reason
+    return None
+
 
 class RunTerminalCommandTool(BaseTool):
     @property
     def name(self) -> str:
         return "run_terminal_command"
-        
+
     @property
     def description(self) -> str:
-        return "Menjalankan perintah terminal/bash (seperti composer, npm, git, mkdir, dsb.) di workspace proyek."
-        
+        return (
+            "Menjalankan perintah shell di workspace (git, npm, pytest, python, composer, dll). "
+            "Gunakan untuk menjalankan test, linter, build, dan memeriksa hasil perubahan kode. "
+            "JANGAN gunakan untuk mencari file atau isi file — pakai 'glob' dan 'grep' yang lebih cepat, "
+            "dan jangan pakai `cat`/`sed`/`echo >` untuk baca/tulis file — pakai read_file/write_file/edit_file. "
+            "Perintah dijalankan dari direktori workspace; gabungkan dengan '&&' bila perlu pindah direktori."
+        )
+
+    @property
+    def mutates(self) -> bool:
+        return True
+
     @property
     def parameters(self) -> dict:
         return {
@@ -18,18 +66,38 @@ class RunTerminalCommandTool(BaseTool):
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Perintah shell/bash lengkap yang ingin dijalankan."
-                }
+                    "description": "Perintah shell lengkap yang ingin dijalankan.",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Batas waktu dalam detik (default 120, maksimum 600).",
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Penjelasan singkat 5-10 kata tentang tujuan perintah ini.",
+                },
             },
-            "required": ["command"]
+            "required": ["command"],
         }
-        
+
+    def preview(self, workspace_path: str, **kwargs) -> str:
+        cmd = kwargs.get("command", "?")
+        return cmd if len(cmd) <= 120 else cmd[:117] + "..."
+
     def execute(self, workspace_path: str, **kwargs) -> str:
-        command = kwargs.get("command")
+        command = kwargs.get("command") or kwargs.get("cmd") or kwargs.get("shell_command")
         if not command:
             return "Error: parameter 'command' wajib diisi."
+
+        try:
+            timeout = int(kwargs.get("timeout") or 120)
+        except (TypeError, ValueError):
+            timeout = 120
+        timeout = max(1, min(timeout, 600))
+
         try:
             workspace_abs = os.path.abspath(os.path.expanduser(workspace_path))
+            executable = shutil.which("bash")
             result = subprocess.run(
                 command,
                 shell=True,
@@ -37,26 +105,75 @@ class RunTerminalCommandTool(BaseTool):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                timeout=120
+                errors="replace",
+                timeout=timeout,
+                executable=executable,
             )
-            output = f"Exit Code: {result.returncode}\n\nStandard Output:\n{result.stdout}\n\nStandard Error:\n{result.stderr}"
-            return output
+        except subprocess.TimeoutExpired:
+            return (
+                f"Error: perintah melebihi batas waktu {timeout} detik dan dihentikan.\n"
+                f"Untuk proses lama, naikkan 'timeout' atau jalankan di background (mis. tambahkan '&' "
+                f"dan arahkan output ke file log)."
+            )
         except Exception as e:
-            return f"Error: Gagal menjalankan perintah terminal: {str(e)}"
-        
+            return f"Error: Gagal menjalankan perintah terminal: {e}"
+
+        stdout = (result.stdout or "").strip()
+        stderr = (result.stderr or "").strip()
+
+        parts = [f"Exit Code: {result.returncode}"]
+        if stdout:
+            parts.append(f"\n--- stdout ---\n{truncate_output(stdout, limit=20000)}")
+        if stderr:
+            parts.append(f"\n--- stderr ---\n{truncate_output(stderr, limit=10000)}")
+        if not stdout and not stderr:
+            parts.append("\n(tidak ada output)")
+        if result.returncode != 0:
+            parts.append(
+                "\n\n[Perintah gagal. Analisis pesan error di atas, perbaiki penyebabnya, lalu jalankan ulang.]"
+            )
+        return "\n".join(parts)
+
+
 class ToolRegistry:
     """Registry class untuk mengelola semua tools yang tersedia."""
+
     def __init__(self):
-        self._tools = {}
-        
-    def register(self, tool: BaseTool):
+        self._tools: dict[str, BaseTool] = {}
+
+    def register(self, tool: BaseTool = None, **kwargs):
+        """
+        Mendaftarkan tool.
+
+        Dua bentuk pemakaian:
+            registry.register(MyTool())                              # instance BaseTool
+            registry.register(name=..., func=..., description=...)   # fungsi Python biasa
+        """
+        if tool is None:
+            if "name" not in kwargs or "func" not in kwargs:
+                raise TypeError("register() butuh instance BaseTool, atau kwargs 'name' dan 'func'.")
+            from tools.base import FunctionTool
+
+            tool = FunctionTool(
+                name=kwargs["name"],
+                func=kwargs["func"],
+                description=kwargs.get("description", kwargs["name"]),
+                required=kwargs.get("required"),
+                optional=kwargs.get("optional"),
+                param_schema=kwargs.get("parameters"),
+                mutates=kwargs.get("mutates", False),
+            )
         self._tools[tool.name] = tool
-        
-    def get(self, name: str) -> BaseTool:
+        return tool
+
+    def get(self, name: str) -> BaseTool | None:
         return self._tools.get(name)
-        
+
     def get_all(self) -> list[BaseTool]:
         return list(self._tools.values())
-        
+
+    def names(self) -> list[str]:
+        return list(self._tools.keys())
+
     def to_openai_tools(self) -> list[dict]:
         return [tool.to_openai_tool() for tool in self.get_all()]

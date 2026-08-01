@@ -1,0 +1,9 @@
+vscode-extension/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.sessions/
+.agent_index/
+.backups/
+.memory/

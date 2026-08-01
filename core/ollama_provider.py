@@ -1,11 +1,20 @@
-import requests
+import os
 import json
+
+import requests
+
 from core.llm_provider import LLMProvider
 
+# Context window default. Agent coding sering membaca file panjang, jadi 8k terlalu kecil.
+DEFAULT_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "32768"))
+REQUEST_TIMEOUT = (10, 600)  # (connect, read) — read panjang karena model lokal bisa lambat
+
+
 class OllamaProvider(LLMProvider):
-    def __init__(self, base_url: str = "http://localhost:11434"):
-        self.base_url = base_url
-        
+    def __init__(self, base_url: str = "http://localhost:11434", num_ctx: int = DEFAULT_NUM_CTX):
+        self.base_url = base_url.rstrip("/")
+        self.num_ctx = num_ctx
+
     def list_models(self) -> list[str]:
         try:
             resp = requests.get(f"{self.base_url}/api/tags", timeout=5)
@@ -13,146 +22,181 @@ class OllamaProvider(LLMProvider):
             return [m["name"] for m in resp.json()["models"]]
         except Exception:
             return []
-            
+
+    # ------------------------------------------------------------- konversi
+
     def _convert_messages(self, messages: list[dict]) -> list[dict]:
-        """Konversi OpenAI message format ke format Ollama."""
-        ollama_messages = []
+        """
+        Konversi format pesan OpenAI ke format Ollama.
+
+        Ollama mendukung role 'tool' secara native, jadi hasil tool TIDAK boleh
+        disamarkan sebagai pesan user — itu merusak pasangan tool_call/tool_result
+        dan membuat model kehilangan jejak apa yang sudah dikerjakannya.
+        """
+        out: list[dict] = []
         for msg in messages:
-            role = msg["role"]
+            role = msg.get("role")
             content = msg.get("content", "")
-            
+
             if role == "system":
-                ollama_messages.append({"role": "system", "content": content})
+                out.append({"role": "system", "content": str(content)})
+
             elif role == "user":
                 if isinstance(content, list):
-                    text_parts = []
-                    images = []
+                    text_parts, images = [], []
                     for part in content:
+                        if not isinstance(part, dict):
+                            continue
                         if part.get("type") == "text":
-                            text_parts.append(part["text"])
+                            text_parts.append(part.get("text", ""))
                         elif part.get("type") == "image_url":
-                            image_url = part["image_url"]["url"]
-                            if image_url.startswith("data:image"):
-                                base64_data = image_url.split(",")[1]
-                                images.append(base64_data)
-                    ollama_msg = {"role": "user", "content": "\n".join(text_parts)}
+                            url = part.get("image_url", {}).get("url", "")
+                            if url.startswith("data:image") and "," in url:
+                                images.append(url.split(",", 1)[1])
+                    m = {"role": "user", "content": "\n".join(text_parts)}
                     if images:
-                        ollama_msg["images"] = images
-                    ollama_messages.append(ollama_msg)
+                        m["images"] = images
+                    out.append(m)
                 else:
-                    ollama_messages.append({"role": "user", "content": content})
-            elif role == "assistant":
-                if isinstance(content, str):
-                    assistant_msg = {"role": "assistant", "content": content}
-                    if "tool_calls" in msg:
-                        assistant_msg["tool_calls"] = msg["tool_calls"]
-                    ollama_messages.append(assistant_msg)
-            elif role == "tool":
-                ollama_messages.append({"role": "user", "content": f"[TOOL RESULT]: {content}"})
-        return ollama_messages
+                    out.append({"role": "user", "content": str(content)})
 
-    def chat(self, messages: list[dict], model: str, tools: list[dict] = None, 
-             temperature: float = 0.2, max_tokens: int = 2048) -> tuple[str, list[dict]]:
-        url = f"{self.base_url}/api/chat"
+            elif role == "assistant":
+                m = {"role": "assistant", "content": str(content or "")}
+                tool_calls = msg.get("tool_calls")
+                if tool_calls:
+                    converted = []
+                    for tc in tool_calls:
+                        args = tc.get("arguments", {})
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except Exception:
+                                args = {"_raw": args}
+                        converted.append({"function": {"name": tc.get("name", ""), "arguments": args}})
+                    m["tool_calls"] = converted
+                out.append(m)
+
+            elif role == "tool":
+                out.append({
+                    "role": "tool",
+                    "content": str(content),
+                    "tool_name": msg.get("name", ""),
+                })
+        return out
+
+    def _payload(self, messages, model, tools, temperature, max_tokens, stream):
         payload = {
             "model": model,
             "messages": self._convert_messages(messages),
-            "stream": False,
+            "stream": stream,
             "options": {
                 "temperature": temperature,
-                "num_ctx": 8192,
+                "num_ctx": self.num_ctx,
                 "num_predict": max_tokens,
-            }
+            },
         }
         if tools:
             payload["tools"] = tools
-            
+        return payload
+
+    @staticmethod
+    def _extract_tool_calls(message: dict) -> list[dict]:
+        calls = []
+        for i, tc in enumerate(message.get("tool_calls") or []):
+            fn = tc.get("function", {})
+            calls.append({
+                "id": tc.get("id") or f"ollama_call_{i}",
+                "name": fn.get("name", ""),
+                "arguments": fn.get("arguments", {}),
+            })
+        return calls
+
+    # ----------------------------------------------------------------- chat
+
+    def chat(self, messages: list[dict], model: str, tools: list[dict] = None,
+             temperature: float = 0.2, max_tokens: int = 2048) -> tuple[str, list[dict]]:
         try:
-            resp = requests.post(url, json=payload, timeout=120)
+            resp = requests.post(
+                f"{self.base_url}/api/chat",
+                json=self._payload(messages, model, tools, temperature, max_tokens, stream=False),
+                timeout=REQUEST_TIMEOUT,
+            )
             resp.raise_for_status()
-            res_json = resp.json()
-            message = res_json.get("message", {})
-            content = message.get("content", "")
-            
-            tool_calls = []
-            if message.get("tool_calls"):
-                for tc in message["tool_calls"]:
-                    tool_calls.append({
-                        "id": tc.get("id", "ollama_tool"),
-                        "name": tc["function"]["name"],
-                        "arguments": tc["function"]["arguments"]
-                    })
-            return content, tool_calls
+            message = resp.json().get("message", {})
+            return message.get("content", ""), self._extract_tool_calls(message)
         except Exception as e:
-            return f"Error: Gagal menghubungi Ollama: {str(e)}", []
+            return f"Error: Gagal menghubungi Ollama: {e}", []
 
     def chat_stream(self, messages: list[dict], model: str, tools: list[dict] = None,
                     temperature: float = 0.2, max_tokens: int = 2048):
         url = f"{self.base_url}/api/chat"
-        payload = {
-            "model": model,
-            "messages": self._convert_messages(messages),
-            "stream": True,
-            "options": {
-                "temperature": temperature,
-                "num_ctx": 8192,
-                "num_predict": max_tokens,
-            }
-        }
-        if tools:
-            payload["tools"] = tools
-            
+        payload = self._payload(messages, model, tools, temperature, max_tokens, stream=True)
         try:
-            with requests.post(url, json=payload, stream=True, timeout=120) as resp:
-                resp.raise_for_status()
-                yielded_tools = False
-                for line in resp.iter_lines():
-                    if line:
-                        chunk = json.loads(line)
-                        message = chunk.get("message", {})
-                        
-                        if not chunk.get("done"):
-                            content = message.get("content", "")
-                            if content:
-                                yield {"type": "content", "delta": content}
-                                
-                        if "tool_calls" in message and not yielded_tools:
-                            tool_calls = []
-                            for tc in message["tool_calls"]:
-                                tool_calls.append({
-                                    "id": tc.get("id", "ollama_tool"),
-                                    "name": tc["function"]["name"],
-                                    "arguments": tc["function"]["arguments"]
-                                })
-                            if tool_calls:
-                                yield {"type": "tool_calls", "tool_calls": tool_calls}
-                                yielded_tools = True
+            yield from self._stream_request(url, payload)
         except requests.exceptions.HTTPError as e:
-            error_details = ""
+            details = ""
+            status = None
             if e.response is not None:
+                status = e.response.status_code
                 try:
-                    error_details = e.response.json().get("error", e.response.text)
+                    details = e.response.json().get("error", e.response.text)
                 except Exception:
-                    error_details = e.response.text
-                    
-            if e.response is not None and e.response.status_code == 400 and "tools":
-                yield {"type": "content", "delta": f"⚠️ Model ini kemungkinan tidak mendukung tools API. Mencoba ulang tanpa tools... (Ollama Error: {error_details})\n\n"}
+                    details = e.response.text
+
+            # Model tidak mendukung tools: coba ulang tanpa tools, agent masih bisa
+            # bekerja lewat fallback tool call berbasis teks.
+            if status == 400 and payload.get("tools"):
+                yield {"type": "content", "delta": (
+                    f"⚠️ Model '{model}' sepertinya tidak mendukung tools API "
+                    f"({details}). Mencoba ulang tanpa tools — gunakan format JSON tool call.\n\n"
+                )}
                 payload.pop("tools", None)
                 try:
-                    with requests.post(url, json=payload, stream=True, timeout=120) as resp2:
-                        resp2.raise_for_status()
-                        for line in resp2.iter_lines():
-                            if line:
-                                chunk = json.loads(line)
-                                if not chunk.get("done"):
-                                    content = chunk["message"].get("content", "")
-                                    if content:
-                                        yield {"type": "content", "delta": content}
+                    yield from self._stream_request(url, payload)
                 except Exception as e2:
-                    yield {"type": "content", "delta": f"\nError saat mencoba ulang: {str(e2)}"}
+                    yield {"type": "content", "delta": f"\nError saat mencoba ulang: {e2}"}
             else:
-                yield {"type": "content", "delta": f"Error: {str(e)}. Details: {error_details}"}
+                yield {"type": "content", "delta": f"Error Ollama ({status}): {details or e}"}
         except requests.exceptions.ConnectionError:
-            yield {"type": "content", "delta": "Error: Tidak dapat terhubung ke Ollama. Pastikan Ollama berjalan di localhost:11434"}
+            yield {"type": "content", "delta": (
+                f"Error: tidak dapat terhubung ke Ollama di {self.base_url}. "
+                f"Jalankan `ollama serve` terlebih dahulu."
+            )}
+        except requests.exceptions.ReadTimeout:
+            yield {"type": "content", "delta": "Error: Ollama tidak merespons (timeout). Coba model yang lebih kecil."}
         except Exception as e:
-            yield {"type": "content", "delta": f"Error: {str(e)}"}
+            yield {"type": "content", "delta": f"Error: {e}"}
+
+    def _stream_request(self, url: str, payload: dict):
+        with requests.post(url, json=payload, stream=True, timeout=REQUEST_TIMEOUT) as resp:
+            resp.raise_for_status()
+            tool_calls: list[dict] = []
+            for line in resp.iter_lines():
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                if chunk.get("error"):
+                    yield {"type": "content", "delta": f"\nError Ollama: {chunk['error']}"}
+                    return
+
+                message = chunk.get("message", {}) or {}
+
+                # Model thinking (gemma4, glm, qwen3) mengirim reasoning terpisah;
+                # jangan dicampur ke jawaban akhir.
+                content = message.get("content", "")
+                if content:
+                    yield {"type": "content", "delta": content}
+
+                found = self._extract_tool_calls(message)
+                if found:
+                    tool_calls.extend(found)
+
+                if chunk.get("done"):
+                    break
+
+            if tool_calls:
+                yield {"type": "tool_calls", "tool_calls": tool_calls}
