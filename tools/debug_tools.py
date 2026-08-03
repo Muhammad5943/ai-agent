@@ -1,0 +1,610 @@
+"""
+Tool debugging: `analyze_traceback` dan `code_check`.
+
+`analyze_traceback` memotong jalan yang paling mahal saat debugging: biasanya agent
+harus membaca tiap frame satu per satu (4-6 pemanggilan tool) baru paham di mana
+errornya. Tool ini menerima teks traceback apa adanya, lalu langsung mengembalikan
+fungsi pembungkus setiap frame kode proyek dengan baris pemicu ditandai, plus peta
+hipotesis akar masalah untuk jenis error tersebut.
+
+`code_check` menutup loop verifikasi: sintaks + linter proyek + pola bermasalah,
+untuk file yang baru saja diubah.
+"""
+
+import os
+import re
+import subprocess
+
+from tools.base import BaseTool, truncate_output
+from tools.code_context import (
+    enclosing_unit,
+    iter_code_files,
+    read_lines,
+    render_lines,
+)
+from tools.file_tools import resolve_path
+from tools.syntax_check import (
+    CHECKABLE_EXT,
+    check_file,
+    external_linter,
+    python_pattern_findings,
+    PYTHON_EXT,
+)
+
+MAX_FRAMES = 40
+MAX_EXPANDED_FRAMES = 3
+MAX_CHECK_FILES = 25
+
+# --- pola frame per bahasa ---
+
+_PY_FRAME = re.compile(r'^\s*File "(?P<path>[^"]+)", line (?P<line>\d+)(?:, in (?P<func>\S+))?')
+# pytest / ipython style: 'path/to/file.py:123: in func' atau 'path/to/file.py:123: Error'
+_PYTEST_FRAME = re.compile(r"^\s*(?P<path>[^\s:]+\.pyi?):(?P<line>\d+):(?:\s+in\s+(?P<func>\S+))?")
+_JS_FRAME = re.compile(
+    r"^\s*at\s+(?:(?P<func>[\w$.<>\[\] ]+?)\s+\()?(?P<path>[^\s()]+?):(?P<line>\d+):(?P<col>\d+)\)?"
+)
+_JAVA_FRAME = re.compile(
+    r"^\s*at\s+(?P<func>[\w$.]+)\((?P<file>[\w$]+\.(?:java|kt)):(?P<line>\d+)\)"
+)
+_ERROR_LINE = re.compile(
+    r"^\s*(?P<type>[A-Za-z_][\w.]*(?:Error|Exception|Exit|Warning|Fault|Failure))\b\s*:?\s*(?P<msg>.*)$"
+)
+
+# --- peta hipotesis akar masalah ---
+#
+# Isinya bukan definisi error (model sudah tahu), melainkan LANGKAH pemeriksaan
+# konkret berikutnya — bagian yang paling sering dilewati agent.
+
+HYPOTHESES: list[tuple[str, str]] = [
+    (r"NoneType", (
+        "Sebuah nilai None dipakai seperti objek/koleksi. Jangan tambal di tempat error — telusuri "
+        "ke ATAS untuk menemukan siapa yang MENGHASILKAN None itu. Tersangka paling umum: fungsi "
+        "yang punya cabang tanpa `return` (jatuh ke akhir fungsi = None), `dict.get()` tanpa default, "
+        "regex `search()` yang tidak cocok, query yang tidak menemukan baris, atau atribut yang belum "
+        "di-set. Pakai code_context pada fungsi penghasil nilai itu dan periksa SEMUA titik keluarnya; "
+        "lalu putuskan kontraknya: selalu mengembalikan nilai, melempar exception, atau pemanggil yang "
+        "wajib memeriksa None."
+    )),
+    (r"object is not subscriptable|not iterable|object has no len", (
+        "Tipe nilainya bukan yang Anda kira (mis. angka/None/objek dipakai seperti list atau dict). "
+        "Cetak `type(x)` tepat sebelum baris itu, lalu lacak dari mana nilainya datang."
+    )),
+    (r"AttributeError.*'NoneType'", (
+        "Sebuah ekspresi bernilai None padahal diharapkan objek. Telusuri ke ATAS: siapa yang "
+        "menghasilkan None itu — fungsi yang `return` tanpa nilai di satu cabang, `dict.get()` "
+        "yang gagal, regex `search()` yang tidak cocok, atau atribut yang belum di-set di "
+        "`__init__`. Perbaiki di sumbernya, bukan dengan menambah `if x:` di tempat error."
+    )),
+    (r"AttributeError.*has no attribute", (
+        "Nama atribut/method salah, atau objeknya bertipe lain dari yang Anda kira. "
+        "Pakai code_context pada kelas yang bersangkutan untuk melihat daftar anggota yang "
+        "sebenarnya, dan cek apakah nama itu baru saja diubah (grep nama lamanya)."
+    )),
+    (r"\bKeyError\b", (
+        "Kunci tidak ada di dict. Cek dari mana dict itu diisi: apakah struktur data berubah "
+        "(mis. respons API/format JSON), apakah kuncinya salah tulis, atau memang opsional "
+        "sehingga seharusnya `.get(key, default)`."
+    )),
+    (r"\bIndexError\b", (
+        "Indeks melewati batas. Cek asumsi panjang list — hasil `split()` yang lebih pendek dari "
+        "dugaan, loop `range` yang off-by-one, atau list kosong karena filter tidak cocok apa pun."
+    )),
+    (r"TypeError.*positional argument|TypeError.*unexpected keyword|TypeError.*missing \d+ required", (
+        "Signature tidak cocok dengan cara pemanggilan. Pakai code_context pada fungsi yang "
+        "dipanggil untuk melihat signature aslinya, lalu periksa SEMUA pemanggil (bagian 'caller' "
+        "di output code_context) — signature yang baru diubah biasanya menyisakan pemanggil lama."
+    )),
+    (r"TypeError.*not callable", (
+        "Nama itu ternyata bukan fungsi: kemungkinan tertimpa (shadowed) oleh variabel dengan nama "
+        "sama, atau Anda memanggil hasil pemanggilan (`f()()`). Grep nama tersebut di file yang sama."
+    )),
+    (r"TypeError.*unsupported operand|TypeError.*can only concatenate|TypeError.*must be str", (
+        "Tipe bercampur (mis. str + int, atau None ikut dihitung). Lacak asal nilainya: input user, "
+        "hasil parsing, atau kolom JSON yang bertipe lain dari dugaan. Konversi di batas masuk data, "
+        "bukan di tengah logika."
+    )),
+    (r"ModuleNotFoundError|ImportError", (
+        "Modul tidak ditemukan atau impornya melingkar. Periksa: (a) apakah paketnya memang "
+        "terpasang di interpreter yang dipakai (`python3 -c 'import x'` dengan interpreter yang sama), "
+        "(b) nama file/paket lokal yang menutupi modul standar, (c) circular import — modul A "
+        "mengimpor B yang mengimpor A; pindahkan impor ke dalam fungsi bila perlu."
+    )),
+    (r"\bValueError\b.*unpack", (
+        "Jumlah nilai tidak cocok saat unpacking. Cetak/periksa bentuk nyata data sebelum baris itu; "
+        "biasanya sumbernya baris data yang tidak seragam."
+    )),
+    (r"JSONDecodeError|Expecting value", (
+        "Teks yang di-parse bukan JSON valid. Lihat 30 karakter pertama isi mentahnya — sering kali "
+        "itu halaman error HTML, respons kosong, atau ada teks tambahan sebelum JSON."
+    )),
+    (r"RecursionError", (
+        "Rekursi tanpa kondisi berhenti yang benar, atau `__getattr__`/property yang memanggil "
+        "dirinya sendiri. Periksa base case dan pastikan argumen benar-benar menyusut tiap panggilan."
+    )),
+    (r"ZeroDivisionError", (
+        "Pembagi bernilai nol — biasanya karena koleksi kosong (rata-rata dari list kosong). "
+        "Tangani kasus kosong di awal fungsi."
+    )),
+    (r"UnicodeDecodeError|UnicodeEncodeError", (
+        "Masalah encoding. Buka file dengan `encoding='utf-8'` eksplisit dan `errors='replace'` "
+        "bila datanya memang campur, atau perlakukan sebagai biner."
+    )),
+    (r"PermissionError|EACCES", (
+        "Izin akses. Cek pemilik & mode file, dan apakah proses menulis ke direktori yang benar."
+    )),
+    (r"FileNotFoundError|ENOENT", (
+        "Path tidak ada. Cetak path absolut yang benar-benar dipakai — hampir selalu masalah "
+        "direktori kerja (relatif vs absolut), bukan file yang hilang."
+    )),
+    (r"ConnectionError|ConnectionRefused|Timeout|TimeoutError", (
+        "Gangguan jaringan/servis. Pastikan servisnya jalan dan URL/port-nya benar sebelum "
+        "mengubah kode; untuk Ollama cek `curl http://localhost:11434/api/tags`."
+    )),
+    (r"AssertionError", (
+        "Assertion gagal. Baca dulu apa yang diharapkan test — jangan mengubah test agar lulus. "
+        "Bandingkan nilai yang diharapkan vs yang didapat, lalu telusuri fungsi yang menghasilkannya."
+    )),
+    (r"IndentationError|TabError", (
+        "Campuran tab dan spasi, atau blok yang tidak konsisten. Periksa baris yang disebut dan "
+        "satu baris di atasnya; samakan dengan gaya indentasi file (biasanya 4 spasi)."
+    )),
+    (r"SyntaxError", (
+        "Sintaks rusak. Penyebab sebenarnya sering satu-dua baris DI ATAS baris yang dilaporkan "
+        "(kurung/kutip yang belum ditutup). Periksa keseimbangan tanda kurung dan kutip di sekitarnya."
+    )),
+    (r"NameError", (
+        "Nama belum terdefinisi di scope itu: salah tulis, impor yang belum ada, atau variabel yang "
+        "hanya dibuat di dalam satu cabang `if`. Grep nama itu di file yang sama."
+    )),
+    (r"UnboundLocalError", (
+        "Variabel dipakai sebelum diberi nilai di scope lokal — biasanya karena ada assignment ke "
+        "nama itu di bawah, sehingga Python menganggapnya lokal. Pakai parameter/return, "
+        "atau inisialisasi di awal fungsi."
+    )),
+    (r"OperationalError|IntegrityError|no such table|no such column", (
+        "Skema database tidak cocok dengan kode: migrasi belum dijalankan, atau menunjuk file DB "
+        "yang salah. Cek path DB yang dipakai dan daftar tabel/kolom nyata."
+    )),
+    (r"segmentation fault|Segmentation", (
+        "Crash di lapisan native. Kurangi dulu ke kasus terkecil yang masih crash, lalu curigai "
+        "library C/ekstensi, versi yang tidak cocok, atau rekursi sangat dalam."
+    )),
+]
+
+
+class Frame:
+    def __init__(self, raw_path: str, line: int, func: str = "", raw: str = ""):
+        self.raw_path = raw_path
+        self.line = line
+        self.func = func or "?"
+        self.raw = raw
+        self.abs_path: str = ""
+
+    @property
+    def in_project(self) -> bool:
+        return bool(self.abs_path)
+
+
+def _looks_like_library(path: str) -> bool:
+    lowered = path.replace("\\", "/").lower()
+    return any(
+        part in lowered
+        for part in (
+            "/site-packages/", "/dist-packages/", "/lib/python", "/node_modules/",
+            "/venv/", "/.venv/", "<frozen", "/usr/lib/", "/lib64/",
+        )
+    )
+
+
+def _parse_frames(text: str) -> tuple[list[Frame], str]:
+    """
+    Mengurai frame dari teks traceback.
+
+    Returns:
+        (frames, gaya) dengan gaya 'python' (terluar dulu) atau 'js' (terdalam dulu).
+    """
+    frames: list[Frame] = []
+    style = "python"
+    for raw in text.splitlines():
+        m = _PY_FRAME.match(raw)
+        if m:
+            frames.append(Frame(m.group("path"), int(m.group("line")), m.group("func") or "", raw))
+            continue
+        m = _JS_FRAME.match(raw)
+        if m:
+            style = "js"
+            frames.append(Frame(m.group("path"), int(m.group("line")),
+                                (m.group("func") or "").strip(), raw))
+            continue
+        m = _JAVA_FRAME.match(raw)
+        if m:
+            style = "js"
+            frames.append(Frame(m.group("file"), int(m.group("line")), m.group("func"), raw))
+            continue
+        m = _PYTEST_FRAME.match(raw)
+        if m:
+            frames.append(Frame(m.group("path"), int(m.group("line")), m.group("func") or "", raw))
+    return frames[:MAX_FRAMES], style
+
+
+def _extract_error(text: str) -> str:
+    """Baris tipe+pesan error, dicari dari bawah karena di situ letaknya."""
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    for raw in reversed(lines):
+        if _PY_FRAME.match(raw) or _JS_FRAME.match(raw) or _JAVA_FRAME.match(raw):
+            continue
+        if _ERROR_LINE.match(raw.strip()):
+            return raw.strip()
+    for raw in reversed(lines):
+        if "error" in raw.lower() or "exception" in raw.lower():
+            return raw.strip()
+    return lines[-1].strip() if lines else ""
+
+
+def _resolve_frame_path(workspace: str, frame: Frame, basename_index: dict[str, list[str]]) -> None:
+    """Mengisi frame.abs_path bila file itu bagian dari proyek."""
+    raw = frame.raw_path
+    if _looks_like_library(raw):
+        return
+
+    candidates: list[str] = []
+    if os.path.isabs(raw):
+        candidates.append(raw)
+    else:
+        candidates.append(os.path.join(workspace, raw))
+        # 'src/app.js' dari tool build sering relatif terhadap subdirektori.
+        candidates.append(os.path.join(workspace, os.path.basename(raw)))
+
+    for cand in candidates:
+        cand = os.path.abspath(cand)
+        if os.path.isfile(cand) and (cand == workspace or cand.startswith(workspace + os.sep)):
+            frame.abs_path = cand
+            return
+
+    hits = basename_index.get(os.path.basename(raw)) or []
+    if len(hits) == 1:
+        frame.abs_path = hits[0]
+
+
+def _basename_index(workspace: str) -> dict[str, list[str]]:
+    index: dict[str, list[str]] = {}
+    for path in iter_code_files(workspace):
+        index.setdefault(os.path.basename(path), []).append(path)
+    return index
+
+
+def _hypotheses(error_line: str) -> list[str]:
+    out = []
+    for pattern, advice in HYPOTHESES:
+        if re.search(pattern, error_line, re.IGNORECASE):
+            out.append(advice)
+        if len(out) >= 3:
+            break
+    return out
+
+
+class AnalyzeTracebackTool(BaseTool):
+    @property
+    def name(self) -> str:
+        return "analyze_traceback"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Menganalisis traceback / stack trace / pesan error dan langsung menampilkan KONTEKS "
+            "KODE tiap frame: fungsi pembungkusnya ditampilkan utuh dengan baris pemicu ditandai, "
+            "frame library dipisahkan dari frame kode proyek, lalu ditutup dengan peta hipotesis "
+            "akar masalah untuk jenis error tersebut. "
+            "PAKAI INI segera setelah mendapat error dari run_terminal_command atau dari tempelan "
+            "user — satu pemanggilan menggantikan beberapa kali read_file per frame. "
+            "Mengenali traceback Python, output pytest, stack trace Node/JS, dan Java."
+        )
+
+    @property
+    def parameters(self) -> dict:
+        return {
+            "type": "object",
+            "properties": {
+                "traceback": {
+                    "type": "string",
+                    "description": "Teks traceback / stack trace / pesan error, tempel apa adanya.",
+                },
+                "max_frames_expanded": {
+                    "type": "integer",
+                    "description": "Berapa frame kode proyek yang ditampilkan lengkap dengan fungsinya. Default 3.",
+                },
+            },
+            "required": ["traceback"],
+        }
+
+    def preview(self, workspace_path: str, **kwargs) -> str:
+        text = str(kwargs.get("traceback") or kwargs.get("text") or kwargs.get("error") or "")
+        first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+        return f"analisis error: {first[:70]}"
+
+    def execute(self, workspace_path: str, **kwargs) -> str:
+        text = kwargs.get("traceback") or kwargs.get("text") or kwargs.get("error") \
+            or kwargs.get("stack_trace") or kwargs.get("output") or ""
+        text = str(text)
+        if not text.strip():
+            return "Error: parameter 'traceback' wajib diisi (tempel teks errornya apa adanya)."
+
+        try:
+            expand = int(kwargs.get("max_frames_expanded") or MAX_EXPANDED_FRAMES)
+        except (TypeError, ValueError):
+            expand = MAX_EXPANDED_FRAMES
+        expand = max(1, min(expand, 6))
+
+        workspace = os.path.abspath(os.path.expanduser(workspace_path))
+        frames, style = _parse_frames(text)
+        error_line = _extract_error(text)
+
+        parts: list[str] = ["ANALISIS ERROR", ""]
+        if error_line:
+            parts.append(f"Error       : {error_line[:400]}")
+        parts.append(f"Frame       : {len(frames)} terdeteksi" if frames else
+                     "Frame       : tidak ada frame terdeteksi (hanya pesan error)")
+
+        if frames:
+            index = _basename_index(workspace)
+            for f in frames:
+                _resolve_frame_path(workspace, f, index)
+
+            # Normalisasi: selalu urut dari terluar ke terdalam.
+            ordered = list(reversed(frames)) if style == "js" else frames
+            project_frames = [f for f in ordered if f.in_project]
+            parts.append(
+                f"Kode proyek : {len(project_frames)} dari {len(ordered)} frame "
+                f"(sisanya library/stdlib — jangan diubah)"
+            )
+
+            parts.append("")
+            parts.append("--- URUTAN PANGGILAN (atas = terluar, bawah = tempat error dilempar) ---")
+            for f in ordered:
+                tag = "  " if f.in_project else "· "
+                shown = os.path.relpath(f.abs_path, workspace) if f.in_project else f.raw_path
+                parts.append(f"{tag}{shown}:{f.line}  in {f.func}")
+
+            # Frame proyek terdalam ditampilkan lengkap: di sanalah kerja dimulai.
+            to_expand = project_frames[-expand:]
+            if to_expand:
+                parts.append("")
+                parts.append(
+                    f"--- KONTEKS {len(to_expand)} FRAME PROYEK TERDALAM "
+                    f"(terdalam disebut paling akhir) ---"
+                )
+                for f in to_expand:
+                    parts.append("")
+                    parts.append(self._frame_context(workspace, f))
+            elif ordered:
+                parts.append("")
+                parts.append(
+                    "[Tidak ada frame yang bisa dipetakan ke file di workspace ini. Kalau errornya "
+                    "berasal dari proyek lain, jalankan agent dengan -w di direktori proyek itu. "
+                    "Kalau semua frame di library, penyebabnya hampir selalu cara pemakaian dari "
+                    "kode Anda — periksa argumen yang dikirim di frame terakhir milik proyek.]"
+                )
+
+        hints = _hypotheses(error_line)
+        if hints:
+            parts.append("")
+            parts.append("--- HIPOTESIS AKAR MASALAH & LANGKAH PEMERIKSAAN ---")
+            for i, h in enumerate(hints, start=1):
+                parts.append(f"{i}. {h}")
+
+        parts.append("")
+        parts.append(
+            "LANGKAH BERIKUTNYA: pastikan dulu hipotesis mana yang benar dengan membaca kode "
+            "(code_context pada fungsi yang dicurigai, grep pada pemanggilnya), baru ubah kode. "
+            "Setelah memperbaiki, jalankan ulang perintah yang menghasilkan error ini sebagai bukti."
+        )
+        return truncate_output("\n".join(parts), limit=26000)
+
+    @staticmethod
+    def _frame_context(workspace: str, frame: Frame) -> str:
+        rel = os.path.relpath(frame.abs_path, workspace)
+        lines = read_lines(frame.abs_path)
+        if not lines:
+            return f"[{rel}:{frame.line} — file tidak bisa dibaca]"
+
+        unit = enclosing_unit(frame.abs_path, frame.line, lines)
+        header = f"▸ {rel}:{frame.line}  in {frame.func}"
+        if unit is None:
+            lo, hi = max(1, frame.line - 8), min(len(lines), frame.line + 8)
+            return (
+                f"{header}  (di luar fungsi — kode level modul)\n"
+                + render_lines(lines, lo, hi, highlight=frame.line)
+            )
+
+        # Fungsi panjang: cukup tampilkan signature + jendela di sekitar baris pemicu.
+        if unit.length > 120:
+            lo, hi = max(unit.start, frame.line - 20), min(unit.end, frame.line + 12)
+            body = render_lines(lines, unit.start, unit.start)
+            if lo > unit.start + 1:
+                body += f"\n       ... [{lo - unit.start - 1} baris dilewati] ...\n"
+                body += render_lines(lines, lo, hi, highlight=frame.line)
+            else:
+                body += "\n" + render_lines(lines, unit.start + 1, hi, highlight=frame.line)
+        else:
+            body = render_lines(lines, unit.start, unit.end, highlight=frame.line)
+
+        return (
+            f"{header}  →  {unit.kind} {unit.qualname} (baris {unit.start}-{unit.end})\n"
+            f"{body}\n"
+            f"[Baris bertanda >>> adalah baris yang dieksekusi saat error. "
+            f"Panggil code_context('{rel}:{frame.line}') untuk melihat pemanggil & callee unit ini.]"
+        )
+
+
+# ------------------------------------------------------------------ code_check
+
+def _git_changed_files(workspace: str) -> list[str]:
+    """File yang berubah menurut git (termasuk untracked)."""
+    if not os.path.isdir(os.path.join(workspace, ".git")):
+        return []
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=workspace, capture_output=True, text=True, timeout=15,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return []
+    if proc.returncode != 0:
+        return []
+
+    paths = []
+    for line in proc.stdout.splitlines():
+        if len(line) < 4:
+            continue
+        path = line[3:].strip()
+        if " -> " in path:               # rename
+            path = path.split(" -> ")[-1]
+        path = path.strip('"')
+        if os.path.splitext(path)[1].lower() in CHECKABLE_EXT:
+            paths.append(path)
+    return paths
+
+
+class CodeCheckTool(BaseTool):
+    @property
+    def name(self) -> str:
+        return "code_check"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Memverifikasi kode dengan cepat TANPA menjalankannya: cek sintaks (Python, JSON, YAML, "
+            "JavaScript), jalankan linter proyek bila terpasang (ruff/pyflakes), dan tandai pola "
+            "yang biasanya bug (default argument mutable, `except: pass`, `== None`, import tak "
+            "terpakai). Tanpa argumen: memeriksa semua file yang berubah menurut git. "
+            "PAKAI INI setelah selesai mengedit dan sebelum menyatakan pekerjaan beres — jauh lebih "
+            "cepat daripada menjalankan test, dan menangkap kerusakan yang paling memalukan."
+        )
+
+    @property
+    def parameters(self) -> dict:
+        return {
+            "type": "object",
+            "properties": {
+                "paths": {
+                    "type": "string",
+                    "description": (
+                        "File yang diperiksa, dipisah koma. Kosongkan untuk memeriksa semua file "
+                        "yang berubah menurut git."
+                    ),
+                },
+                "include_lint": {
+                    "type": "boolean",
+                    "description": "Sertakan linter & pemeriksaan pola, bukan hanya sintaks. Default true.",
+                },
+            },
+        }
+
+    def preview(self, workspace_path: str, **kwargs) -> str:
+        return f"check {kwargs.get('paths') or 'file yang berubah (git)'}"
+
+    def execute(self, workspace_path: str, **kwargs) -> str:
+        workspace = os.path.abspath(os.path.expanduser(workspace_path))
+        include_lint = kwargs.get("include_lint", True)
+        if isinstance(include_lint, str):
+            include_lint = include_lint.strip().lower() not in ("false", "0", "no")
+
+        raw_paths = kwargs.get("paths") or kwargs.get("path") or kwargs.get("files") or ""
+        if isinstance(raw_paths, (list, tuple)):
+            requested = [str(p).strip() for p in raw_paths if str(p).strip()]
+        else:
+            requested = [p.strip() for p in str(raw_paths).replace("\n", ",").split(",") if p.strip()]
+
+        source_note = ""
+        if not requested:
+            requested = _git_changed_files(workspace)
+            source_note = "file yang berubah menurut git"
+            if not requested:
+                return (
+                    "Tidak ada file yang berubah menurut git (atau ini bukan repo git), "
+                    "sehingga tidak ada yang diperiksa. Sebutkan file secara eksplisit lewat "
+                    "parameter 'paths' bila perlu."
+                )
+        else:
+            source_note = f"{len(requested)} file yang diminta"
+
+        if len(requested) > MAX_CHECK_FILES:
+            requested = requested[:MAX_CHECK_FILES]
+            source_note += f" (dibatasi {MAX_CHECK_FILES} file pertama)"
+
+        parts = [f"HASIL CODE CHECK — {source_note}", ""]
+        problems = 0
+        checked = 0
+        skipped: list[str] = []
+
+        for rel in requested:
+            try:
+                abs_path = resolve_path(workspace, rel)
+            except ValueError as ve:
+                parts.append(f"✗ {rel}: {ve}")
+                problems += 1
+                continue
+            if not os.path.isfile(abs_path):
+                skipped.append(f"{rel} (tidak ada / sudah dihapus)")
+                continue
+            ext = os.path.splitext(abs_path)[1].lower()
+            if ext not in CHECKABLE_EXT:
+                skipped.append(f"{rel} (tipe file tidak diperiksa)")
+                continue
+
+            checked += 1
+            display = os.path.relpath(abs_path, workspace)
+            syntax = check_file(abs_path)
+            if syntax:
+                problems += 1
+                parts.append(f"✗ {display} — SINTAKS RUSAK")
+                parts.append("    " + syntax.replace("\n", "\n    "))
+                parts.append("")
+                continue
+
+            notes: list[str] = []
+            if include_lint:
+                lint = external_linter(abs_path)
+                if lint:
+                    name, output = lint
+                    notes.append(f"  [{name}]")
+                    notes.extend(
+                        "    " + ln.replace(abs_path, display)
+                        for ln in output.splitlines()[:25]
+                    )
+                elif ext in PYTHON_EXT:
+                    source = None
+                    try:
+                        with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+                            source = f.read()
+                    except OSError:
+                        source = None
+                    if source is not None:
+                        for finding in python_pattern_findings(source)[:15]:
+                            notes.append(f"    {finding}")
+
+            if notes:
+                problems += 1
+                parts.append(f"⚠ {display} — sintaks OK, ada catatan:")
+                parts.extend(notes)
+                parts.append("")
+            else:
+                parts.append(f"✓ {display} — sintaks OK, tidak ada catatan")
+
+        if skipped:
+            parts.append("")
+            parts.append("Dilewati: " + "; ".join(skipped[:10]))
+
+        parts.append("")
+        if problems == 0:
+            parts.append(
+                f"Ringkasan: {checked} file diperiksa, semua bersih. "
+                f"Catatan: ini hanya cek statis — tetap jalankan test/perintah nyata sebagai bukti."
+            )
+        else:
+            parts.append(
+                f"Ringkasan: {checked} file diperiksa, {problems} bermasalah. "
+                f"Perbaiki yang bertanda ✗ (sintaks rusak) lebih dulu — file itu tidak bisa dijalankan. "
+                f"Catatan ⚠ adalah petunjuk, nilai sendiri relevansinya."
+            )
+        return truncate_output("\n".join(parts), limit=20000)

@@ -236,7 +236,7 @@ class FileManager:
                 try:
                     with open(file_path, 'rb') as f:
                         chunk = f.read(1024)
-                        if b' ' in chunk:  # Likely binary
+                        if b'\x00' in chunk:  # Likely binary
                             continue
                 except:
                     continue
@@ -292,11 +292,11 @@ class CodeExecutor:
         "bash": (".sh", ["bash"]),
         "shell": (".sh", ["sh"])
     }
-    
+
     def __init__(self, working_dir: str = ".", timeout: int = 30):
         self.working_dir = Path(working_dir).resolve()
         self.default_timeout = timeout
-    
+
     async def run(self, language: str, code: str, timeout: int = None) -> Dict:
         language = language.lower()
         

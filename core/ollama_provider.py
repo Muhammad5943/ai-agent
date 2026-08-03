@@ -9,11 +9,46 @@ from core.llm_provider import LLMProvider
 DEFAULT_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "32768"))
 REQUEST_TIMEOUT = (10, 600)  # (connect, read) — read panjang karena model lokal bisa lambat
 
+_capabilities_cache: dict[tuple[str, str], set[str]] = {}
+
+
+def model_capabilities(model: str, base_url: str = "http://localhost:11434") -> set[str]:
+    """
+    Kapabilitas model menurut Ollama: 'completion', 'tools', 'vision', 'thinking'.
+
+    Dipakai untuk menyesuaikan payload — mengirim opsi yang tidak didukung model
+    membuat Ollama menolak permintaan dengan HTTP 400.
+    """
+    key = (base_url.rstrip("/"), model)
+    if key in _capabilities_cache:
+        return _capabilities_cache[key]
+    caps: set[str] = set()
+    try:
+        resp = requests.post(f"{key[0]}/api/show", json={"model": model}, timeout=10)
+        resp.raise_for_status()
+        caps = {str(c).lower() for c in (resp.json().get("capabilities") or [])}
+    except Exception:
+        caps = set()
+    _capabilities_cache[key] = caps
+    return caps
+
 
 class OllamaProvider(LLMProvider):
-    def __init__(self, base_url: str = "http://localhost:11434", num_ctx: int = DEFAULT_NUM_CTX):
+    """
+    Klien Ollama.
+
+    think: kendali mode berpikir untuk model thinking (gemma4, qwen3, glm).
+        Default False karena di dalam ReAct loop, reasoning panjang menghabiskan
+        num_predict sampai jawaban dan tool call-nya keluar kosong — agent lalu
+        terlihat "menggantung" atau mengulang langkah. Nyalakan lewat --thinking
+        bila ingin melihat penalarannya.
+    """
+
+    def __init__(self, base_url: str = "http://localhost:11434",
+                 num_ctx: int = DEFAULT_NUM_CTX, think: bool = False):
         self.base_url = base_url.rstrip("/")
         self.num_ctx = num_ctx
+        self.think = think
 
     def list_models(self) -> list[str]:
         try:
@@ -97,6 +132,8 @@ class OllamaProvider(LLMProvider):
         }
         if tools:
             payload["tools"] = tools
+        if "thinking" in model_capabilities(model, self.base_url):
+            payload["think"] = bool(self.think)
         return payload
 
     @staticmethod
@@ -169,6 +206,11 @@ class OllamaProvider(LLMProvider):
 
     def _stream_request(self, url: str, payload: dict):
         with requests.post(url, json=payload, stream=True, timeout=REQUEST_TIMEOUT) as resp:
+            if resp.status_code >= 400:
+                # Muat body error sekarang: begitu blok 'with' ditutup, koneksi
+                # streaming ikut ditutup dan resp.text jadi kosong — pesan asli
+                # dari Ollama ('model not found', dll) hilang dari handler di atas.
+                _ = resp.content
             resp.raise_for_status()
             tool_calls: list[dict] = []
             for line in resp.iter_lines():
@@ -185,8 +227,13 @@ class OllamaProvider(LLMProvider):
 
                 message = chunk.get("message", {}) or {}
 
-                # Model thinking (gemma4, glm, qwen3) mengirim reasoning terpisah;
-                # jangan dicampur ke jawaban akhir.
+                # Model thinking (gemma4, glm, qwen3) mengirim reasoning di kanal
+                # terpisah; diteruskan sebagai tipe sendiri supaya bisa ditampilkan
+                # tanpa mencemari jawaban akhir.
+                thinking = message.get("thinking") or ""
+                if thinking:
+                    yield {"type": "thinking", "delta": thinking}
+
                 content = message.get("content", "")
                 if content:
                     yield {"type": "content", "delta": content}

@@ -1,4 +1,5 @@
 import os
+import re
 import difflib
 
 from tools.base import BaseTool, truncate_output
@@ -64,6 +65,178 @@ def make_diff(old: str, new: str, path: str) -> str:
         n=3,
     )
     return "".join(diff)
+
+
+# --------------------------------------------------- pencocokan teks untuk edit
+#
+# Model lokal (gemma, qwen kecil) hampir selalu gagal menyalin teks PERSIS: nomor
+# baris dari output read_file terbawa, indentasi bergeser, trailing space hilang.
+# Kegagalan itu memicu perulangan edit_file yang sama terus-menerus. Karena itu
+# pencocokan dibuat bertingkat: coba persis dulu, lalu toleransi yang makin
+# longgar, dan setiap tingkat tetap wajib menghasilkan kecocokan yang unik.
+
+# Prefiks nomor baris: '   12→isi' (format read_file), '12 | isi', '12<tab>isi'.
+_LINE_NO_PREFIX = re.compile(r"^[ \t]{0,8}\d{1,6}(?:[ \t]*(?:→|\||:)[ \t]?|\t)")
+
+_TOLERANCES = (
+    ("spasi di akhir baris", lambda line: line.rstrip(), False),
+    ("indentasi", lambda line: line.strip(), True),
+    # Rung terakhir: abaikan seluruh whitespace. Cukup longgar untuk menangkap
+    # 'a=1' vs 'a = 1', dan tetap aman karena blok hasilnya wajib unik.
+    ("seluruh spasi", lambda line: re.sub(r"\s+", "", line), True),
+)
+
+
+def strip_line_numbers(text: str) -> str | None:
+    """
+    Membuang prefiks nomor baris bila SEMUA baris berisi memilikinya.
+
+    Dibatasi 'semua baris' supaya kode asli yang kebetulan diawali angka
+    (mis. baris YAML '80: value') tidak ikut terpotong.
+    """
+    if not text:
+        return None
+    lines = text.split("\n")
+    filled = [ln for ln in lines if ln.strip()]
+    if not filled or not all(_LINE_NO_PREFIX.match(ln) for ln in filled):
+        return None
+    out = []
+    for ln in lines:
+        m = _LINE_NO_PREFIX.match(ln)
+        out.append(ln[m.end():] if m else ln)
+    return "\n".join(out)
+
+
+def _trim_blank_edges(lines: list[str]) -> tuple[list[str], int, int]:
+    """Membuang baris kosong di awal & akhir; mengembalikan jumlah yang dibuang."""
+    lead = 0
+    while lines and not lines[0].strip():
+        lines = lines[1:]
+        lead += 1
+    trail = 0
+    while lines and not lines[-1].strip():
+        lines = lines[:-1]
+        trail += 1
+    return lines, lead, trail
+
+
+def _find_line_spans(content_lines: list[str], needle_lines: list[str], norm) -> list[int]:
+    """Indeks awal semua blok baris di content yang cocok dengan needle setelah dinormalisasi."""
+    n = len(needle_lines)
+    if n == 0 or n > len(content_lines):
+        return []
+    needle_norm = [norm(ln) for ln in needle_lines]
+    content_norm = [norm(ln) for ln in content_lines]
+    first = needle_norm[0]
+    return [
+        i for i in range(len(content_norm) - n + 1)
+        if content_norm[i] == first and content_norm[i:i + n] == needle_norm
+    ]
+
+
+def _shift_indent(lines: list[str], shift: int) -> list[str]:
+    """Menggeser indentasi blok pengganti agar sejajar dengan indentasi asli di file."""
+    if shift == 0:
+        return list(lines)
+    out = []
+    for ln in lines:
+        if not ln.strip():
+            out.append(ln)
+        elif shift > 0:
+            out.append(" " * shift + ln)
+        else:
+            removable = len(ln) - len(ln.lstrip(" "))
+            out.append(ln[min(-shift, removable):])
+    return out
+
+
+def _indent_of(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+def reject_nul(text: str, field: str) -> str | None:
+    """
+    Menolak byte NUL pada konten yang akan ditulis.
+
+    Model kadang mengirim karakter NUL asli (mis. saat memaksudkan escape '\\x00'
+    di dalam string literal). Kalau ditulis apa adanya, file Python jadi tidak bisa
+    dikompilasi sama sekali dan penyebabnya sangat sulit dilacak.
+    """
+    if "\x00" in text:
+        return (
+            f"Error: '{field}' memuat byte NUL asli sehingga file akan rusak dan tidak bisa "
+            f"dikompilasi. Kalau yang Anda maksud adalah escape di dalam string kode, kirim "
+            f"empat karakter biasa: backslash, x, 0, 0."
+        )
+    return None
+
+
+def syntax_warning(abs_path: str, content: str, old_content: str | None = None) -> str:
+    """
+    Peringatan bila file hasil tulis/edit rusak atau memburuk.
+
+    Dipanggil tepat setelah menulis supaya kerusakan terdeteksi di langkah yang sama.
+    Tanpa ini, agent baru tahu beberapa langkah kemudian lewat traceback yang jauh lebih
+    sulit dilacak — dan sering kali sudah menumpuk edit lain di atas file yang rusak.
+
+    Bila `old_content` diberikan, temuan pola yang SUDAH ada sebelum edit tidak dilaporkan;
+    hanya yang baru muncul, karena itulah yang benar-benar disebabkan oleh edit ini.
+    """
+    try:
+        from tools.syntax_check import check_file, python_pattern_findings
+        problem = check_file(abs_path, content)
+    except Exception:
+        return ""
+
+    if problem:
+        return (
+            f"\n\n⚠️ PERINGATAN: setelah perubahan ini, file TIDAK BISA di-parse:\n{problem}\n\n"
+            f"File sudah ditulis apa adanya. Perbaiki sekarang sebelum melakukan hal lain — "
+            f"jangan menjalankan test atau mengedit file lain dulu. Kalau perubahan terakhir ini "
+            f"penyebabnya, kembalikan ke bentuk semula lalu terapkan ulang dengan indentasi & "
+            f"tanda kurung yang benar."
+        )
+
+    if old_content is None or os.path.splitext(abs_path)[1].lower() not in (".py", ".pyi"):
+        return ""
+
+    try:
+        # Bandingkan tanpa nomor baris: nomor bergeser setiap edit, sedangkan yang ingin
+        # diketahui adalah "apakah ada masalah BARU", bukan masalah yang cuma bergeser.
+        def by_message(findings):
+            counts: dict[str, int] = {}
+            for f in findings:
+                key = f.split(": ", 1)[1] if ": " in f else f
+                counts[key] = counts.get(key, 0) + 1
+            return counts
+
+        before = by_message(python_pattern_findings(old_content))
+        after_findings = python_pattern_findings(content)
+        after = by_message(after_findings)
+        new_keys = {k for k, n in after.items() if n > before.get(k, 0)}
+        fresh = [f for f in after_findings if (f.split(": ", 1)[1] if ": " in f else f) in new_keys]
+    except Exception:
+        return ""
+
+    if not fresh:
+        return ""
+    listing = "\n".join(f"  - {f}" for f in fresh[:6])
+    return (
+        f"\n\n⚠️ Sintaks file ini valid, tetapi edit ini memunculkan pola yang biasanya bug:\n"
+        f"{listing}\n"
+        f"Periksa apakah itu memang yang Anda maksud; kalau tidak, perbaiki sekarang."
+    )
+
+
+def _numbered(content_lines: list[str], start: int, end: int) -> str:
+    """Render baris [start, end) dengan nomor baris seperti output read_file."""
+    out = []
+    for i in range(max(0, start), min(len(content_lines), end)):
+        line = content_lines[i]
+        if len(line) > 300:
+            line = line[:300] + "…"
+        out.append(f"{i + 1:6d}→{line}")
+    return "\n".join(out)
 
 
 class ListDirectoryTool(BaseTool):
@@ -313,6 +486,9 @@ class WriteFileTool(BaseTool):
             return "Error: parameter 'relative_path' dan 'content' wajib diisi."
 
         content = str(content)
+        bad = reject_nul(content, "content")
+        if bad:
+            return bad
         try:
             target_file = resolve_path(workspace_path, relative_path)
             exists = os.path.exists(target_file)
@@ -342,14 +518,15 @@ class WriteFileTool(BaseTool):
             tracker.mark_read(target_file)
 
             n_lines = content.count("\n") + 1
+            warning = syntax_warning(target_file, content, old if exists else None)
             if not exists:
-                return f"Sukses: file baru '{relative_path}' dibuat ({n_lines} baris)."
+                return f"Sukses: file baru '{relative_path}' dibuat ({n_lines} baris)." + warning
 
             diff = make_diff(old, content, _rel(workspace_path, target_file))
             return truncate_output(
                 f"Sukses: '{relative_path}' ditimpa ({n_lines} baris).\n\nDiff:\n{diff}",
                 limit=8000,
-            )
+            ) + warning
         except ValueError as ve:
             return f"Error: {ve}"
         except Exception as e:
@@ -364,12 +541,14 @@ class EditFileTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Mengedit file dengan penggantian string PERSIS (exact string replacement). "
+            "Mengedit file dengan penggantian string (exact string replacement). "
             "Ini adalah cara UTAMA untuk mengubah kode yang sudah ada — jauh lebih aman daripada write_file. "
             "Aturan: (1) file harus dibaca dulu dengan read_file; "
             "(2) 'old_string' harus cocok persis termasuk indentasi dan spasi, dan HARUS unik di file "
             "(sertakan beberapa baris konteks di sekitarnya bila perlu) kecuali replace_all=true; "
             "(3) jangan sertakan nomor baris dari output read_file. "
+            "Nomor baris yang terbawa dan selisih indentasi/spasi masih ditolerir otomatis, "
+            "tapi kalau gagal, pesan error berisi isi file yang sebenarnya — SALIN dari situ, jangan menebak. "
             "Tool mengembalikan diff dari perubahan yang dilakukan."
         )
 
@@ -423,6 +602,9 @@ class EditFileTool(BaseTool):
 
         if old_string == new_string:
             return "Error: 'old_string' dan 'new_string' identik — tidak ada yang diubah."
+        bad = reject_nul(new_string, "new_string")
+        if bad:
+            return bad
 
         try:
             target_file = resolve_path(workspace_path, relative_path)
@@ -447,57 +629,174 @@ class EditFileTool(BaseTool):
             with open(target_file, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
 
-            count = content.count(old_string)
-            if count == 0:
-                hint = self._near_miss_hint(content, old_string)
-                return (
-                    f"Error: 'old_string' tidak ditemukan di '{relative_path}'. "
-                    f"Teks harus cocok PERSIS termasuk indentasi dan whitespace, dan tanpa nomor baris.{hint}"
-                )
-            if count > 1 and not replace_all:
-                return (
-                    f"Error: 'old_string' ditemukan {count} kali di '{relative_path}'. "
-                    f"Tambahkan baris konteks di sekitarnya agar unik, atau set replace_all=true "
-                    f"jika memang ingin mengganti semuanya."
-                )
+            outcome = self._replace(content, old_string, new_string, replace_all)
+            if isinstance(outcome, str):  # pesan error, sudah lengkap dengan petunjuk
+                return outcome.replace("{path}", relative_path)
 
-            new_content = (
-                content.replace(old_string, new_string)
-                if replace_all
-                else content.replace(old_string, new_string, 1)
-            )
+            new_content, count, note = outcome
+            if new_content == content:
+                return (
+                    f"Error: penggantian tidak mengubah apa pun di '{relative_path}'. "
+                    f"Periksa lagi apakah 'new_string' benar-benar berbeda dari isi file."
+                )
 
             with open(target_file, "w", encoding="utf-8") as f:
                 f.write(new_content)
             tracker.mark_read(target_file)
 
             diff = make_diff(content, new_content, _rel(workspace_path, target_file))
-            header = f"Sukses: '{relative_path}' diedit ({count} penggantian)." if replace_all \
-                else f"Sukses: '{relative_path}' diedit (1 penggantian)."
-            return truncate_output(f"{header}\n\nDiff:\n{diff}", limit=8000)
+            header = f"Sukses: '{relative_path}' diedit ({count} penggantian)."
+            if note:
+                header += f" [{note}]"
+            return truncate_output(f"{header}\n\nDiff:\n{diff}", limit=8000) \
+                + syntax_warning(target_file, new_content, content)
         except ValueError as ve:
             return f"Error: {ve}"
         except Exception as e:
             return f"Error: Gagal mengedit file: {e}"
 
+    # -------------------------------------------------------------- pencocokan
+
+    def _replace(self, content: str, old_string: str, new_string: str, replace_all: bool):
+        """
+        Mencari & mengganti old_string secara bertingkat.
+
+        Returns:
+            (new_content, jumlah_penggantian, catatan) bila berhasil,
+            atau str berisi pesan error siap-kirim (memuat '{path}' sebagai placeholder).
+        """
+        # Kandidat: apa yang dikirim model, dan versinya tanpa nomor baris read_file.
+        candidates = [(old_string, new_string, "")]
+        clean_old = strip_line_numbers(old_string)
+        if clean_old is not None and clean_old != old_string:
+            clean_new = strip_line_numbers(new_string)
+            candidates.append((
+                clean_old,
+                clean_new if clean_new is not None else new_string,
+                "nomor baris dari read_file dibuang otomatis",
+            ))
+
+        # --- Tingkat 1: cocok persis (substring) ---
+        for cand_old, cand_new, note in candidates:
+            if not cand_old:
+                continue
+            count = content.count(cand_old)
+            if count == 1 or (count > 1 and replace_all):
+                n = count if replace_all else 1
+                new_content = content.replace(cand_old, cand_new, -1 if replace_all else 1)
+                return new_content, n, note
+            if count > 1 and not replace_all:
+                lines = self._occurrence_lines(content, cand_old)
+                return (
+                    f"Error: 'old_string' ditemukan {count} kali di '{{path}}' "
+                    f"(baris {lines}). Tambahkan baris konteks di sekitarnya agar unik, "
+                    f"atau set replace_all=true jika memang semuanya harus diganti."
+                )
+
+        # --- Tingkat 2: cocok per-baris dengan toleransi whitespace ---
+        content_lines = content.split("\n")
+        for cand_old, cand_new, note in candidates:
+            needle_lines, lead, trail = _trim_blank_edges(cand_old.split("\n"))
+            if not needle_lines:
+                continue
+            repl_lines = cand_new.split("\n")
+            # Baris kosong di ujung old_string tidak ikut dicocokkan, jadi jangan
+            # ikut ditulis balik dari new_string — kalau tidak, file kebanjiran baris kosong.
+            for _ in range(trail):
+                if repl_lines and not repl_lines[-1].strip():
+                    repl_lines.pop()
+            for _ in range(lead):
+                if repl_lines and not repl_lines[0].strip():
+                    repl_lines.pop(0)
+
+            for label, norm, reindent in _TOLERANCES:
+                spans = _find_line_spans(content_lines, needle_lines, norm)
+                if not spans or (len(spans) > 1 and not replace_all):
+                    continue
+
+                applied = list(content_lines)
+                for start in reversed(spans):
+                    block = repl_lines
+                    if reindent:
+                        shift = _indent_of(applied[start]) - _indent_of(needle_lines[0])
+                        block = _shift_indent(repl_lines, shift)
+                    applied = applied[:start] + block + applied[start + len(needle_lines):]
+
+                extra = f"{note}; " if note else ""
+                return (
+                    "\n".join(applied),
+                    len(spans),
+                    f"{extra}dicocokkan dengan toleransi {label} — bukan cocok persis, "
+                    f"periksa diff di bawah",
+                )
+
+        # --- Gagal total: beri model isi file yang SEBENARNYA untuk disalin ---
+        return self._mismatch_report(content, candidates[-1][0])
+
     @staticmethod
-    def _near_miss_hint(content: str, old_string: str) -> str:
-        """Bantu model menemukan penyebab mismatch yang paling umum (whitespace/indentasi)."""
-        stripped = old_string.strip()
-        if not stripped:
-            return ""
-        first_line = stripped.splitlines()[0]
-        if len(first_line) < 4:
-            return ""
-        matches = [
-            i for i, line in enumerate(content.splitlines(), 1)
-            if first_line in line
-        ]
-        if matches:
-            preview = matches[:5]
+    def _occurrence_lines(content: str, needle: str, limit: int = 6) -> str:
+        starts = []
+        idx = content.find(needle)
+        while idx != -1 and len(starts) < limit:
+            starts.append(content.count("\n", 0, idx) + 1)
+            idx = content.find(needle, idx + 1)
+        return ", ".join(str(s) for s in starts) or "?"
+
+    @staticmethod
+    def _mismatch_report(content: str, old_string: str) -> str:
+        """
+        Laporan kegagalan yang bisa langsung dipakai model untuk memperbaiki diri.
+
+        Kunci anti-halusinasi: jangan cuma bilang "tidak cocok", tapi tunjukkan
+        potongan isi file yang paling mirip supaya model menyalin dari fakta,
+        bukan dari ingatannya.
+        """
+        head = (
+            "Error: 'old_string' tidak ditemukan di '{path}'. Sudah dicoba juga tanpa nomor baris "
+            "serta dengan toleransi indentasi dan spasi, tetap tidak cocok."
+        )
+        content_lines = content.split("\n")
+        needle_lines, _, _ = _trim_blank_edges(old_string.split("\n"))
+        if not needle_lines:
+            return head + " 'old_string' kosong — kirim teks yang benar-benar ada di file."
+
+        window = len(needle_lines)
+        target = "\n".join(ln.strip() for ln in needle_lines)
+        matcher = difflib.SequenceMatcher()
+        matcher.set_seq2(target)
+
+        best_ratio, best_start = 0.0, -1
+        for i in range(max(1, len(content_lines) - window + 1)):
+            chunk = "\n".join(ln.strip() for ln in content_lines[i:i + window])
+            matcher.set_seq1(chunk)
+            if matcher.real_quick_ratio() <= best_ratio or matcher.quick_ratio() <= best_ratio:
+                continue
+            ratio = matcher.ratio()
+            if ratio > best_ratio:
+                best_ratio, best_start = ratio, i
+
+        if best_start < 0 or best_ratio < 0.35:
             return (
-                f" Petunjuk: baris pertama old_string ditemukan di baris {preview} — "
-                f"kemungkinan besar bedanya di indentasi atau trailing whitespace. "
-                f"Baca ulang bagian itu dengan read_file(offset=...) dan salin persis."
+                head + " Tidak ada bagian file yang mirip — kemungkinan Anda salah file, "
+                "atau teks itu memang belum ada. Baca ulang file dengan read_file, "
+                "atau pakai grep untuk menemukan lokasi yang benar."
             )
-        return " Petunjuk: baca ulang file dengan read_file untuk melihat isi terkini."
+
+        actual = _numbered(content_lines, best_start, best_start + window)
+        sent = "\n".join(needle_lines[:window])
+        diff = "".join(difflib.unified_diff(
+            [ln + "\n" for ln in needle_lines],
+            [ln + "\n" for ln in content_lines[best_start:best_start + window]],
+            fromfile="old_string-yang-Anda-kirim", tofile="isi-file-sebenarnya", n=0,
+        ))
+        return truncate_output(
+            f"{head}\n\n"
+            f"Bagian file yang paling mirip ada di baris {best_start + 1}-{best_start + window} "
+            f"(kemiripan {best_ratio * 100:.0f}%). ISI FILE YANG SEBENARNYA:\n"
+            f"{actual}\n\n"
+            f"Perbedaannya:\n{diff}\n"
+            f"LANGKAH BERIKUTNYA: salin blok 'ISI FILE YANG SEBENARNYA' di atas sebagai old_string, "
+            f"buang nomor baris dan tanda '→', pertahankan indentasinya apa adanya. "
+            f"Jangan mengirim ulang old_string yang sama seperti tadi:\n{sent[:600]}",
+            limit=6000,
+        )

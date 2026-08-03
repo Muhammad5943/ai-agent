@@ -13,6 +13,18 @@ class ToolDenied(Exception):
     """Dilempar saat user menolak eksekusi sebuah tool."""
 
 
+# Tool yang deterministik: argumen sama + sudah gagal 2x = pasti gagal lagi,
+# jadi percobaan ketiga diblokir. (run_terminal_command TIDAK termasuk — perintah
+# yang sama wajar dijalankan ulang setelah kode diperbaiki.)
+DETERMINISTIC_TOOLS = {"edit_file", "write_file"}
+
+MAX_SAME_FAILURE = 2
+MAX_FAILURE_STREAK = 3
+# Batas berapa kali pemanggilan yang sudah diblokir masih diulang sebelum giliran
+# dihentikan — supaya user tidak menonton error yang sama sampai iterasi habis.
+MAX_BLOCKED_CALLS = 3
+
+
 def _looks_like_tool_call(text: str) -> bool:
     """
     Mendeteksi jawaban yang jelas-jelas bermaksud memanggil tool tetapi JSON-nya rusak,
@@ -163,7 +175,9 @@ class CodingAgent:
         on_chunk=None,
         on_tool_start=None,
         on_tool_end=None,
+        on_thinking=None,
         context_budget: int = DEFAULT_CONTEXT_CHAR_BUDGET,
+        system_extra: str = "",
     ) -> list[dict]:
         """
         Menjalankan ReAct loop sampai model berhenti memanggil tool.
@@ -172,11 +186,15 @@ class CodingAgent:
             on_chunk(delta: str)                  -> dipanggil tiap potongan teks baru.
             on_tool_start(name: str, args: dict)  -> kembalikan False untuk MENOLAK eksekusi tool.
             on_tool_end(name: str, result: str)   -> dipanggil setelah tool selesai.
+            on_thinking(delta: str)               -> reasoning terpisah dari model thinking.
+
+        system_extra: instruksi tambahan yang ditempel ke system prompt untuk giliran ini
+            (dipakai untuk menyuntikkan skill yang relevan — lihat core/skills.py).
 
         Returns:
             list[dict]: pesan-pesan baru yang dihasilkan selama loop ini.
         """
-        system_prompt = build_system_prompt(workspace_path)
+        system_prompt = build_system_prompt(workspace_path, extra=system_extra)
         api_messages: list[dict] = [{"role": "system", "content": system_prompt}]
 
         for msg in messages:
@@ -187,16 +205,20 @@ class CodingAgent:
             api_messages.append(payload)
 
         new_history: list[dict] = []
-        recent_signatures: list[str] = []
+        # Penjaga perulangan: signature terakhir, jumlah kegagalan per signature,
+        # dan kegagalan berturut-turut per tool.
+        guard = {"recent": [], "failed": {}, "streak": {}, "blocked": 0}
         tools_used: list[str] = []
         iteration = 0
         malformed_retries = 0
+        empty_retries = 0
 
         while iteration < max_iterations:
             iteration += 1
             api_messages = self._compact(api_messages, context_budget)
 
             full_response = ""
+            thinking_text = ""
             tool_calls_detected: list[dict] = []
 
             stream = self.provider.chat_stream(
@@ -213,6 +235,10 @@ class CodingAgent:
                     full_response += delta
                     if on_chunk:
                         on_chunk(delta)
+                elif chunk["type"] == "thinking":
+                    thinking_text += chunk["delta"]
+                    if on_thinking:
+                        on_thinking(chunk["delta"])
                 elif chunk["type"] == "tool_calls":
                     tool_calls_detected = chunk["tool_calls"]
 
@@ -233,7 +259,7 @@ class CodingAgent:
 
                     result = self._dispatch(
                         tool_name, tool_args, workspace_path,
-                        recent_signatures, tools_used,
+                        guard, tools_used,
                         on_tool_start, on_tool_end,
                     )
 
@@ -245,6 +271,9 @@ class CodingAgent:
                     }
                     api_messages.append(tool_msg)
                     new_history.append(tool_msg)
+
+                if self._give_up(guard, new_history, on_chunk):
+                    break
                 continue
 
             # --- B. Fallback: tool call ditulis sebagai blok JSON di teks ---
@@ -256,7 +285,7 @@ class CodingAgent:
 
                 result = self._dispatch(
                     tool_name, tool_args, workspace_path,
-                    recent_signatures, tools_used,
+                    guard, tools_used,
                     on_tool_start, on_tool_end,
                 )
 
@@ -266,6 +295,9 @@ class CodingAgent:
                 }
                 api_messages.append(tool_msg)
                 new_history.append(tool_msg)
+
+                if self._give_up(guard, new_history, on_chunk):
+                    break
                 continue
 
             # --- C. Teks tampak seperti tool call tapi gagal di-parse ---
@@ -285,7 +317,19 @@ class CodingAgent:
                 )})
                 continue
 
-            # --- D. Tidak ada tool call lagi: selesai ---
+            # --- D. Model thinking yang berhenti tanpa jawaban maupun tool call ---
+            # Terjadi pada model reasoning (gemma4, qwen3) ketika seluruh output
+            # masuk ke kanal thinking. Tanpa dorongan ini, giliran selesai kosong.
+            if not full_response.strip() and thinking_text.strip() and empty_retries < 2:
+                empty_retries += 1
+                api_messages.append({"role": "assistant", "content": ""})
+                api_messages.append({"role": "user", "content": (
+                    "[SISTEM] Anda hanya mengirim proses berpikir tanpa jawaban maupun pemanggilan tool. "
+                    "Lanjutkan sekarang: panggil tool yang diperlukan, atau tulis jawaban akhirnya."
+                )})
+                continue
+
+            # --- E. Tidak ada tool call lagi: selesai ---
             new_history.append({"role": "assistant", "content": full_response})
             break
         else:
@@ -308,18 +352,18 @@ class CodingAgent:
 
     def _dispatch(
         self, tool_name, tool_args, workspace_path,
-        recent_signatures, tools_used,
+        guard, tools_used,
         on_tool_start, on_tool_end,
     ) -> str:
         """Menjalankan satu tool: cek izin, deteksi loop, eksekusi, laporkan."""
         signature = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, default=str)}"
-        if recent_signatures[-2:].count(signature) == 2:
-            return (
-                f"Error: pemanggilan '{tool_name}' dengan argumen yang sama persis diulang 3 kali "
-                f"tanpa hasil berbeda. Hentikan pengulangan — ubah pendekatan Anda, atau laporkan "
-                f"ke user apa yang menghalangi."
-            )
-        recent_signatures.append(signature)
+        blocked = self._loop_block(tool_name, tool_args, signature, guard)
+        if blocked:
+            guard["blocked"] = guard.get("blocked", 0) + 1
+            if on_tool_end:
+                on_tool_end(tool_name, blocked)
+            return blocked
+        guard["recent"].append(signature)
 
         if on_tool_start:
             try:
@@ -337,7 +381,83 @@ class CodingAgent:
 
         tools_used.append(tool_name)
         result = self._execute_tool(tool_name, tool_args, workspace_path)
+        result = self._track_outcome(tool_name, signature, result, guard)
 
         if on_tool_end:
             on_tool_end(tool_name, result)
         return result
+
+    # ----------------------------------------------------------- loop guard
+    #
+    # Model lokal cenderung mengulang pemanggilan tool yang gagal apa adanya
+    # sampai batas iterasi habis. Penjaga di bawah memutus pola itu lebih awal
+    # dan mengganti pesan error yang sama dengan instruksi pemulihan konkret.
+
+    @staticmethod
+    def _loop_block(tool_name, tool_args, signature, guard) -> str | None:
+        """Mengembalikan pesan penolakan bila pemanggilan ini jelas perulangan sia-sia."""
+        recent = guard["recent"]
+        if tool_name in DETERMINISTIC_TOOLS and guard["failed"].get(signature, 0) >= MAX_SAME_FAILURE:
+            path = tool_args.get("relative_path") or tool_args.get("path") or "file itu"
+            return (
+                f"Error: pemanggilan '{tool_name}' ini SUDAH gagal {MAX_SAME_FAILURE} kali dengan argumen "
+                f"yang sama, jadi tidak dijalankan lagi — hasilnya pasti sama. Ganti pendekatan sekarang:\n"
+                f"1. Panggil read_file('{path}') dengan offset di sekitar bagian yang mau diubah, lalu "
+                f"salin teksnya PERSIS dari output itu (tanpa nomor baris) sebagai old_string.\n"
+                f"2. Atau perkecil old_string menjadi satu baris unik saja.\n"
+                f"3. Kalau tetap tidak bisa, jelaskan ke user apa yang menghalangi — jangan mencoba lagi "
+                f"dengan argumen yang sama."
+            )
+
+        if recent[-2:].count(signature) == 2:
+            return (
+                f"Error: pemanggilan '{tool_name}' dengan argumen yang sama persis diulang 3 kali "
+                f"tanpa hasil berbeda. Hentikan pengulangan — ubah pendekatan Anda, atau laporkan "
+                f"ke user apa yang menghalangi."
+            )
+        return None
+
+    @staticmethod
+    def _give_up(guard, new_history, on_chunk) -> bool:
+        """
+        Menghentikan giliran saat model hanya mengulang pemanggilan yang sudah diblokir.
+
+        Lebih baik berhenti dan melapor daripada menghabiskan sisa iterasi untuk
+        error yang sama — itu yang membuat agent terlihat 'ngelantur'.
+        """
+        if guard.get("blocked", 0) < MAX_BLOCKED_CALLS:
+            return False
+        message = (
+            "\n\n⚠️ Saya menghentikan giliran ini: pemanggilan tool yang sama terus diulang "
+            "padahal sudah gagal, jadi tidak ada kemajuan. Lihat pesan error terakhir di atas — "
+            "biasanya penyebabnya `old_string` yang tidak cocok dengan isi file. "
+            "Coba minta saya membaca bagian file yang dituju lebih dulu, atau perjelas perubahan "
+            "yang Anda inginkan."
+        )
+        if on_chunk:
+            on_chunk(message)
+        new_history.append({"role": "assistant", "content": message})
+        return True
+
+    @staticmethod
+    def _track_outcome(tool_name, signature, result, guard) -> str:
+        """Mencatat sukses/gagal dan menambahkan instruksi eskalasi saat gagal berturut-turut."""
+        failed = isinstance(result, str) and result.startswith(("Error", "Ditolak"))
+        streaks = guard["streak"]
+
+        if not failed:
+            streaks[tool_name] = 0
+            return result
+
+        guard["failed"][signature] = guard["failed"].get(signature, 0) + 1
+        streaks[tool_name] = streaks.get(tool_name, 0) + 1
+        if streaks[tool_name] < MAX_FAILURE_STREAK:
+            return result
+
+        return result + (
+            f"\n\n[PERINGATAN SISTEM] '{tool_name}' sudah gagal {streaks[tool_name]} kali berturut-turut. "
+            f"Berhenti mengulang pola yang sama. Pilih salah satu: (a) kumpulkan fakta baru dulu "
+            f"(read_file pada rentang baris yang tepat, grep untuk menemukan lokasi sebenarnya), "
+            f"(b) pakai tool lain untuk mencapai tujuan yang sama, atau (c) berhenti dan laporkan ke user "
+            f"apa yang gagal beserta pesan errornya. JANGAN mengarang isi file — baca dulu."
+        )

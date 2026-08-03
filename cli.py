@@ -1,9 +1,9 @@
 import os
+import re
 import sys
 import json
 import argparse
 import subprocess
-import base64
 import platform
 import shutil
 import time
@@ -18,11 +18,15 @@ except ImportError:
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider
 from core.config import OLLAMA_BASE_URL
+from core import vision
+from core.skills import load_skills, render_skills, select_skills
 from tools import get_default_registry, classify_command
+from tools import image_tools
 from tools.todo_tools import state as todo_state
 from tools.file_state import tracker as file_tracker
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.status import Status
@@ -39,74 +43,126 @@ if os.path.exists(_app_env):
 console = Console()
 
 SESSION_DIR = os.path.join(SCRIPT_DIR, ".sessions")
+IMAGE_DIR = os.path.join(SCRIPT_DIR, ".images")
 READ_ONLY_TOOLS = {
     "list_directory", "glob", "grep", "read_file", "search_code",
     "google_search", "stackoverflow_search", "semantic_search",
-    "symbol_search", "todo_write",
+    "symbol_search", "todo_write", "view_image",
+    "code_context", "analyze_traceback", "code_check",
 }
+
+_IMAGE_EXT_RE = "png|jpe?g|gif|bmp|webp"
+# Path gambar yang diketik/di-drag ke terminal: bisa dikutip, di-escape spasinya,
+# atau berupa URI file:// (drag & drop dari file manager).
+_IMAGE_PATH_RE = re.compile(
+    rf"""(?:file://)?(?:'(?P<q1>[^']+\.(?:{_IMAGE_EXT_RE}))'"""
+    rf"""|"(?P<q2>[^"]+\.(?:{_IMAGE_EXT_RE}))\""""
+    # '\\[ ]' — bukan '\\ ' — karena spasi telanjang diabaikan oleh re.VERBOSE.
+    rf"""|(?P<raw>(?:[^\s'"]|\\[ ])+\.(?:{_IMAGE_EXT_RE})))""",
+    re.IGNORECASE | re.VERBOSE,
+)
 
 
 # --------------------------------------------------------------------- utils
 
-def get_clipboard_image_bytes(timeout_seconds: int = 2) -> bytes:
-    """Best-effort pengambilan gambar dari clipboard (xclip/xsel/pngpaste/Pillow)."""
-    try:
-        if shutil.which("xclip"):
-            for t in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
-                try:
-                    p = subprocess.run(
-                        ["xclip", "-selection", "clipboard", "-t", t, "-o"],
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout_seconds,
-                    )
-                    if p.returncode == 0 and p.stdout:
-                        return p.stdout
-                except subprocess.TimeoutExpired:
-                    pass
-        if shutil.which("xsel"):
-            for t in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
-                try:
-                    p = subprocess.run(
-                        ["xsel", "-b", "-t", t],
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout_seconds,
-                    )
-                    if p.returncode == 0 and p.stdout:
-                        return p.stdout
-                except subprocess.TimeoutExpired:
-                    pass
-    except Exception:
-        pass
+def get_clipboard_image_bytes(timeout_seconds: int = 3) -> bytes:
+    """Best-effort pengambilan gambar dari clipboard (wl-paste/xclip/xsel/pngpaste/Pillow)."""
+    mimes = ("image/png", "image/jpeg", "image/jpg", "image/webp")
+
+    def try_run(cmd) -> bytes | None:
+        try:
+            p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=timeout_seconds)
+            return p.stdout if p.returncode == 0 and p.stdout else None
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+
+    if shutil.which("wl-paste"):  # Wayland
+        for t in mimes:
+            data = try_run(["wl-paste", "--type", t])
+            if data:
+                return data
+    if shutil.which("xclip"):
+        for t in mimes:
+            data = try_run(["xclip", "-selection", "clipboard", "-t", t, "-o"])
+            if data:
+                return data
+    if shutil.which("xsel"):
+        for t in mimes:
+            data = try_run(["xsel", "-b", "-t", t])
+            if data:
+                return data
 
     if platform.system() == "Darwin":
         if shutil.which("pngpaste"):
-            try:
-                p = subprocess.run(["pngpaste", "-"], stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, timeout=timeout_seconds)
-                if p.returncode == 0 and p.stdout:
-                    return p.stdout
-            except subprocess.TimeoutExpired:
-                pass
-        try:
-            p = subprocess.run([sys.executable, "-c", (
-                "from PIL import ImageGrab; import io, sys; im=ImageGrab.grabclipboard(); "
-                "buf=io.BytesIO(); im.save(buf, 'PNG'); sys.stdout.buffer.write(buf.getvalue())"
-            )], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout_seconds)
-            if p.returncode == 0 and p.stdout:
-                return p.stdout
-        except Exception:
-            pass
+            data = try_run(["pngpaste", "-"])
+            if data:
+                return data
+    data = try_run([sys.executable, "-c", (
+        "from PIL import ImageGrab; import io, sys; im=ImageGrab.grabclipboard(); "
+        "buf=io.BytesIO(); im.save(buf, 'PNG'); sys.stdout.buffer.write(buf.getvalue())"
+    )])
+    if data:
+        return data
 
     raise RuntimeError(
-        "Tidak dapat membaca gambar dari clipboard. Pasang salah satu: xclip / xsel (Linux), "
-        "pngpaste atau Pillow (macOS). Contoh: sudo apt install xclip"
+        "Tidak ada gambar di clipboard (atau alat pembacanya belum terpasang). "
+        "Salin dulu gambarnya (mis. screenshot ke clipboard), atau pakai '/img <path-gambar>'. "
+        "Linux butuh xclip/wl-clipboard: sudo apt install xclip"
     )
 
 
+def save_pasted_image(data: bytes) -> str:
+    """Menyimpan gambar clipboard ke disk agar bisa dirujuk ulang oleh tool view_image."""
+    os.makedirs(IMAGE_DIR, exist_ok=True)
+    ext = ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        ext = ".jpg"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        ext = ".webp"
+    path = os.path.join(IMAGE_DIR, f"paste-{datetime.now().strftime('%Y%m%d-%H%M%S')}{ext}")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def extract_image_paths(text: str, workspace_path: str) -> tuple[list[str], str]:
+    """
+    Memisahkan path gambar dari teks input user (hasil paste/drag & drop terminal).
+
+    Returns:
+        (daftar path absolut yang benar-benar ada, teks tanpa path tersebut).
+    """
+    found: list[str] = []
+    spans: list[tuple[int, int]] = []
+    for m in _IMAGE_PATH_RE.finditer(text or ""):
+        raw = m.group("q1") or m.group("q2") or m.group("raw") or ""
+        candidate = raw.replace("\\ ", " ").strip().rstrip(".,;:)")
+        for base in (candidate, os.path.join(workspace_path, candidate)):
+            full = os.path.abspath(os.path.expanduser(base))
+            if os.path.isfile(full):
+                if full not in found:
+                    found.append(full)
+                spans.append(m.span())
+                break
+
+    remaining = text or ""
+    for start, end in reversed(spans):
+        remaining = remaining[:start] + remaining[end:]
+    return found, " ".join(remaining.split())
+
+
 def render_tool_result(name: str, result: str) -> None:
-    """Menampilkan hasil tool dengan format yang enak dibaca (diff berwarna, dll)."""
+    """
+    Menampilkan hasil tool dengan format yang enak dibaca (diff berwarna, dll).
+
+    Isi hasil tool selalu di-escape: teks dalam kurung siku (mis. '[nomor baris
+    dibuang]') akan ditelan oleh parser markup rich kalau tidak diescape.
+    """
     text = str(result)
 
     if text.startswith("Error") or text.startswith("Ditolak"):
-        console.print(Panel(text[:1500], title=f"❌ {name}", border_style="red"))
+        console.print(Panel(escape(text[:1500]), title=f"❌ {name}", border_style="red"))
         return
 
     if name == "todo_write":
@@ -115,7 +171,7 @@ def render_tool_result(name: str, result: str) -> None:
 
     if name in ("edit_file", "write_file") and "\nDiff:\n" in text:
         header, diff = text.split("\nDiff:\n", 1)
-        console.print(f"[green]{header.strip()}[/green]")
+        console.print(f"[green]{escape(header.strip())}[/green]")
         console.print(Syntax(diff[:4000], "diff", theme="ansi_dark", word_wrap=False))
         return
 
@@ -123,12 +179,12 @@ def render_tool_result(name: str, result: str) -> None:
         first = text.splitlines()[0] if text else ""
         failed = not first.endswith(": 0")
         snippet = text if len(text) <= 3000 else text[:3000] + "\n... (dipotong)"
-        console.print(Panel(snippet, title=f"$ {name}",
+        console.print(Panel(escape(snippet), title=f"$ {name}",
                             border_style="red" if failed else "green"))
         return
 
     snippet = text if len(text) <= 1200 else text[:1200] + f"\n... (+{len(text) - 1200} karakter)"
-    console.print(Panel(snippet, title=f"✅ {name}", border_style="dim"))
+    console.print(Panel(escape(snippet), title=f"✅ {name}", border_style="dim"))
 
 
 class StreamFilter:
@@ -220,7 +276,8 @@ class StreamFilter:
         self.printed_any = False
 
 
-HELP_TEXT = """[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
+# Raw string: '\[' adalah escape milik markup rich, bukan escape Python.
+HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
 
 [bold]Pemakaian[/bold]
   aj-bot                      Mode interaktif
@@ -230,7 +287,10 @@ HELP_TEXT = """[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   -w, --workspace PATH   Direktori kerja (default: direktori sekarang)
   -p, --provider NAME    ollama | openrouter | nvidia (default: ollama)
   -m, --model NAME       Nama model
-  -t, --temperature N    Temperature (default 0.1)
+  -t, --temperature N    Temperature (default: 0.1, atau 0.7 untuk gemma/thinking)
+      --vision-model M   Model pembaca gambar bila model utama buta gambar
+      --thinking         Nyalakan mode berpikir model (default mati; kalau nyala,
+                         reasoning panjang bisa membuat jawaban keluar kosong)
       --max-tokens N     Maksimum token output (default 4096)
       --max-iterations N Maksimum langkah agent per giliran (default 50)
       --safe             Minta konfirmasi untuk SETIAP perubahan file & perintah
@@ -241,14 +301,34 @@ HELP_TEXT = """[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
 [bold]Perintah dalam sesi[/bold]
   /help        Bantuan ini            /tools    Daftar tool yang aktif
   /clear       Kosongkan riwayat      /todo     Lihat daftar task
-  /cost        Statistik giliran      /paste    Ambil gambar dari clipboard
+  /cost        Statistik giliran      /vision   Status dukungan gambar
   /save        Simpan sesi            /cwd      Lihat workspace
+  /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   exit, quit   Keluar
 
+[bold]Skill (playbook otomatis)[/bold]
+  Skill adalah prosedur kerja dalam file markdown yang ikut dikirim ke model hanya
+  saat relevan — mis. skill [bold]debugging[/bold] menyala saat Anda menyebut error/bug,
+  skill [bold]optimal-code[/bold] saat menyebut refactor/performa/implementasi.
+  Tambahkan skill sendiri: buat file .md di [dim]<workspace>/.ajbot/skills/[/dim] dengan
+  front matter [dim]name / description / triggers[/dim].
+
+[bold]Gambar (untuk debugging dari screenshot)[/bold]
+  /paste \[instruksi]        Ambil gambar dari clipboard lalu analisis
+  /img <path> \[instruksi]   Analisis file gambar
+  Tulis/drag path gambar di kalimat biasa juga otomatis terdeteksi, mis.
+    [dim]kenapa error ini? ~/Pictures/error.png[/dim]
+  Agent juga punya tool [bold]view_image[/bold] untuk melihat gambar sendiri.
+
 [bold]Yang bisa dilakukan[/bold]
+  • Memahami sebuah fungsi utuh sebelum mengubahnya — kontrak, callee, dan siapa
+    pemanggilnya — lewat tool [bold]code_context[/bold]
+  • Membedah traceback dalam satu langkah dengan [bold]analyze_traceback[/bold], lalu
+    memverifikasi hasil editnya dengan [bold]code_check[/bold]
   • Menganalisis & memperbaiki bug lintas file (baca kode dulu, bukan menebak)
   • Membuat fitur baru, refactor, dan menulis test
   • Menjalankan test/linter/build, membaca errornya, lalu memperbaiki sendiri
+  • Membaca screenshot error/mockup UI dan menindaklanjutinya di kode
   • Menjelaskan bagian kode mana pun dengan rujukan file:baris
 """
 
@@ -290,7 +370,12 @@ def parse_args():
     parser.add_argument("-w", "--workspace", default=".")
     parser.add_argument("-p", "--provider", choices=["ollama", "openrouter", "nvidia"], default="ollama")
     parser.add_argument("-m", "--model", default=None)
-    parser.add_argument("-t", "--temperature", type=float, default=0.1)
+    parser.add_argument("-t", "--temperature", type=float, default=None)
+    parser.add_argument("--vision-model", default=None,
+                        help="Model untuk menganalisis gambar bila model utama tidak bisa melihat.")
+    parser.add_argument("--thinking", action="store_true",
+                        help="Nyalakan & tampilkan mode berpikir model (default: dimatikan, "
+                             "karena reasoning panjang membuat jawaban/tool call keluar kosong).")
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--max-iterations", type=int, default=50)
     parser.add_argument("--safe", action="store_true", help="Konfirmasi setiap aksi yang mengubah state")
@@ -302,9 +387,24 @@ def parse_args():
     return parser.parse_args()
 
 
-def build_provider(provider_name: str, model_name: str | None):
+def default_temperature(model: str) -> float:
+    """
+    Temperature default per keluarga model.
+
+    Model coding instruct paling akurat di suhu sangat rendah, tetapi model
+    gemma/thinking justru terjebak mengulang kalimat & pemanggilan tool yang sama
+    saat suhunya mendekati 0 — jadi keluarga itu diberi suhu rekomendasi vendornya.
+    """
+    low = (model or "").lower()
+    if low.startswith(("gemma", "glm", "qwen3", "deepseek-r1")):
+        return 0.7
+    return 0.1
+
+
+def build_provider(provider_name: str, model_name: str | None, think: bool = False):
     if provider_name == "ollama":
-        return OllamaProvider(OLLAMA_BASE_URL), model_name or "qwen2.5-coder:14b-instruct"
+        return (OllamaProvider(OLLAMA_BASE_URL, think=think),
+                model_name or "qwen2.5-coder:14b-instruct")
     if provider_name == "openrouter":
         api_key = os.getenv("OPENROUTER_API_KEY")
         if not api_key:
@@ -335,9 +435,24 @@ def main():
         console.print(f"[red]Error: workspace '{workspace_path}' tidak ada.[/red]")
         sys.exit(1)
 
-    llm_provider, model_name = build_provider(args.provider, args.model)
+    llm_provider, model_name = build_provider(args.provider, args.model, think=args.thinking)
+    temperature = args.temperature if args.temperature is not None else default_temperature(model_name)
     tool_registry = get_default_registry(include_extras=not args.no_extras)
     agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry)
+
+    # --- skill: playbook yang hanya dikirim ke model saat relevan ---
+    available_skills = load_skills(workspace_path)
+    skill_state: dict = {"forced": set()}
+
+    # --- kemampuan melihat gambar ---
+    is_ollama = args.provider == "ollama"
+    model_sees_images = (
+        vision.supports_vision(model_name, OLLAMA_BASE_URL) if is_ollama else True
+    )
+    vision_model = args.vision_model or os.getenv("AJBOT_VISION_MODEL")
+    if not vision_model and is_ollama and not model_sees_images:
+        vision_model = vision.pick_vision_model(OLLAMA_BASE_URL)
+    image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_model)
 
     # --- state UI streaming ---
     active_status: list = [None]
@@ -379,11 +494,25 @@ def main():
         stop_status()
         stream_filter.feed(delta)
 
+    thinking_shown = [False]
+
+    def on_thinking(delta: str):
+        """Reasoning model thinking: ditampilkan redup, terpisah dari jawaban."""
+        if not args.thinking:
+            return
+        stop_status()
+        if not thinking_shown[0]:
+            thinking_shown[0] = True
+            console.print("[dim italic]— berpikir —[/dim italic]")
+        sys.stdout.write(f"\033[2m{delta}\033[0m")
+        sys.stdout.flush()
+
     def on_tool_start(name: str, tool_args: dict):
         stream_filter.flush()
-        if stream_filter.printed_any:
+        if stream_filter.printed_any or thinking_shown[0]:
             print()
         stream_filter.reset()
+        thinking_shown[0] = False
         stop_status()
 
         tool = tool_registry.get(name)
@@ -426,23 +555,49 @@ def main():
         if messages:
             console.print(f"[dim]Melanjutkan sesi terakhir ({len(messages)} pesan).[/dim]")
 
+    def recent_user_text(limit: int = 2) -> str:
+        """Teks permintaan user terakhir — dasar pemilihan skill."""
+        texts = []
+        for msg in reversed(messages):
+            if msg.get("role") != "user":
+                continue
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(str(part) for part in content)
+            texts.append(str(content))
+            if len(texts) >= limit:
+                break
+        return "\n".join(texts)
+
     def run_turn() -> bool:
         """Menjalankan satu giliran agent. Return False bila dibatalkan user."""
         turn_stats["tools"] = 0
         turn_stats["started"] = time.time()
         stream_filter.reset()
+        thinking_shown[0] = False
+
+        active_skills = select_skills(
+            available_skills, recent_user_text(), skill_state["forced"]
+        )
+        if active_skills:
+            console.print(
+                f"[dim]🧠 skill: {', '.join(s.name for s in active_skills)}[/dim]"
+            )
+
         start_status()
         try:
             new_messages = agent.run(
                 messages=messages,
                 model=model_name,
                 workspace_path=workspace_path,
-                temperature=args.temperature,
+                temperature=temperature,
                 max_tokens=args.max_tokens,
                 max_iterations=args.max_iterations,
                 on_chunk=on_chunk,
                 on_tool_start=on_tool_start,
                 on_tool_end=on_tool_end,
+                on_thinking=on_thinking,
+                system_extra=render_skills(active_skills),
             )
             messages.extend(new_messages)
             stream_filter.flush()
@@ -458,36 +613,139 @@ def main():
             stop_status()
             save_session(messages, workspace_path, model_name)
 
-    def attach_clipboard_image() -> bool:
+    def attach_images(paths: list[str], prompt: str) -> bool:
+        """
+        Melampirkan gambar ke percakapan.
+
+        Model yang punya kapabilitas vision menerima gambarnya langsung. Model buta
+        gambar (mis. qwen2.5-coder) tidak bisa — untuk itu gambar dideskripsikan lebih
+        dulu oleh model vision terpisah dan yang masuk ke riwayat adalah teksnya,
+        supaya agent tetap bisa bekerja dengan isi gambar.
+        """
+        loaded: list[tuple[str, str]] = []
+        for p in paths:
+            try:
+                b64, size = vision.load_image(p)
+            except (OSError, ValueError) as e:
+                console.print(f"[red]Gagal membaca '{p}': {e}[/red]")
+                continue
+            loaded.append((b64, p))
+            image_tools.allow_path(p)
+            console.print(f"[dim]🖼  {p} ({size / 1024:.0f} KB)[/dim]")
+        if not loaded:
+            return False
+
+        instruction = prompt.strip() or (
+            "Analisis gambar terlampir. Kutip pesan error/teks yang terlihat, lalu "
+            "hubungkan dengan kode di workspace ini dan jelaskan penyebabnya."
+        )
+        listing = "\n".join(f"- {p}" for _, p in loaded)
+
+        if model_sees_images:
+            content = [{"type": "text", "text": (
+                f"{instruction}\n\nFile gambar (sudah terlampir langsung di pesan ini — "
+                f"lihat sendiri, tidak perlu memanggil view_image):\n{listing}"
+            )}]
+            for b64, p in loaded:
+                ext = os.path.splitext(p)[1].lower().lstrip(".") or "png"
+                mime = "jpeg" if ext in ("jpg", "jpeg") else ext
+                content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/{mime};base64,{b64}"},
+                })
+            messages.append({"role": "user", "content": content})
+            return True
+
+        # Jalur fallback: minta model vision mendeskripsikan gambarnya lebih dulu.
+        if not vision_model:
+            console.print(
+                f"[red]Model '{model_name}' tidak bisa melihat gambar dan tidak ada model vision "
+                f"terpasang.[/red] [dim]Pasang salah satu (mis. `ollama pull qwen2.5-vl:7b`) "
+                f"atau jalankan dengan -m gemma4:26b.[/dim]"
+            )
+            return False
+
+        console.print(f"[dim]Model '{model_name}' tidak bisa melihat gambar — "
+                      f"dianalisis dulu oleh '{vision_model}'...[/dim]")
+        start_status(f"👁  {vision_model} membaca gambar...")
+        try:
+            described = vision.describe_images(
+                [b64 for b64, _ in loaded], question=instruction,
+                model=vision_model, base_url=OLLAMA_BASE_URL,
+            )
+        finally:
+            stop_status()
+        if described.startswith("Error"):
+            console.print(f"[red]{described}[/red]")
+            return False
+
+        console.print(Panel(escape(described[:2000]),
+                            title="👁 Hasil analisis gambar", border_style="magenta"))
+        messages.append({"role": "user", "content": (
+            f"{instruction}\n\nFile gambar:\n{listing}\n\n"
+            f"Isi gambar tersebut (hasil pembacaan model vision, perlakukan sebagai fakta — "
+            f"tidak perlu memanggil view_image lagi untuk file ini):\n{described}"
+        )})
+        return True
+
+    def attach_clipboard_image(prompt: str = "") -> bool:
         try:
             img = get_clipboard_image_bytes()
         except Exception as e:
-            console.print(f"[red]Gagal mengambil gambar: {e}[/red]")
+            console.print(f"[red]{e}[/red]")
             return False
-        b64 = base64.b64encode(img).decode("utf-8")
-        messages.append({"role": "user", "content": [
-            {"type": "text", "text": "[gambar dari clipboard]"},
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-        ]})
-        console.print("[dim]Gambar dari clipboard dilampirkan.[/dim]")
+        path = save_pasted_image(img)
+        console.print(f"[dim]Gambar clipboard disimpan ke {path}[/dim]")
+        return attach_images([path], prompt)
+
+    def queue_user_message(text: str) -> bool:
+        """
+        Menyiapkan satu pesan user, termasuk gambar.
+
+        Gambar bisa masuk lewat tiga cara: '/paste' (clipboard), '/img <path>', atau
+        path gambar yang ikut tertulis di kalimat biasa — yang terakhir menangani
+        drag & drop file ke terminal, karena terminal menuliskannya sebagai path.
+        """
+        stripped = text.strip()
+        head, _, rest = stripped.partition(" ")
+        head = head.lower()
+
+        if head in ("/paste", "/paste-image", "/pastepng"):
+            return attach_clipboard_image(rest.strip())
+
+        if head in ("/img", "/image", "/gambar"):
+            paths, leftover = extract_image_paths(rest, workspace_path)
+            if not paths:
+                console.print(
+                    "[red]Tidak ada file gambar yang ditemukan.[/red] "
+                    "[dim]Pakai: /img <path-gambar> [instruksi][/dim]"
+                )
+                return False
+            return attach_images(paths, leftover)
+
+        paths, leftover = extract_image_paths(stripped, workspace_path)
+        if paths:
+            return attach_images(paths, leftover)
+
+        messages.append({"role": "user", "content": text})
         return True
 
     # ------------------------------------------------------------ one-shot
     prompt_text = " ".join(args.prompt) if args.prompt else ""
     if prompt_text.strip():
-        if prompt_text.strip().lower() in ("/paste", "/paste-image", "/pastepng"):
-            if not attach_clipboard_image():
-                sys.exit(1)
-        else:
-            messages.append({"role": "user", "content": prompt_text})
+        if not queue_user_message(prompt_text):
+            sys.exit(1)
         run_turn()
         return
 
     # ---------------------------------------------------------- interaktif
+    vision_note = "gambar: native" if model_sees_images else (
+        f"gambar: lewat {vision_model}" if vision_model else "gambar: tidak didukung"
+    )
     console.print(Panel(
         f"Workspace : [bold green]{workspace_path}[/bold green]\n"
         f"Provider  : [bold]{args.provider}[/bold]\n"
-        f"Model     : [bold cyan]{model_name}[/bold cyan]\n"
+        f"Model     : [bold cyan]{model_name}[/bold cyan] [dim](temp {temperature}, {vision_note})[/dim]\n"
         f"Tools     : [bold]{len(tool_registry.get_all())}[/bold] aktif"
         f"{'  [red](YOLO: tanpa konfirmasi)[/red]' if args.yolo else ''}"
         f"{'  [yellow](SAFE: konfirmasi tiap aksi)[/yellow]' if args.safe else ''}\n"
@@ -528,6 +786,52 @@ def main():
                 table.add_row(t.name, t.description.split(".")[0])
             console.print(table)
             continue
+        if low in ("/skills", "/skill") or low.startswith("/skill "):
+            arg = user_input.split(maxsplit=1)[1].strip().lower() if " " in user_input else ""
+            if arg:
+                names = {s.name.lower(): s.name for s in available_skills}
+                if arg in ("off", "none", "mati", "reset"):
+                    skill_state["forced"].clear()
+                    console.print("[dim]Skill paksa dimatikan — kembali ke pemilihan otomatis.[/dim]")
+                elif arg in names:
+                    forced = skill_state["forced"]
+                    if names[arg] in forced:
+                        forced.discard(names[arg])
+                        console.print(f"[dim]Skill '{names[arg]}' tidak lagi dipaksa aktif.[/dim]")
+                    else:
+                        forced.add(names[arg])
+                        console.print(f"[dim]Skill '{names[arg]}' dipaksa aktif untuk giliran berikutnya.[/dim]")
+                else:
+                    console.print(
+                        f"[red]Skill '{escape(arg)}' tidak ada.[/red] "
+                        f"[dim]Pilihan: {', '.join(s.name for s in available_skills) or '(kosong)'}[/dim]"
+                    )
+                continue
+
+            if not available_skills:
+                console.print(
+                    f"[dim]Belum ada skill. Letakkan file .md di {escape(os.path.join(SCRIPT_DIR, 'skills'))} "
+                    f"atau di {escape(os.path.join(workspace_path, '.ajbot', 'skills'))}.[/dim]"
+                )
+                continue
+            table = Table(title="Skill tersedia", show_lines=False)
+            table.add_column("Nama", style="cyan")
+            table.add_column("Status")
+            table.add_column("Fungsi")
+            for s in available_skills:
+                if s.name in skill_state["forced"]:
+                    status = "[green]dipaksa aktif[/green]"
+                elif s.always:
+                    status = "selalu"
+                else:
+                    status = "otomatis"
+                table.add_row(s.name, status, s.description or "-")
+            console.print(table)
+            console.print(
+                "[dim]Skill dimuat otomatis saat kata kuncinya muncul di permintaan Anda. "
+                "Pakai /skill <nama> untuk memaksa aktif, /skill off untuk mematikan paksaan.[/dim]"
+            )
+            continue
         if low == "/todo":
             console.print(Panel(todo_state.render(), title="📋 Task", border_style="cyan"))
             continue
@@ -546,11 +850,18 @@ def main():
             save_session(messages, workspace_path, model_name)
             console.print(f"[dim]Sesi disimpan ke {session_path()}[/dim]")
             continue
-        if low in ("/paste", "/paste-image", "/pastepng"):
-            if not attach_clipboard_image():
-                continue
-        else:
-            messages.append({"role": "user", "content": user_input})
+        if low == "/vision":
+            console.print(
+                f"[dim]Model utama : {model_name} "
+                f"({'bisa melihat gambar' if model_sees_images else 'buta gambar'})\n"
+                f"Model vision: {vision_model or '(tidak ada / tidak diperlukan)'}\n"
+                f"Cara pakai  : /paste \\[instruksi]  •  /img <path> \\[instruksi]  •  "
+                f"tulis path gambar langsung di kalimat[/dim]"
+            )
+            continue
+
+        if not queue_user_message(user_input):
+            continue
 
         console.print("\n[bold magenta]AJ-Bot[/bold magenta]:")
         run_turn()
