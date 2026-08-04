@@ -27,9 +27,12 @@ def _git_context(workspace_path: str) -> str:
             return ""
 
     branch = run(["rev-parse", "--abbrev-ref", "HEAD"]) or "?"
-    status = run(["status", "--porcelain"])
-    dirty = len([ln for ln in status.splitlines() if ln.strip()])
-    return f"Repo git: ya (branch '{branch}', {dirty} file berubah)"
+    # Jumlah file yang berubah SENGAJA tidak disertakan. Nilainya bergeser setiap kali
+    # agent mengedit file, dan karena ini berada di system prompt (token paling awal),
+    # satu karakter yang berubah membatalkan prefix cache Ollama untuk SELURUH
+    # percakapan: terukur prefill 0,1 detik -> 18,7 detik pada gemma4:26b. Info ini
+    # juga hampir tidak pernah dipakai model; `git status` lewat terminal lebih akurat.
+    return f"Repo git: ya (branch '{branch}')"
 
 
 def _project_snapshot(workspace_path: str, max_entries: int = 30) -> str:
@@ -87,6 +90,7 @@ Satu langkah satu tujuan. Jangan menumpuk banyak perubahan sebelum satu pun dive
 - `grep` untuk mencari isi file, `glob` untuk mencari nama file. Jangan pakai `run_terminal_command` dengan `find`/`grep`/`ls` untuk keperluan ini.
 - `read_file` untuk membaca satu rentang baris; JANGAN pakai `cat`, `head`, `tail`, atau `sed` lewat terminal. Untuk memahami sebuah fungsi, `code_context` lebih tepat daripada beberapa `read_file`.
 - `edit_file` adalah cara utama mengubah kode. Pakai `write_file` HANYA untuk file yang benar-benar baru atau saat memang seluruh isinya harus diganti.
+- JANGAN menyalin isi file panjang ke dalam argumen tool. Menulis ulang seluruh file (atau seluruh kelas) dalam satu pemanggilan adalah penyebab tersering jawaban Anda terputus di tengah batas token — hasilnya tool call yang rusak dan pekerjaan yang harus diulang dari awal. Satu `edit_file` = satu perubahan kecil, `old_string` sependek mungkin selama masih unik. Untuk perubahan besar, pecah jadi beberapa `edit_file` berurutan.
 - Sebelum `edit_file`, file wajib sudah dibaca dengan `read_file` di sesi ini. `old_string` harus persis sama termasuk indentasi, dan harus unik — tambahkan baris konteks di sekitarnya bila perlu.
 - Panggil beberapa tool berurutan tanpa menunggu izin selama tindakannya bisa dibatalkan (membaca, mencari, menjalankan test). Anda punya banyak iterasi; gunakan.
 - Untuk gambar (screenshot error, mockup UI, diagram) pakai `view_image` — jangan menebak isi gambar dari nama filenya.

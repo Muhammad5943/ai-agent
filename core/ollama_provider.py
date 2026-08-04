@@ -9,6 +9,12 @@ from core.llm_provider import LLMProvider
 DEFAULT_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "32768"))
 REQUEST_TIMEOUT = (10, 600)  # (connect, read) — read panjang karena model lokal bisa lambat
 
+# Berapa lama model tetap dipegang di memori setelah permintaan terakhir. Default
+# Ollama hanya 5 menit; begitu kedaluwarsa, model besar dimuat ulang dari disk dan
+# itu terukur 7-20 detik (gemma4:26b 19 GB) sebelum token pertama keluar — jeda yang
+# muncul justru saat user baru selesai mengetik. 30 menit menutup kasus itu.
+DEFAULT_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+
 _capabilities_cache: dict[tuple[str, str], set[str]] = {}
 
 
@@ -45,10 +51,12 @@ class OllamaProvider(LLMProvider):
     """
 
     def __init__(self, base_url: str = "http://localhost:11434",
-                 num_ctx: int = DEFAULT_NUM_CTX, think: bool = False):
+                 num_ctx: int = DEFAULT_NUM_CTX, think: bool = False,
+                 keep_alive: str = DEFAULT_KEEP_ALIVE):
         self.base_url = base_url.rstrip("/")
         self.num_ctx = num_ctx
         self.think = think
+        self.keep_alive = keep_alive
 
     def list_models(self) -> list[str]:
         try:
@@ -124,6 +132,7 @@ class OllamaProvider(LLMProvider):
             "model": model,
             "messages": self._convert_messages(messages),
             "stream": stream,
+            "keep_alive": self.keep_alive,
             "options": {
                 "temperature": temperature,
                 "num_ctx": self.num_ctx,
@@ -136,15 +145,53 @@ class OllamaProvider(LLMProvider):
             payload["think"] = bool(self.think)
         return payload
 
-    @staticmethod
-    def _extract_tool_calls(message: dict) -> list[dict]:
+    # Kunci tempat argumen bisa muncul. Template chat tiap keluarga model menamainya
+    # berbeda ('arguments' pada Qwen/Llama, 'parameters' pada beberapa varian Gemma),
+    # dan Ollama meneruskan apa adanya. Membaca hanya 'arguments' membuat argumen
+    # terlihat kosong padahal modelnya sudah mengirimnya — itu penyebab error
+    # "parameter 'relative_path' wajib diisi" yang berulang.
+    _ARG_KEYS = ("arguments", "parameters", "args", "input", "kwargs")
+
+    @classmethod
+    def _pick_arguments(cls, *sources: dict) -> dict:
+        """Argumen tool dari sumber pertama yang benar-benar berisi."""
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for key in cls._ARG_KEYS:
+                raw = src.get(key)
+                if isinstance(raw, str):
+                    try:
+                        raw = json.loads(raw)
+                    except Exception:
+                        continue
+                if isinstance(raw, dict) and raw:
+                    return raw
+        return {}
+
+    @classmethod
+    def _extract_tool_calls(cls, message: dict) -> list[dict]:
         calls = []
         for i, tc in enumerate(message.get("tool_calls") or []):
-            fn = tc.get("function", {})
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            name = fn.get("name") or tc.get("name") or ""
+            args = cls._pick_arguments(fn, tc)
+            if not args:
+                # Sebagian template menaruh parameter sebagai kunci sejajar 'name'
+                # (mis. {"name": "read_file", "relative_path": "a.py"}).
+                inline = {
+                    k: v for k, v in fn.items()
+                    if k not in ("name", "index", "id", *cls._ARG_KEYS)
+                }
+                inline.update({
+                    k: v for k, v in tc.items()
+                    if k not in ("name", "index", "id", "type", "function", *cls._ARG_KEYS)
+                })
+                args = inline
             calls.append({
                 "id": tc.get("id") or f"ollama_call_{i}",
-                "name": fn.get("name", ""),
-                "arguments": fn.get("arguments", {}),
+                "name": name,
+                "arguments": args,
             })
         return calls
 
@@ -243,6 +290,21 @@ class OllamaProvider(LLMProvider):
                     tool_calls.extend(found)
 
                 if chunk.get("done"):
+                    # Chunk terakhir memuat metrik & alasan berhenti. 'length' berarti
+                    # output terpotong batas num_predict — pada model yang menyusun tool
+                    # call secara utuh (gemma4) hasilnya JSON separuh atau tidak ada
+                    # tool call sama sekali, jadi agent perlu tahu bedanya dengan
+                    # "model memang sudah selesai".
+                    ns = 1e9
+                    yield {
+                        "type": "stats",
+                        "done_reason": chunk.get("done_reason") or "",
+                        "in_tokens": chunk.get("prompt_eval_count") or 0,
+                        "out_tokens": chunk.get("eval_count") or 0,
+                        "prefill_s": (chunk.get("prompt_eval_duration") or 0) / ns,
+                        "gen_s": (chunk.get("eval_duration") or 0) / ns,
+                        "load_s": (chunk.get("load_duration") or 0) / ns,
+                    }
                     break
 
             if tool_calls:

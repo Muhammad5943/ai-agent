@@ -9,6 +9,7 @@ import shutil
 import time
 from datetime import datetime
 
+import requests
 from dotenv import load_dotenv
 
 try:
@@ -19,7 +20,7 @@ except ImportError:
 from core import CodingAgent, OllamaProvider, OpenAIProvider
 from core.config import OLLAMA_BASE_URL
 from core import vision
-from core.skills import load_skills, render_skills, select_skills
+from core.skills import SKILL_BLOCK_HEADER, load_skills, render_skills, select_skills
 from tools import get_default_registry, classify_command
 from tools import image_tools
 from tools.todo_tools import state as todo_state
@@ -302,6 +303,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /help        Bantuan ini            /tools    Daftar tool yang aktif
   /clear       Kosongkan riwayat      /todo     Lihat daftar task
   /cost        Statistik giliran      /vision   Status dukungan gambar
+  /models      Model & kecocokan VRAM
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   exit, quit   Keluar
@@ -309,7 +311,9 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
 [bold]Skill (playbook otomatis)[/bold]
   Skill adalah prosedur kerja dalam file markdown yang ikut dikirim ke model hanya
   saat relevan — mis. skill [bold]debugging[/bold] menyala saat Anda menyebut error/bug,
-  skill [bold]optimal-code[/bold] saat menyebut refactor/performa/implementasi.
+  skill [bold]optimal-code[/bold] saat menyebut refactor/performa/implementasi, dan
+  skill [bold]solid-design[/bold] (prinsip S.O.L.I.D + aturan agar perbaikan tidak
+  merusak fungsi lain) saat Anda minta membuat fungsi, generate kode, atau fixing.
   Tambahkan skill sendiri: buat file .md di [dim]<workspace>/.ajbot/skills/[/dim] dengan
   front matter [dim]name / description / triggers[/dim].
 
@@ -401,6 +405,34 @@ def default_temperature(model: str) -> float:
     return 0.1
 
 
+def gpu_placement(model_name: str) -> str | None:
+    """
+    Seberapa besar bagian model yang benar-benar jalan di GPU, menurut Ollama.
+
+    Ini pembeda terbesar antara agent yang terasa responsif dan yang terasa
+    menggantung: model yang tidak muat VRAM menghitung prefill di CPU, dan prefill
+    itulah yang memakan waktu (terukur 9,2k token = 21 detik pada gemma4:26b yang
+    73% jalan di CPU, versus 5,3 detik pada model yang penuh di GPU).
+    Mengembalikan None bila modelnya belum dimuat atau Ollama tidak bisa dihubungi.
+    """
+    try:
+        resp = requests.get(f"{OLLAMA_BASE_URL}/api/ps", timeout=3)
+        resp.raise_for_status()
+        for m in resp.json().get("models", []):
+            if m.get("name") != model_name and m.get("model") != model_name:
+                continue
+            total = m.get("size") or 0
+            vram = m.get("size_vram") or 0
+            if not total:
+                return None
+            pct = round(vram / total * 100)
+            gib = total / 1024 ** 3
+            return f"{pct}% GPU / {100 - pct}% CPU ({gib:.1f} GB, konteks {m.get('context_length', '?')})"
+    except Exception:
+        return None
+    return None
+
+
 def build_provider(provider_name: str, model_name: str | None, think: bool = False):
     if provider_name == "ollama":
         return (OllamaProvider(OLLAMA_BASE_URL, think=think),
@@ -458,6 +490,7 @@ def main():
     active_status: list = [None]
     approvals = {"always": set(), "denied_all": False}
     turn_stats = {"tools": 0, "started": 0.0}
+    speed_hint_shown = [False]
 
     def stop_status():
         if active_status[0]:
@@ -554,6 +587,12 @@ def main():
         messages = load_session()
         if messages:
             console.print(f"[dim]Melanjutkan sesi terakhir ({len(messages)} pesan).[/dim]")
+            # Skill yang teksnya sudah ada di riwayat yang dipulihkan tidak perlu
+            # dikirim lagi — riwayat itu tetap dikirim ke model.
+            riwayat = " ".join(str(m.get("content", "")) for m in messages)
+            skill_state["sent"] = {
+                s.name for s in available_skills if f"### Skill: {s.name}" in riwayat
+            }
 
     def recent_user_text(limit: int = 2) -> str:
         """Teks permintaan user terakhir — dasar pemilihan skill."""
@@ -564,10 +603,114 @@ def main():
             content = msg.get("content", "")
             if isinstance(content, list):
                 content = " ".join(str(part) for part in content)
+            # Blok skill juga tersimpan sebagai pesan user (lihat CodingAgent.run).
+            # Isinya penuh kata kunci dan akan menyalakan skill lain terus-menerus
+            # kalau ikut dihitung — jadi dilewati.
+            if str(content).lstrip().startswith(SKILL_BLOCK_HEADER):
+                continue
             texts.append(str(content))
             if len(texts) >= limit:
                 break
         return "\n".join(texts)
+
+    def show_models() -> None:
+        """
+        Daftar model Ollama beserta perkiraan apakah muat di VRAM.
+
+        Alasan perintah ini ada: penentu kecepatan terbesar bukan ukuran parameter,
+        tetapi apakah bobot model + KV cache masih muat di VRAM. Model yang tumpah
+        ke CPU membuat prefill (membaca prompt) berkali-kali lebih lambat, dan itu
+        yang paling terasa pada agent karena setiap giliran membaca prompt panjang.
+        """
+        if not is_ollama:
+            console.print(f"[dim]Provider aktif: {args.provider} (bukan Ollama lokal).[/dim]")
+            return
+        try:
+            resp = requests.get(f"{OLLAMA_BASE_URL}/api/tags", timeout=5)
+            resp.raise_for_status()
+            models = resp.json().get("models", [])
+        except Exception as e:
+            console.print(f"[red]Tidak bisa membaca daftar model: {e}[/red]")
+            return
+
+        total_gib = None
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if out.returncode == 0 and out.stdout.strip():
+                total_gib = int(out.stdout.strip().split("\n")[0]) / 1024
+        except Exception:
+            total_gib = None
+
+        # Patokannya VRAM TOTAL, bukan yang bebas saat ini: sebagian besar VRAM sedang
+        # terpakai justru oleh model yang aktif, dan menghitung dari sisa akan menyatakan
+        # semua model "tidak muat". Cadangan ~2 GB untuk KV cache + pemakaian desktop.
+        budget = (total_gib - 2.0) if total_gib else None
+        rows = []
+        for m in models:
+            size_gib = (m.get("size") or 0) / 1024 ** 3
+            if not size_gib:
+                continue
+            if budget is None:
+                verdict = ""
+            elif size_gib <= budget:
+                verdict = "[green]penuh di GPU → cepat[/green]"
+            elif size_gib <= budget * 1.3:
+                verdict = "[yellow]sebagian ke CPU[/yellow]"
+            else:
+                verdict = "[red]banyak di CPU → lambat[/red]"
+            rows.append((size_gib, m.get("name", "?"), verdict))
+
+        rows.sort()
+        console.print("[bold]Model Ollama terpasang[/bold]")
+        if total_gib is not None:
+            console.print(
+                f"[dim]VRAM {total_gib:.1f} GB — anggaran bobot ~{budget:.1f} GB "
+                f"(sisanya KV cache konteks {os.getenv('OLLAMA_NUM_CTX', '32768')} & desktop)[/dim]"
+            )
+        for size_gib, name, verdict in rows:
+            mark = "→" if name == model_name else " "
+            console.print(f" {mark} {escape(name[:40]):40s} {size_gib:5.1f} GB  {verdict}")
+        placement = gpu_placement(model_name)
+        if placement:
+            console.print(f"[dim]Model aktif sekarang: {model_name} — {placement}[/dim]")
+        console.print(
+            "[dim]Ganti model: keluar lalu jalankan mis. "
+            "[bold]aj-bot -m qwen2.5-coder:7b[/bold][/dim]"
+        )
+
+    def report_speed() -> None:
+        """
+        Menjelaskan ke mana waktu sebuah giliran habis, dan hanya bila memang lambat.
+
+        Ditampilkan sekali per sesi saja: sekadar informasi diagnostik, bukan sesuatu
+        yang perlu dibaca user setiap giliran. Yang dicari adalah kasus prefill
+        mendominasi — tandanya model tidak muat di VRAM, dan itu satu-satunya hal yang
+        benar-benar bisa user ubah (ganti model atau kecilkan konteks).
+        """
+        stats = agent.last_stats or {}
+        prefill = stats.get("prefill_s", 0) or 0
+        gen = stats.get("gen_s", 0) or 0
+        if prefill + gen < 20 or speed_hint_shown[0]:
+            return
+        console.print(
+            f"[dim]⏱ prefill {prefill:.0f}s ({stats.get('in_tokens', 0)} token) + "
+            f"generate {gen:.0f}s ({stats.get('out_tokens', 0)} token)[/dim]"
+        )
+        speed_hint_shown[0] = True
+        placement = gpu_placement(model_name) if is_ollama else None
+        if not placement or placement.startswith(("100%", "99%")):
+            return
+        # Penempatan di CPU memperlambat prefill DAN generate sekaligus, jadi petunjuk
+        # ini tidak dibatasi pada kasus prefill yang dominan.
+        console.print(
+            f"[dim]   Penyebabnya penempatan: {model_name} hanya {placement.split(' /')[0]} "
+            f"di GPU, sisanya dihitung CPU.\n"
+            f"   Model yang muat penuh di VRAM terukur ~4x lebih cepat membaca prompt dan "
+            f"~2x lebih cepat menulis. Ketik [bold]/models[/bold] untuk melihat mana yang muat.[/dim]"
+        )
 
     def run_turn() -> bool:
         """Menjalankan satu giliran agent. Return False bila dibatalkan user."""
@@ -579,10 +722,19 @@ def main():
         active_skills = select_skills(
             available_skills, recent_user_text(), skill_state["forced"]
         )
+        # Hanya skill yang BELUM pernah dikirim di sesi ini yang diikutkan: teks skill
+        # yang sudah terkirim masih ada di riwayat percakapan, jadi model tetap
+        # memegangnya. Mengirim ulang satu playbook berarti ~1.100 token prefill lagi
+        # (≈2,5 detik pada gemma4:26b) tanpa menambah informasi apa pun.
+        already = skill_state.setdefault("sent", set())
+        fresh = [s for s in active_skills if s.name not in already]
+        already.update(s.name for s in fresh)
         if active_skills:
-            console.print(
-                f"[dim]🧠 skill: {', '.join(s.name for s in active_skills)}[/dim]"
-            )
+            labels = [
+                f"{s.name}" if s in fresh else f"{s.name}[dim] (di konteks)[/dim]"
+                for s in active_skills
+            ]
+            console.print(f"[dim]🧠 skill: {', '.join(labels)}[/dim]")
 
         start_status()
         try:
@@ -597,11 +749,12 @@ def main():
                 on_tool_start=on_tool_start,
                 on_tool_end=on_tool_end,
                 on_thinking=on_thinking,
-                system_extra=render_skills(active_skills),
+                turn_extra=render_skills(fresh),
             )
             messages.extend(new_messages)
             stream_filter.flush()
             print()
+            report_speed()
             return True
         except KeyboardInterrupt:
             console.print("\n[yellow]⏹ Dihentikan. Riwayat sampai titik ini tetap tersimpan.[/yellow]")
@@ -776,6 +929,9 @@ def main():
             messages.clear()
             todo_state.items.clear()
             file_tracker.reset()
+            # Teks skill ikut terhapus bersama riwayat, jadi catatan "sudah terkirim"
+            # harus direset — kalau tidak, skill tidak akan pernah dikirim lagi.
+            skill_state["sent"] = set()
             console.print("[dim]Riwayat dikosongkan.[/dim]")
             continue
         if low == "/tools":
@@ -800,6 +956,9 @@ def main():
                         console.print(f"[dim]Skill '{names[arg]}' tidak lagi dipaksa aktif.[/dim]")
                     else:
                         forced.add(names[arg])
+                        # Dipaksa aktif = user ingin playbook-nya ditegakkan sekarang,
+                        # jadi kirim ulang teksnya meski pernah terkirim di sesi ini.
+                        skill_state.setdefault("sent", set()).discard(names[arg])
                         console.print(f"[dim]Skill '{names[arg]}' dipaksa aktif untuk giliran berikutnya.[/dim]")
                 else:
                     console.print(
@@ -842,6 +1001,18 @@ def main():
                 f"{stats.get('tool_calls', 0)} pemanggilan tool. "
                 f"Riwayat: {len(messages)} pesan.[/dim]"
             )
+            if stats.get("prefill_s") or stats.get("gen_s"):
+                console.print(
+                    f"[dim]Waktu model  : prefill {stats['prefill_s']}s "
+                    f"({stats.get('in_tokens', 0)} token masuk) + "
+                    f"generate {stats['gen_s']}s ({stats.get('out_tokens', 0)} token keluar)[/dim]"
+                )
+            placement = gpu_placement(model_name) if is_ollama else None
+            if placement:
+                console.print(f"[dim]Penempatan   : {placement}[/dim]")
+            continue
+        if low == "/models":
+            show_models()
             continue
         if low == "/cwd":
             console.print(f"[dim]{workspace_path}[/dim]")

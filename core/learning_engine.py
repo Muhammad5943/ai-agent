@@ -75,7 +75,7 @@ class LearningMemory:
         self._save_json(self.patterns_file, self.patterns)
         return key
     
-    def recall_pattern(self, pattern_type: str = None, query: str = None, tags: List[str] = None) -> List[Dict]:
+    def recall_pattern(self, pattern_type: str = None, query: str = None, tags: List[str] = None, limit: int = None) -> List[Dict]:
         """Recall learned patterns based on search criteria"""
         results = []
         
@@ -100,6 +100,9 @@ class LearningMemory:
         # Sort by relevance (usage count, recency)
         results.sort(key=lambda x: (-x["usage_count"], -datetime.fromisoformat(x["last_used"]).timestamp()))
         
+        if limit is not None:
+            results = results[:limit]
+            
         return results
     
     # === ERROR TRACKING ===

@@ -13,7 +13,7 @@ python3 -m py_compile core/enhanced_agent.py && echo "  ✅ enhanced_agent.py" |
 # Check imports
 echo -e "\n[2] Checking imports..."
 python3 -c "from skills import register_all_skills; print('  ✅ skills imports working')" 2>/dev/null || echo "  ❌ skills imports failed"
-python3 -c "from core.enhanced_agent import EnhancedCodingAgent; print('  ✅ enhanced_agent imports working')" 2>/dev/null || echo "  ❌ enhanced_agent imports failed"
+./venv/bin/python3 -c "from core.enhanced_agent import EnhancedCodingAgent; print('  ✅ enhanced_agent imports working')" 2>/dev/null || echo "  ❌ enhanced_agent imports failed"
 
 # File sizes
 echo -e "\n[3] File sizes..."

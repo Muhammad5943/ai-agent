@@ -23,6 +23,58 @@ MAX_FAILURE_STREAK = 3
 # Batas berapa kali pemanggilan yang sudah diblokir masih diulang sebelum giliran
 # dihentikan — supaya user tidak menonton error yang sama sampai iterasi habis.
 MAX_BLOCKED_CALLS = 3
+# Tool call yang datang tanpa parameter wajib. Tiap percobaan gagal memakan satu
+# putaran model penuh (pada model lokal besar: prefill + generate = puluhan detik),
+# jadi batasnya rendah dan pesan pemulihannya harus langsung berguna.
+MAX_ARG_FAILURES = 3
+
+# Nama parameter yang sering dikarang model, dipetakan ke nama asli di skema tool.
+# Model kecil menyalin gaya penamaan dari framework lain ('path', 'file_path',
+# 'replacement'), lalu tool menolaknya sebagai parameter wajib yang belum diisi —
+# padahal maksudnya sudah jelas. Memetakan lebih murah daripada satu putaran ulang.
+ARG_ALIASES = {
+    "path": "relative_path",
+    "file": "relative_path",
+    "file_path": "relative_path",
+    "filepath": "relative_path",
+    "filename": "relative_path",
+    "file_name": "relative_path",
+    "dir": "relative_path",
+    "directory": "relative_path",
+    "target_file": "relative_path",
+    "new_content": "content",
+    "file_content": "content",
+    "text": "content",
+    "body": "content",
+    "old": "old_string",
+    "old_text": "old_string",
+    "old_str": "old_string",
+    "search": "old_string",
+    "search_string": "old_string",
+    "find": "old_string",
+    "target_string": "old_string",
+    "new": "new_string",
+    "new_text": "new_string",
+    "new_str": "new_string",
+    "replace": "new_string",
+    "replacement": "new_string",
+    "replace_with": "new_string",
+    "cmd": "command",
+    "shell_command": "command",
+    "terminal_command": "command",
+    "q": "query",
+    "search_query": "query",
+    "keyword": "query",
+    "regex": "pattern",
+    "glob": "pattern",
+    "file_pattern": "pattern",
+    "error": "traceback",
+    "error_text": "traceback",
+    "stack_trace": "traceback",
+    "symbol": "target",
+    "function": "target",
+    "function_name": "target",
+}
 
 
 def _looks_like_tool_call(text: str) -> bool:
@@ -52,8 +104,25 @@ class CodingAgent:
         self.provider = provider
         self.tool_registry = tool_registry
         self.last_stats: dict = {}
+        self._system_cache: tuple[str, str] = ("", "")
 
     # ------------------------------------------------------------------ utils
+
+    def _system_prompt(self, workspace_path: str) -> str:
+        """
+        System prompt sesi ini, dibangun sekali lalu dipakai ulang apa adanya.
+
+        Bukan sekadar hemat pemanggilan `git`: system prompt adalah token paling awal,
+        jadi satu karakter yang berubah memaksa Ollama menghitung ulang prefill SELURUH
+        percakapan. Isinya (direktori kerja, branch, daftar file root) memang informasi
+        lingkungan yang stabil dalam satu sesi, jadi menyimpannya tidak menghilangkan
+        apa pun. Perubahan nyata di workspace tetap terbaca lewat tool.
+        """
+        cached_path, cached_prompt = self._system_cache
+        if cached_path != workspace_path or not cached_prompt:
+            cached_prompt = build_system_prompt(workspace_path)
+            self._system_cache = (workspace_path, cached_prompt)
+        return cached_prompt
 
     @staticmethod
     def _normalize_args(raw) -> dict:
@@ -76,6 +145,72 @@ class CodingAgent:
                     continue
                 return {"_raw": raw}
         return {}
+
+    @staticmethod
+    def _recover_args_from_text(text: str, tool_name: str) -> dict:
+        """
+        Mencari argumen tool di dalam teks jawaban model.
+
+        Dipakai saat native tool call datang tanpa argumen: model sering sudah
+        menuliskan JSON-nya di kanal teks (Qwen menulis `{"name": ..., "arguments": ...}`
+        apa adanya), atau pemanggilan native-nya terpotong batas token sementara
+        teksnya masih utuh. Memulihkan dari situ menghemat satu putaran model penuh.
+        """
+        if not text or "{" not in text:
+            return {}
+        name, args = parse_text_tool_call(text)
+        if args and (not name or name == tool_name):
+            return args
+        # Tidak ada blok tool call utuh: ambil object JSON pertama yang bisa di-parse.
+        depth, start = 0, -1
+        for i, ch in enumerate(text):
+            if ch == "{":
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch == "}" and depth:
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    try:
+                        data = json.loads(text[start:i + 1])
+                    except Exception:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    for key in ("arguments", "parameters", "args", "input"):
+                        inner = data.get(key)
+                        if isinstance(inner, dict) and inner:
+                            return inner
+                    if data and not {"name", "tool", "function"} & set(data):
+                        return data
+        return {}
+
+    @staticmethod
+    def _coerce_args(tool, args: dict) -> tuple[dict, list[str]]:
+        """
+        Menyelaraskan argumen dengan skema tool.
+
+        Mengembalikan (argumen bersih, daftar parameter wajib yang masih kosong).
+        Alias nama parameter diterjemahkan, kunci yang tidak dikenal dibuang supaya
+        tidak memicu TypeError, dan nilai kosong dianggap tidak terisi.
+        """
+        schema = tool.parameters or {}
+        props = schema.get("properties", {}) or {}
+        required = [r for r in (schema.get("required") or []) if r in props]
+
+        cleaned: dict = {}
+        for key, value in (args or {}).items():
+            if key == "_raw":
+                continue
+            target = key if key in props else ARG_ALIASES.get(key.lower(), "")
+            if target and target in props and cleaned.get(target) in (None, ""):
+                cleaned[target] = value
+
+        missing = [
+            r for r in required
+            if cleaned.get(r) is None or (isinstance(cleaned[r], str) and not cleaned[r].strip())
+        ]
+        return cleaned, missing
 
     @staticmethod
     def _msg_size(msg: dict) -> int:
@@ -144,16 +279,55 @@ class CodingAgent:
                 total -= size - self._msg_size(shrunk)
         return result
 
+    def _prepare_call(self, tool_name: str, tool_args: dict, hint_text: str) -> tuple[dict, str]:
+        """
+        Memvalidasi & merapikan satu pemanggilan tool sebelum dijalankan.
+
+        Mengembalikan (argumen siap pakai, pesan error). Pesan error tidak kosong
+        berarti pemanggilan tidak layak dijalankan — dan itu diketahui SEBELUM user
+        diminta menyetujui apa pun.
+        """
+        tool = self.tool_registry.get(tool_name)
+        if not tool:
+            available = ", ".join(self.tool_registry.names())
+            return {}, f"Error: Tool '{tool_name}' tidak dikenal. Tool yang tersedia: {available}"
+
+        args, missing = self._coerce_args(tool, tool_args)
+
+        # Argumen hilang atau terpotong: sering kali model sudah menuliskannya di
+        # kanal teks pada putaran yang sama. Pulihkan dari situ daripada membuang
+        # satu putaran model penuh hanya untuk menanyakan ulang.
+        if missing:
+            recovered = self._recover_args_from_text(hint_text, tool_name)
+            if recovered:
+                merged = dict(recovered)
+                merged.update({k: v for k, v in args.items() if v not in (None, "")})
+                args, missing = self._coerce_args(tool, merged)
+
+        if missing:
+            schema = tool.parameters or {}
+            props = schema.get("properties", {}) or {}
+            example = {
+                key: f"<{props.get(key, {}).get('type', 'string')}>"
+                for key in (schema.get("required") or [])
+            }
+            terkirim = ", ".join(sorted(tool_args)) if tool_args else "(tidak ada)"
+            return {}, (
+                f"Error: pemanggilan '{tool_name}' tidak dijalankan karena parameter wajib "
+                f"belum terisi: {', '.join(missing)}. Yang Anda kirim: {terkirim}.\n"
+                f"Kirim ulang dalam SATU pemanggilan yang lengkap, contoh bentuknya:\n"
+                f"{json.dumps({'tool': tool_name, 'arguments': example}, ensure_ascii=False)}\n"
+                f"Kalau sebelumnya output Anda terpotong: jangan menulis ulang seluruh file — "
+                f"pakai edit_file dengan old_string/new_string sekecil mungkin, satu perubahan "
+                f"per pemanggilan."
+            )
+        return args, ""
+
     def _execute_tool(self, tool_name: str, tool_args: dict, workspace_path: str) -> str:
         tool = self.tool_registry.get(tool_name)
         if not tool:
             available = ", ".join(self.tool_registry.names())
             return f"Error: Tool '{tool_name}' tidak dikenal. Tool yang tersedia: {available}"
-        if "_raw" in tool_args and len(tool_args) == 1:
-            return (
-                f"Error: argumen untuk '{tool_name}' bukan JSON object yang valid. "
-                f"Kirim ulang sebagai object JSON sesuai skema tool."
-            )
         try:
             return tool.execute(workspace_path, **tool_args)
         except TypeError as e:
@@ -177,7 +351,7 @@ class CodingAgent:
         on_tool_end=None,
         on_thinking=None,
         context_budget: int = DEFAULT_CONTEXT_CHAR_BUDGET,
-        system_extra: str = "",
+        turn_extra: str = "",
     ) -> list[dict]:
         """
         Menjalankan ReAct loop sampai model berhenti memanggil tool.
@@ -188,14 +362,20 @@ class CodingAgent:
             on_tool_end(name: str, result: str)   -> dipanggil setelah tool selesai.
             on_thinking(delta: str)               -> reasoning terpisah dari model thinking.
 
-        system_extra: instruksi tambahan yang ditempel ke system prompt untuk giliran ini
-            (dipakai untuk menyuntikkan skill yang relevan — lihat core/skills.py).
+        turn_extra: instruksi tambahan untuk giliran ini (dipakai menyuntikkan skill yang
+            relevan — lihat core/skills.py). Dikirim sebagai pesan tersendiri di UJUNG
+            percakapan, bukan disisipkan ke system prompt: isinya berubah antar giliran,
+            dan apa pun yang berubah di awal prompt membatalkan prefix cache Ollama untuk
+            seluruh percakapan (terukur: prefill 0,1 detik -> 18,7 detik pada gemma4:26b).
+            Pesan ini ikut dikembalikan sebagai riwayat supaya giliran berikutnya
+            menyusun prefix yang sama persis.
 
         Returns:
             list[dict]: pesan-pesan baru yang dihasilkan selama loop ini.
         """
-        system_prompt = build_system_prompt(workspace_path, extra=system_extra)
-        api_messages: list[dict] = [{"role": "system", "content": system_prompt}]
+        api_messages: list[dict] = [
+            {"role": "system", "content": self._system_prompt(workspace_path)}
+        ]
 
         for msg in messages:
             payload = {"role": msg["role"], "content": msg.get("content", "")}
@@ -205,13 +385,34 @@ class CodingAgent:
             api_messages.append(payload)
 
         new_history: list[dict] = []
+
+        # Blok skill masuk sebagai pesan tersendiri di UJUNG percakapan, lalu ikut
+        # dikembalikan sebagai riwayat. Dua hal ini harus berjalan bersama: menaruhnya
+        # di ujung menjaga token awal tidak bergeser, dan menyimpannya ke riwayat
+        # membuat giliran berikutnya menyusun prefix yang sama persis. Tanpa yang kedua,
+        # pesan ini hilang saat rekonstruksi dan seluruh percakapan ter-prefill ulang
+        # (terukur: 47,9 detik pada gemma4:26b).
+        if turn_extra:
+            skill_msg = {
+                "role": "user",
+                "content": (
+                    f"{turn_extra}\n\n"
+                    f"[Panduan di atas berlaku untuk permintaan terakhir saya. "
+                    f"Kerjakan permintaan itu sekarang.]"
+                ),
+            }
+            api_messages.append(skill_msg)
+            new_history.append(skill_msg)
+
         # Penjaga perulangan: signature terakhir, jumlah kegagalan per signature,
         # dan kegagalan berturut-turut per tool.
-        guard = {"recent": [], "failed": {}, "streak": {}, "blocked": 0}
+        guard = {"recent": [], "failed": {}, "streak": {}, "blocked": 0, "argfail": 0}
         tools_used: list[str] = []
         iteration = 0
         malformed_retries = 0
         empty_retries = 0
+        truncated_retries = 0
+        timing = {"prefill_s": 0.0, "gen_s": 0.0, "in_tokens": 0, "out_tokens": 0}
 
         while iteration < max_iterations:
             iteration += 1
@@ -220,6 +421,7 @@ class CodingAgent:
             full_response = ""
             thinking_text = ""
             tool_calls_detected: list[dict] = []
+            done_reason = ""
 
             stream = self.provider.chat_stream(
                 messages=api_messages,
@@ -241,6 +443,12 @@ class CodingAgent:
                         on_thinking(chunk["delta"])
                 elif chunk["type"] == "tool_calls":
                     tool_calls_detected = chunk["tool_calls"]
+                elif chunk["type"] == "stats":
+                    done_reason = chunk.get("done_reason", "")
+                    timing["prefill_s"] += chunk.get("prefill_s", 0.0)
+                    timing["gen_s"] += chunk.get("gen_s", 0.0)
+                    timing["in_tokens"] = chunk.get("in_tokens", 0)
+                    timing["out_tokens"] += chunk.get("out_tokens", 0)
 
             # --- A. Native tool calling ---
             if tool_calls_detected:
@@ -261,6 +469,7 @@ class CodingAgent:
                         tool_name, tool_args, workspace_path,
                         guard, tools_used,
                         on_tool_start, on_tool_end,
+                        hint_text=full_response,
                     )
 
                     tool_msg = {
@@ -298,6 +507,27 @@ class CodingAgent:
 
                 if self._give_up(guard, new_history, on_chunk):
                     break
+                continue
+
+            # --- B2. Output terpotong batas token di tengah tool call ---
+            # Diukur pada gemma4:26b: saat num_predict habis (`done_reason=length`),
+            # model ini mengirim balasan KOSONG TOTAL — tanpa teks, tanpa tool call —
+            # karena tool call-nya disusun utuh dulu. Model lain (qwen2.5-coder)
+            # meninggalkan JSON separuh. Keduanya hampir selalu terjadi saat model
+            # mencoba menulis ulang seluruh file dalam satu argumen, jadi dorongannya
+            # harus menyuruh mengecilkan perubahan — bukan sekadar "kirim ulang".
+            if done_reason == "length" and truncated_retries < 2:
+                truncated_retries += 1
+                if full_response.strip():
+                    api_messages.append({"role": "assistant", "content": full_response})
+                    new_history.append({"role": "assistant", "content": full_response})
+                api_messages.append({"role": "user", "content": (
+                    f"[SISTEM] Jawaban Anda terputus karena mencapai batas {max_tokens} token "
+                    f"output, jadi tidak ada tool call yang bisa dijalankan. Perkecil langkahnya: "
+                    f"pakai edit_file untuk SATU perubahan kecil (old_string/new_string beberapa "
+                    f"baris saja), jangan menulis ulang seluruh file, dan jangan menyalin isi file "
+                    f"panjang ke dalam argumen. Kerjakan satu potongan sekarang."
+                )})
                 continue
 
             # --- C. Teks tampak seperti tool call tapi gagal di-parse ---
@@ -345,6 +575,13 @@ class CodingAgent:
             "iterations": iteration,
             "tool_calls": len(tools_used),
             "tools_used": tools_used,
+            # Pemisahan prefill vs generate penting saat menilai "kok lambat": pada
+            # model yang tidak muat di VRAM, prefill-lah yang memakan hampir seluruh
+            # waktu, dan itu diperbaiki dengan cara berbeda dari generate yang lambat.
+            "prefill_s": round(timing["prefill_s"], 1),
+            "gen_s": round(timing["gen_s"], 1),
+            "in_tokens": timing["in_tokens"],
+            "out_tokens": timing["out_tokens"],
         }
         return new_history
 
@@ -354,8 +591,16 @@ class CodingAgent:
         self, tool_name, tool_args, workspace_path,
         guard, tools_used,
         on_tool_start, on_tool_end,
+        hint_text: str = "",
     ) -> str:
-        """Menjalankan satu tool: cek izin, deteksi loop, eksekusi, laporkan."""
+        """Menjalankan satu tool: validasi argumen, cek izin, deteksi loop, eksekusi, laporkan."""
+        tool_args, arg_error = self._prepare_call(tool_name, tool_args, hint_text)
+        if arg_error:
+            guard["argfail"] = guard.get("argfail", 0) + 1
+            if on_tool_end:
+                on_tool_end(tool_name, arg_error)
+            return arg_error
+
         signature = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, default=str)}"
         blocked = self._loop_block(tool_name, tool_args, signature, guard)
         if blocked:
@@ -415,6 +660,22 @@ class CodingAgent:
                 f"tanpa hasil berbeda. Hentikan pengulangan — ubah pendekatan Anda, atau laporkan "
                 f"ke user apa yang menghalangi."
             )
+
+        # Pemanggilan identik yang berulang TIDAK berurutan: model lokal sering
+        # berputar (code_context → read_file → code_context → read_file ...) sampai
+        # batas iterasi habis. Pengulangan kedua masih wajar — membaca ulang file
+        # setelah diedit itu verifikasi — tetapi yang ketiga tidak menambah informasi
+        # apa pun, dan tiap putaran memakan satu panggilan model penuh.
+        # run_terminal_command dikecualikan: menjalankan test yang sama setelah kode
+        # diperbaiki justru cara memverifikasi.
+        if tool_name != "run_terminal_command" and recent.count(signature) >= 2:
+            return (
+                f"Error: '{tool_name}' dengan argumen yang sama sudah dipanggil 2 kali di giliran "
+                f"ini, jadi tidak dijalankan lagi — hasilnya sudah ada di percakapan di atas. "
+                f"Pakai hasil itu. Kalau butuh informasi lain, ubah argumennya (file/rentang/target "
+                f"yang berbeda); kalau informasinya sudah cukup, kerjakan perubahannya atau tulis "
+                f"jawaban akhir sekarang."
+            )
         return None
 
     @staticmethod
@@ -425,6 +686,21 @@ class CodingAgent:
         Lebih baik berhenti dan melapor daripada menghabiskan sisa iterasi untuk
         error yang sama — itu yang membuat agent terlihat 'ngelantur'.
         """
+        if guard.get("argfail", 0) >= MAX_ARG_FAILURES:
+            message = (
+                f"\n\n⚠️ Saya menghentikan giliran ini: model mengirim pemanggilan tool tanpa "
+                f"parameter wajib sebanyak {guard['argfail']} kali. Ini biasanya terjadi saat "
+                f"jawaban model terpotong batas token di tengah tool call — sering karena "
+                f"perubahan yang diminta terlalu besar untuk sekali jalan.\n"
+                f"Yang membantu: pecah permintaan jadi langkah kecil (satu fungsi per permintaan), "
+                f"naikkan `--max-tokens`, atau pakai model yang lebih patuh format tool call "
+                f"(mis. qwen2.5-coder)."
+            )
+            if on_chunk:
+                on_chunk(message)
+            new_history.append({"role": "assistant", "content": message})
+            return True
+
         if guard.get("blocked", 0) < MAX_BLOCKED_CALLS:
             return False
         message = (

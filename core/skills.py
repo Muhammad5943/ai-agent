@@ -27,8 +27,11 @@ import os
 import re
 
 # Total karakter skill yang boleh masuk ke system prompt. Model lokal kecil mudah
-# kehilangan fokus kalau prompt-nya membengkak, jadi ada batas keras.
-DEFAULT_SKILL_BUDGET = 12_000
+# kehilangan fokus kalau prompt-nya membengkak, jadi ada batas keras. Angkanya dipatok
+# tepat di atas gabungan ketiga skill bawaan (debugging + optimal-code + solid-design
+# ≈ 15,3k): permintaan seperti "perbaiki bug ini lalu refactor" memicu ketiganya, dan
+# dengan batas yang lebih rendah salah satu playbook terbuang tanpa jejak.
+DEFAULT_SKILL_BUDGET = 16_000
 
 BUILTIN_SKILL_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills"
@@ -177,12 +180,18 @@ def select_skills(skills: list[Skill], text: str, forced: set[str] | None = None
     return chosen
 
 
+# Penanda awal blok skill. Blok ini dikirim sebagai pesan tersendiri di akhir
+# percakapan (lihat CodingAgent.run), jadi pemanggil butuh cara mengenalinya —
+# mis. supaya teks skill tidak ikut dihitung saat memilih skill giliran berikutnya.
+SKILL_BLOCK_HEADER = "## Skill aktif"
+
+
 def render_skills(skills: list[Skill]) -> str:
-    """Blok teks siap ditempel ke system prompt."""
+    """Blok teks siap dikirim sebagai konteks tambahan untuk satu giliran."""
     if not skills:
         return ""
     parts = [
-        "## Skill aktif",
+        SKILL_BLOCK_HEADER,
         "",
         "Playbook berikut dimuat karena relevan dengan permintaan user. Ikuti prosedurnya; "
         "kalau bertentangan dengan kebiasaan Anda, prosedur di sini yang menang.",
