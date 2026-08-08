@@ -37,6 +37,20 @@ def get_default_registry(include_extras: bool = True) -> ToolRegistry:
     registry.register(TodoWriteTool())
     registry.register(ViewImageTool())
 
+    try:
+        from tools.tree_sitter_tools import GetCodebaseOutlineTool, FindSymbolsTool
+        registry.register(GetCodebaseOutlineTool())
+        registry.register(FindSymbolsTool())
+    except Exception:
+        pass
+
+    try:
+        from tools.database_tools import DatabaseQueryTool, GetDatabaseSchemaTool
+        registry.register(DatabaseQueryTool())
+        registry.register(GetDatabaseSchemaTool())
+    except Exception:
+        pass
+
     if not include_extras:
         return registry
 

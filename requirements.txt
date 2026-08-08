@@ -3,3 +3,15 @@ openai>=1.30.0
 python-dotenv>=1.0.1
 ollama
 rich>=13.0.0
+tree-sitter>=0.21.0
+tree-sitter-python
+tree-sitter-javascript
+tree-sitter-typescript
+tree-sitter-php
+tree-sitter-go
+tree-sitter-rust
+tree-sitter-dart
+pymongo
+redis
+psycopg2-binary
+pymysql

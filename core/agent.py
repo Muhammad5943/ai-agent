@@ -59,6 +59,12 @@ ARG_ALIASES = {
     "replace": "new_string",
     "replacement": "new_string",
     "replace_with": "new_string",
+    "from_line": "start_line",
+    "line_start": "start_line",
+    "first_line": "start_line",
+    "to_line": "end_line",
+    "line_end": "end_line",
+    "last_line": "end_line",
     "cmd": "command",
     "shell_command": "command",
     "terminal_command": "command",
@@ -100,27 +106,29 @@ class CodingAgent:
     bukan implementasi konkret, sehingga provider dan tool bisa ditukar bebas.
     """
 
-    def __init__(self, provider: LLMProvider, tool_registry: ToolRegistry):
+    def __init__(self, provider: LLMProvider, tool_registry: ToolRegistry, subagent_role: str | None = None):
         self.provider = provider
-        self.tool_registry = tool_registry
+        self.raw_tool_registry = tool_registry
+        
+        if subagent_role:
+            from core.subagents import get_subagent_role
+            self.role = get_subagent_role(subagent_role)
+            self.tool_registry = self.role.filter_registry(tool_registry)
+        else:
+            self.role = None
+            self.tool_registry = tool_registry
+
         self.last_stats: dict = {}
         self._system_cache: tuple[str, str] = ("", "")
 
     # ------------------------------------------------------------------ utils
 
     def _system_prompt(self, workspace_path: str) -> str:
-        """
-        System prompt sesi ini, dibangun sekali lalu dipakai ulang apa adanya.
-
-        Bukan sekadar hemat pemanggilan `git`: system prompt adalah token paling awal,
-        jadi satu karakter yang berubah memaksa Ollama menghitung ulang prefill SELURUH
-        percakapan. Isinya (direktori kerja, branch, daftar file root) memang informasi
-        lingkungan yang stabil dalam satu sesi, jadi menyimpannya tidak menghilangkan
-        apa pun. Perubahan nyata di workspace tetap terbaca lewat tool.
-        """
         cached_path, cached_prompt = self._system_cache
         if cached_path != workspace_path or not cached_prompt:
             cached_prompt = build_system_prompt(workspace_path)
+            if self.role and self.role.system_instruction:
+                cached_prompt = f"=== SUB-AGENT ROLE: {self.role.display_name} ===\n{self.role.system_instruction}\n\n" + cached_prompt
             self._system_cache = (workspace_path, cached_prompt)
         return cached_prompt
 
@@ -644,13 +652,24 @@ class CodingAgent:
         recent = guard["recent"]
         if tool_name in DETERMINISTIC_TOOLS and guard["failed"].get(signature, 0) >= MAX_SAME_FAILURE:
             path = tool_args.get("relative_path") or tool_args.get("path") or "file itu"
+            extra = ""
+            if tool_name == "edit_file":
+                # Menyuruh "salin lebih teliti" adalah nasihat yang sudah gagal dua kali
+                # di titik ini. Jalur nomor baris tidak menuntut penyalinan sama sekali,
+                # jadi itulah yang ditawarkan lebih dulu.
+                extra = (
+                    f"1. Panggil edit_file lagi dengan start_line & end_line (nomor baris dari "
+                    f"output read_file) alih-alih old_string — jalur itu tidak perlu menyalin teks "
+                    f"apa pun, jadi tidak bisa gagal karena selisih karakter.\n"
+                )
             return (
                 f"Error: pemanggilan '{tool_name}' ini SUDAH gagal {MAX_SAME_FAILURE} kali dengan argumen "
                 f"yang sama, jadi tidak dijalankan lagi — hasilnya pasti sama. Ganti pendekatan sekarang:\n"
-                f"1. Panggil read_file('{path}') dengan offset di sekitar bagian yang mau diubah, lalu "
+                f"{extra}"
+                f"2. Panggil read_file('{path}') dengan offset di sekitar bagian yang mau diubah, lalu "
                 f"salin teksnya PERSIS dari output itu (tanpa nomor baris) sebagai old_string.\n"
-                f"2. Atau perkecil old_string menjadi satu baris unik saja.\n"
-                f"3. Kalau tetap tidak bisa, jelaskan ke user apa yang menghalangi — jangan mencoba lagi "
+                f"3. Atau perkecil old_string menjadi satu baris unik saja.\n"
+                f"4. Kalau tetap tidak bisa, jelaskan ke user apa yang menghalangi — jangan mencoba lagi "
                 f"dengan argumen yang sama."
             )
 
@@ -707,8 +726,8 @@ class CodingAgent:
             "\n\n⚠️ Saya menghentikan giliran ini: pemanggilan tool yang sama terus diulang "
             "padahal sudah gagal, jadi tidak ada kemajuan. Lihat pesan error terakhir di atas — "
             "biasanya penyebabnya `old_string` yang tidak cocok dengan isi file. "
-            "Coba minta saya membaca bagian file yang dituju lebih dulu, atau perjelas perubahan "
-            "yang Anda inginkan."
+            "Coba sebutkan nomor baris yang harus diubah (mis. \"ganti baris 20-24 jadi ...\") "
+            "supaya saya mengeditnya lewat rentang baris, atau perjelas perubahan yang Anda inginkan."
         )
         if on_chunk:
             on_chunk(message)

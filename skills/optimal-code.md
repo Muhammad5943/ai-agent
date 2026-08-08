@@ -2,7 +2,7 @@
 name: optimal-code
 description: Standar menulis kode yang benar, efisien, dan mudah dirawat
 triggers: optimal, optimalkan, optimasi, optimize, refactor, refaktor, rapikan, bersihkan, performa, performance, lambat, cepat, kompleksitas, complexity, efisien, memory, memori, bottleneck, best practice, praktik terbaik, kualitas kode, clean code, implementasi, implementasikan, buat fitur, tambahkan fitur, tulis fungsi, bikin fungsi, desain, arsitektur, review kode
-always: false
+always: true
 ---
 
 Urutan prioritas yang tidak boleh dibalik: **benar → jelas → cepat.** Kode cepat yang salah tidak

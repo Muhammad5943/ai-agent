@@ -2,7 +2,7 @@
 name: solid-design
 description: Prinsip S.O.L.I.D saat menulis/memperbaiki kode, dan cara berubah tanpa merusak fungsi lain
 triggers: solid, srp, buat fungsi, bikin fungsi, buatkan fungsi, tulis fungsi, fungsi baru, buat kode, bikin kode, tulis kode, generate, generate kode, buatkan, bikinin, tambahkan, tambahin, implementasi, implementasikan, fitur baru, buat class, buat kelas, class baru, modul baru, module, refactor, refaktor, perbaiki, perbaikan, memperbaiki, benerin, betulkan, fixing, fix, bug, error, arsitektur, desain, coupling, dependency injection, testable, bisa diuji, unit test, maintenance, maintain, dirawat, regresi, regression, breaking change, jangan rusak, jangan merusak, signature, kontrak fungsi
-always: false
+always: true
 ---
 
 Tulis setiap kode baru dan setiap perbaikan dengan dua asumsi ini: **fungsi yang Anda buat akan

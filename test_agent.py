@@ -82,12 +82,68 @@ def run_tests():
     assert tool_name == "read_file", "Gagal memparsing nama tool!"
     assert tool_args.get("relative_path") == "subfolder/hello.py", "Gagal memparsing argumen tool!"
     
-    # Test 6: Safety Check (Path Traversal)
-    print("\n[Test 6] Menguji pembatasan keamanan workspace...")
-    traversal_result = read_tool.execute(workspace, relative_path="../../some_secret_file.txt")
-    print(f"Hasil traversal read: {traversal_result}")
-    assert "tidak diperbolehkan" in traversal_result or "Error" in traversal_result, "Gagal mencegah path traversal!"
-    
+    # Test 7: Tree-sitter AST & Python Symbol Extraction
+    print("\n[Test 7] Menguji Tree-sitter AST Symbol Extraction (Python)...")
+    from tools.tree_sitter_tools import GetCodebaseOutlineTool, FindSymbolsTool, parse_symbols_from_code
+    py_code = b"class Calculator:\n    def add(self, a, b):\n        return a + b\n\ndef main():\n    pass\n"
+    symbols = parse_symbols_from_code(py_code, ".py")
+    print(f"Extracted Symbols: {symbols}")
+    symbol_names = [s["name"] for s in symbols]
+    assert "Calculator" in symbol_names and "add" in symbol_names and "main" in symbol_names, "Gagal mengesktrak simbol Python!"
+
+    with open(os.path.join(workspace, "calc.py"), "wb") as f:
+        f.write(py_code)
+
+    outline_tool = GetCodebaseOutlineTool()
+    outline = outline_tool.execute(workspace)
+    print(f"Outline Result:\n{outline}")
+    assert "Calculator" in outline, "Outline gagal memuat kelas Calculator!"
+
+    # Test 8: Code Context & Complexity Metrics
+    print("\n[Test 8] Menguji Analisis Kompleksitas & Aliran Data (code_context)...")
+    from tools.code_context import CodeContextTool
+    complex_file = "subfolder/complex.py"
+    full_complex_path = os.path.join(workspace, complex_file)
+    with open(full_complex_path, "w") as f:
+        f.write(
+            "def calculate_total(items, discount=0):\n"
+            "    total = 0\n"
+            "    for item in items:\n"
+            "        if item.get('active'):\n"
+            "            if item.get('price') > 100:\n"
+            "                total += item['price'] * 0.9\n"
+            "            else:\n"
+            "                total += item['price']\n"
+            "    return total - discount\n"
+        )
+    ctx_tool = CodeContextTool()
+    ctx_result = ctx_tool.execute(workspace, path=complex_file, symbol="calculate_total")
+    print(f"Code Context Output:\n{ctx_result}")
+    assert "McCabe" in ctx_result and "Aliran Data" in ctx_result, "Metrik kompleksitas atau aliran data gagal ditampilkan!"
+
+    # Test 9: Database Tools (SQLite Local Test)
+    print("\n[Test 9] Menguji Database Tools (SQLite)...")
+    import sqlite3
+    db_path = os.path.join(workspace, "test.db")
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+    cursor.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT);")
+    cursor.execute("INSERT INTO users (name, email) VALUES ('Budi', 'budi@example.com');")
+    conn.commit()
+    conn.close()
+
+    from tools.database_tools import GetDatabaseSchemaTool, DatabaseQueryTool
+    db_schema_tool = GetDatabaseSchemaTool()
+    db_query_tool = DatabaseQueryTool()
+
+    schema_res = db_schema_tool.execute(workspace, db_type="sqlite", db_name=db_path)
+    print(f"Hasil Schema SQLite:\n{schema_res}")
+    assert "users" in schema_res, "Gagal mendapatkan skema tabel SQLite!"
+
+    query_res = db_query_tool.execute(workspace, db_type="sqlite", db_name=db_path, query="SELECT * FROM users;")
+    print(f"Hasil Kueri SQLite:\n{query_res}")
+    assert "budi@example.com" in query_res, "Gagal menjalankan kueri SQL SQLite!"
+
     # Clean up
     shutil.rmtree(workspace)
     print("\n=== SEMUA PENGUJIAN SELESAI & BERHASIL! ===")

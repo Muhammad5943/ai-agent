@@ -24,12 +24,18 @@ OPENROUTER_MODELS = [
     "google/gemma-4-31b-it:free"
 ]
 
+# Diverifikasi ada di GET /v1/models dan bisa tool calling, diurutkan menurut latensi
+# terukur pada prompt uji yang sama. Katalog NIM memensiunkan model tanpa pengumuman
+# (id yang sudah pensiun membalas 410 Gone), jadi cocokkan lagi dengan /v1/models
+# sebelum menyalahkan API key saat salah satu berhenti bekerja.
 NVIDIA_NIM_MODELS = [
+    "deepseek-ai/deepseek-v4-flash-0731",   # 1-10 detik
+    "nvidia/nemotron-3-super-120b-a12b",    # 2-7 detik
+    "stepfun-ai/step-3.7-flash",            # 4-73 detik
+    "minimaxai/minimax-m3",                 # 16-17 detik
     "moonshotai/kimi-k2.6",
-    "minimaxai/minimax-m3",
-    "meta/llama3-70b-instruct",
     "nvidia/llama-3.1-nemotron-70b-instruct",
-    "meta/llama-3.1-405b-instruct"
+    "z-ai/glm-5.2",                         # ~260 detik: pintar, tapi sangat lambat
 ]
 
 def get_system_prompt(workspace_path: str) -> str:

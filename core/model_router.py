@@ -274,7 +274,8 @@ class RouterProvider(LLMProvider):
         if e["disabled"]:
             return e.get("note") or "dimatikan untuk sesi ini"
         if e["exhausted_until"] > now:
-            return f"kuota harian habis, reset {_fmt_eta(e['exhausted_until'] - now)}"
+            eta = _fmt_eta(e["exhausted_until"] - now)
+            return f"kuota harian habis, reset dalam {eta} (zona {cand.tz})"
         if e["cooldown_until"] > now:
             return f"cooldown {_fmt_eta(e['cooldown_until'] - now)}"
         if cand.rpd and e["requests"] >= cand.rpd:
@@ -519,9 +520,10 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     """
     Menyusun rantai fallback dari env yang tersedia.
 
-    Urutan bawaan: Gemini → OpenRouter (model :free) → GitHub Models → Ollama.
-    Provider tanpa API key otomatis dilewati, jadi menaruh satu key baru di .env
-    sudah cukup untuk mengaktifkan tingkat tersebut.
+    Urutan bawaan: Gemini → OpenRouter (model :free) → GitHub Models → lima tingkat
+    NVIDIA NIM (nemotron → deepseek → step → minimax → glm, diurutkan menurut latensi
+    terukur) → Ollama lokal. Provider tanpa API key otomatis dilewati, jadi menaruh satu
+    key baru di .env sudah cukup untuk mengaktifkan tingkat tersebut.
     """
     from core.ollama_provider import OllamaProvider
 
@@ -572,6 +574,47 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     nv_key = os.getenv("NVIDIA_API_KEY")
     NIM_URL = "https://integrate.api.nvidia.com/v1"
 
+    # Nama model NIM tidak bisa ditebak dari nama dagangnya: 'z-ai/glm4.7' membalas 404
+    # karena tidak ada di katalog — id yang benar 'z-ai/glm-5.2'. Bila tingkat ini mati,
+    # cocokkan dulu dengan GET /v1/models sebelum menduga kuota yang habis.
+    #
+    # Tool calling-nya benar, tetapi lambat luar biasa: terukur 258 dan 276 detik untuk
+    # satu panggilan pada prompt uji yang sama, tanpa token penalaran sama sekali. Satu
+    # giliran agent memanggil API 5-10 kali, jadi menaruhnya di atas rantai berarti satu
+    # perintah bisa setengah jam. Karena itu ia jadi tingkat cloud terakhir — masih dipakai
+    # saat semua yang lebih cepat habis, dan bisa dinaikkan lewat AJBOT_CHAIN bila memang
+    # kepintarannya yang dibutuhkan.
+    specs["nvidia_glm"] = lambda: nv_key and _openai_candidate(
+        "nvidia_glm", "NVIDIA NIM GLM-5.2",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_GLM_MODEL", "z-ai/glm-5.2"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_GLM_RPM", 20), _int_env("AJBOT_NVIDIA_GLM_RPD", 0),
+        "UTC",
+    )
+
+    # Terukur 4 detik pada satu percobaan dan 73 detik pada percobaan berikutnya dengan
+    # prompt yang sama — ragamnya lebar, jadi jangan mengandalkan angka terbaiknya.
+    # Penalarannya dikirim di kanal 'reasoning', yang sudah dibaca OpenAIProvider.
+    specs["nvidia_stepfun"] = lambda: nv_key and _openai_candidate(
+        "nvidia_stepfun", "NVIDIA NIM Step-3.7",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_STEPFUN_MODEL", "stepfun-ai/step-3.7-flash"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_STEPFUN_RPM", 20), _int_env("AJBOT_NVIDIA_STEPFUN_RPD", 0),
+        "UTC",
+    )
+
+    # Terukur 16 dan 17 detik — konsisten, dan tool calling-nya benar.
+    specs["nvidia_minimax"] = lambda: nv_key and _openai_candidate(
+        "nvidia_minimax", "NVIDIA NIM MiniMax-M3",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_MINIMAX_MODEL", "minimaxai/minimax-m3"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_MINIMAX_RPM", 20), _int_env("AJBOT_NVIDIA_MINIMAX_RPD", 0),
+        "UTC",
+    )
+
     # DeepSeek tidak punya free tier di API resminya, dan per Agustus 2026 tidak ada
     # varian ':free' di OpenRouter. Jalur gratisnya lewat NVIDIA NIM, yang menghosting
     # model DeepSeek memakai kredit gratis akun NIM. Kalau user punya key DeepSeek
@@ -589,10 +632,14 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
             _openai_candidate(
                 "deepseek", "DeepSeek (via NIM)",
                 NIM_URL, nv_key,
-                # v4-flash dipilih atas v4-pro semata karena kecepatan: pada prompt
-                # yang sama terukur 145 detik vs 250 detik. Satu giliran agent memanggil
-                # API 5 kali atau lebih, jadi selisih itu berarti belasan menit.
-                os.getenv("AJBOT_DEEPSEEK_NIM_MODEL", "deepseek-ai/deepseek-v4-flash"),
+                # Wajib memakai id bertanggal. Alias tanpa tanggal
+                # ('deepseek-ai/deepseek-v4-flash') DAN varian pro
+                # ('deepseek-ai/deepseek-v4-pro') dua-duanya sudah membalas 410 Gone
+                # dengan "reached its end of life on 2026-08-07" — bukan gangguan sesaat,
+                # jadi tidak ada gunanya menunggu. Snapshot bertanggal inilah yang masih
+                # dilayani, dan terukur 1-10 detik: tingkat NIM tercepat yang ada.
+                # Saat snapshot ini menyusul pensiun, cari penggantinya di GET /v1/models.
+                os.getenv("AJBOT_DEEPSEEK_NIM_MODEL", "deepseek-ai/deepseek-v4-flash-0731"),
                 "NVIDIA NIM",
                 _int_env("AJBOT_DEEPSEEK_RPM", 20), _int_env("AJBOT_DEEPSEEK_RPD", 0),
                 "UTC",
@@ -600,10 +647,11 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         )
     )
 
-    # Catatan: tingkat 'deepseek (via NIM)' dan 'nvidia' menguras KREDIT AKUN YANG SAMA.
-    # Keduanya dicatat terpisah di ledger, jadi saat kredit habis router membuang satu
-    # request untuk menemukannya di masing-masing tingkat. Itu disengaja — menggabungkan
-    # catatannya akan salah begitu salah satu dari keduanya diarahkan ke akun lain.
+    # Catatan: SEMUA tingkat NIM ('nvidia', 'deepseek (via NIM)', 'nvidia_stepfun',
+    # 'nvidia_minimax', 'nvidia_glm') menguras KREDIT AKUN YANG SAMA. Masing-masing
+    # dicatat terpisah di ledger, jadi saat kredit habis router membuang satu request
+    # untuk menemukannya di setiap tingkat. Itu disengaja — menggabungkan catatannya akan
+    # salah begitu salah satu dari mereka diarahkan ke akun lain.
     specs["nvidia"] = lambda: nv_key and _openai_candidate(
         "nvidia", "NVIDIA NIM",
         NIM_URL, nv_key,
@@ -627,11 +675,18 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # OpenRouter, GitHub) di atas kredit NVIDIA NIM yang jumlahnya tetap dan tidak
     # pulih sendiri. Membakar kredit NIM lebih dulu berarti kehilangan tingkat cerdas
     # itu selamanya, sementara kuota harian yang tidak terpakai hangus percuma.
-    # DeepSeek ditaruh setelah nvidia meski memakai akun yang sama: pada prompt uji
-    # yang identik, nemotron-3-super menjawab dalam 2,7 detik sementara deepseek-v4-flash
-    # butuh 145 detik. Keduanya benar, yang satu jauh lebih murah waktunya.
+    # Di dalam kelompok NIM sendiri, urutannya menurut LATENSI TERUKUR pada prompt uji
+    # yang sama, bukan menurut ukuran atau reputasi model — semuanya benar tool calling-nya,
+    # yang membedakan hanya waktu tunggu, dan satu giliran agent mengalikannya 5-10 kali:
+    #   deepseek-v4-flash-0731  1-10 detik
+    #   nemotron-3-super        2-7 detik
+    #   step-3.7-flash          4-73 detik  (ragamnya lebar)
+    #   minimax-m3              16-17 detik
+    #   glm-5.2                 258-276 detik
     order = [n.strip() for n in os.getenv(
-        "AJBOT_CHAIN", "gemini,openrouter,github,nvidia,deepseek,ollama"
+        "AJBOT_CHAIN",
+        "gemini,openrouter,github,nvidia,deepseek,"
+        "nvidia_stepfun,nvidia_minimax,nvidia_glm,ollama"
     ).split(",") if n.strip()]
 
     chain: list[Candidate] = []

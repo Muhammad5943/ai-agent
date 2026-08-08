@@ -1,18 +1,9 @@
 import streamlit as st
 import os
 import json
-from core import OLLAMA_BASE_URL, DEFAULT_WORKSPACE
-import streamlit as st
-import os
-import json
-from core import OLLAMA_BASE_URL, DEFAULT_WORKSPACE
-from core import OllamaProvider, OpenAIProvider, CodingAgent
+from core import OLLAMA_BASE_URL
+from core import OllamaProvider, OpenAIProvider
 from core.enhanced_agent import EnhancedCodingAgent
-from core.advanced_tools import register_advanced_tools
-from core.learning_engine import LearningMemory
-from tools import get_default_registry
-from ui import apply_styling, init_session_state, render_sidebar, render_file_uploader, render_chat_history
-
 from tools import get_default_registry
 from ui import apply_styling, init_session_state, render_sidebar, render_file_uploader, render_chat_history
 

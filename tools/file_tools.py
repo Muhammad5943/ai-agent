@@ -86,6 +86,30 @@ _TOLERANCES = (
     ("seluruh spasi", lambda line: re.sub(r"\s+", "", line), True),
 )
 
+# Ambang penerimaan blok "hampir identik" di tingkat 3. Seluruh toleransi di atas
+# hanya soal whitespace, jadi selisih SATU karakter di luar whitespace membuat edit
+# gagal total — emoji yang hilang saat argumen di-escape JSON, kutip lurus yang
+# berubah melengkung, satu huruf beda besar-kecil. Pada blok 40 baris, selisih
+# sekecil itu tetap terbaca "kemiripan 100%" di laporan kegagalan, dan model lalu
+# mengirim argumen yang sama lagi sampai loop guard menghentikan giliran.
+FUZZY_MIN_RATIO = 0.95
+# Kandidat kedua yang TIDAK bertumpang-tindih harus lebih buruk sebanyak ini.
+# Tanpa syarat ini, dua blok yang mirip (mis. dua handler yang nyaris kembar)
+# membuat pilihan jadi undian.
+FUZZY_MARGIN = 0.03
+# Needle pendek tidak boleh difuzzy: pada teks 20 karakter, beda satu karakter
+# sudah 0.95 — 'size = 10' akan cocok dengan 'size = 20'.
+FUZZY_MIN_CHARS = 40
+# Di atas ukuran file ini, hanya blok dengan panjang persis sama yang dipindai
+# supaya pemindaian tetap murah — tingkat 3 memang jalur kegagalan, tapi tidak
+# boleh membuat agent tampak menggantung.
+FUZZY_FULL_SCAN_MAX_LINES = 3000
+
+# Verifikasi rentang baris eksplisit: 'old_string' opsional di jalur itu, tetapi
+# kalau dikirim dan kemiripannya di bawah ini, rentangnya hampir pasti salah hitung
+# dan menuliskannya akan menimpa kode yang bukan sasaran.
+LINE_RANGE_MIN_RATIO = 0.5
+
 
 def strip_line_numbers(text: str) -> str | None:
     """
@@ -154,6 +178,93 @@ def _indent_of(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
+def _norm_block(lines: list[str]) -> str:
+    """Blok baris sebagai satu teks tanpa indentasi, untuk perbandingan kemiripan."""
+    return "\n".join(ln.strip() for ln in lines)
+
+
+def _as_line_no(*values) -> int | None:
+    """
+    Nomor baris pertama yang bisa dibaca dari argumen model.
+
+    String angka ikut diterima: sebagian model mengirim "12" alih-alih 12 meski
+    skemanya integer, dan menolak itu berarti menutup satu-satunya jalur edit yang
+    tidak menuntut penyalinan teks persis.
+    """
+    for val in values:
+        if val is None or isinstance(val, bool):
+            continue
+        try:
+            return int(str(val).strip())
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _aligned_needle_repl(cand_old: str, cand_new: str) -> tuple[list[str], list[str]]:
+    """
+    Needle & teks pengganti dengan baris kosong di ujung dibuang secara sepadan.
+
+    Baris kosong di ujung old_string tidak ikut dicocokkan, jadi jangan ikut ditulis
+    balik dari new_string — kalau tidak, file kebanjiran baris kosong tiap kali edit.
+    """
+    needle_lines, lead, trail = _trim_blank_edges(cand_old.split("\n"))
+    repl_lines = cand_new.split("\n")
+    for _ in range(trail):
+        if repl_lines and not repl_lines[-1].strip():
+            repl_lines.pop()
+    for _ in range(lead):
+        if repl_lines and not repl_lines[0].strip():
+            repl_lines.pop(0)
+    return needle_lines, repl_lines
+
+
+def _best_fuzzy_span(content_lines: list[str], needle_lines: list[str]):
+    """
+    Blok baris paling mirip dengan needle — hanya bila cukup mirip DAN cukup unik.
+
+    Returns (start, panjang, ratio) atau None bila tidak ada yang layak.
+    """
+    n = len(needle_lines)
+    target = _norm_block(needle_lines)
+    if len(target) < FUZZY_MIN_CHARS or n > len(content_lines) + 1:
+        return None
+
+    matcher = difflib.SequenceMatcher(autojunk=False)
+    matcher.set_seq2(target)
+
+    # Panjang blok boleh bergeser satu baris: model kerap melewatkan atau menambahkan
+    # satu baris kosong saat menyalin, dan itu saja sudah menggagalkan tingkat 2 yang
+    # menuntut jumlah baris persis sama.
+    widths = [n]
+    if len(content_lines) <= FUZZY_FULL_SCAN_MAX_LINES:
+        widths += [n - 1, n + 1]
+    widths = [w for w in widths if 0 < w <= len(content_lines)]
+
+    scored: list[tuple[float, int, int]] = []
+    for w in widths:
+        for i in range(len(content_lines) - w + 1):
+            matcher.set_seq1(_norm_block(content_lines[i:i + w]))
+            if (matcher.real_quick_ratio() < FUZZY_MIN_RATIO
+                    or matcher.quick_ratio() < FUZZY_MIN_RATIO):
+                continue
+            ratio = matcher.ratio()
+            if ratio >= FUZZY_MIN_RATIO:
+                scored.append((ratio, i, w))
+    if not scored:
+        return None
+
+    # Kemiripan tertinggi menang; saat seri, blok paling awal dan paling pendek — supaya
+    # pilihannya tidak bergantung pada urutan pemindaian.
+    scored.sort(key=lambda s: (-s[0], s[1], s[2]))
+    ratio, start, width = scored[0]
+    for other_ratio, other_start, other_width in scored[1:]:
+        overlaps = other_start < start + width and start < other_start + other_width
+        if not overlaps and other_ratio > ratio - FUZZY_MARGIN:
+            return None
+    return start, width, ratio
+
+
 def reject_nul(text: str, field: str) -> str | None:
     """
     Menolak byte NUL pada konten yang akan ditulis.
@@ -183,8 +294,12 @@ def syntax_warning(abs_path: str, content: str, old_content: str | None = None) 
     hanya yang baru muncul, karena itulah yang benar-benar disebabkan oleh edit ini.
     """
     try:
-        from tools.syntax_check import check_file, python_pattern_findings
+        from tools.syntax_check import check_file, python_pattern_findings, external_linter
         problem = check_file(abs_path, content)
+        linter_res = external_linter(abs_path) if not problem else None
+        if linter_res:
+            linter_name, linter_out = linter_res
+            problem = f"[{linter_name}] {linter_out}"
     except Exception:
         return ""
 
@@ -547,8 +662,11 @@ class EditFileTool(BaseTool):
             "(2) 'old_string' harus cocok persis termasuk indentasi dan spasi, dan HARUS unik di file "
             "(sertakan beberapa baris konteks di sekitarnya bila perlu) kecuali replace_all=true; "
             "(3) jangan sertakan nomor baris dari output read_file. "
-            "Nomor baris yang terbawa dan selisih indentasi/spasi masih ditolerir otomatis, "
-            "tapi kalau gagal, pesan error berisi isi file yang sebenarnya — SALIN dari situ, jangan menebak. "
+            "Nomor baris yang terbawa, selisih indentasi/spasi, dan selisih satu-dua karakter "
+            "masih ditolerir otomatis. "
+            "CARA PASTI kalau penyalinan teks terus gagal: isi 'start_line' dan 'end_line' "
+            "(nomor baris dari output read_file, 1-indexed, inklusif) — baris pada rentang itu "
+            "diganti dengan 'new_string' tanpa perlu mencocokkan teks sama sekali. "
             "Tool mengembalikan diff dari perubahan yang dilakukan."
         )
 
@@ -568,8 +686,23 @@ class EditFileTool(BaseTool):
                     "type": "boolean",
                     "description": "Ganti SEMUA kemunculan old_string. Default false. Berguna untuk rename variabel.",
                 },
+                "start_line": {
+                    "type": "integer",
+                    "description": (
+                        "Opsional. Baris awal (1-indexed, seperti nomor di output read_file) "
+                        "yang akan diganti. Bila diisi, pencocokan teks dilewati dan "
+                        "'old_string' tidak wajib."
+                    ),
+                },
+                "end_line": {
+                    "type": "integer",
+                    "description": (
+                        "Opsional, dipakai bersama start_line. Baris akhir yang diganti "
+                        "(inklusif). Default sama dengan start_line."
+                    ),
+                },
             },
-            "required": ["relative_path", "old_string", "new_string"],
+            "required": ["relative_path", "new_string"],
         }
 
     def preview(self, workspace_path: str, **kwargs) -> str:
@@ -591,16 +724,23 @@ class EditFileTool(BaseTool):
         if new_string is None:
             new_string = ""
         replace_all = bool(kwargs.get("replace_all", False))
+        start_line = _as_line_no(kwargs.get("start_line"), kwargs.get("from_line"))
+        end_line = _as_line_no(kwargs.get("end_line"), kwargs.get("to_line"))
+        by_range = start_line is not None or end_line is not None
 
         if not relative_path:
             return "Error: parameter 'relative_path' wajib diisi."
-        if old_string is None:
-            return "Error: parameter 'old_string' wajib diisi."
+        if old_string is None and not by_range:
+            return (
+                "Error: parameter 'old_string' wajib diisi. Alternatifnya, sebutkan "
+                "'start_line' dan 'end_line' untuk mengganti baris pada rentang itu "
+                "tanpa perlu mencocokkan teks."
+            )
 
-        old_string = str(old_string)
+        old_string = str(old_string or "")
         new_string = str(new_string)
 
-        if old_string == new_string:
+        if old_string == new_string and not by_range:
             return "Error: 'old_string' dan 'new_string' identik — tidak ada yang diubah."
         bad = reject_nul(new_string, "new_string")
         if bad:
@@ -629,7 +769,11 @@ class EditFileTool(BaseTool):
             with open(target_file, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
 
-            outcome = self._replace(content, old_string, new_string, replace_all)
+            if by_range:
+                outcome = self._replace_lines(content, start_line, end_line,
+                                              new_string, old_string)
+            else:
+                outcome = self._replace(content, old_string, new_string, replace_all)
             if isinstance(outcome, str):  # pesan error, sudah lengkap dengan petunjuk
                 return outcome.replace("{path}", relative_path)
 
@@ -696,18 +840,9 @@ class EditFileTool(BaseTool):
         # --- Tingkat 2: cocok per-baris dengan toleransi whitespace ---
         content_lines = content.split("\n")
         for cand_old, cand_new, note in candidates:
-            needle_lines, lead, trail = _trim_blank_edges(cand_old.split("\n"))
+            needle_lines, repl_lines = _aligned_needle_repl(cand_old, cand_new)
             if not needle_lines:
                 continue
-            repl_lines = cand_new.split("\n")
-            # Baris kosong di ujung old_string tidak ikut dicocokkan, jadi jangan
-            # ikut ditulis balik dari new_string — kalau tidak, file kebanjiran baris kosong.
-            for _ in range(trail):
-                if repl_lines and not repl_lines[-1].strip():
-                    repl_lines.pop()
-            for _ in range(lead):
-                if repl_lines and not repl_lines[0].strip():
-                    repl_lines.pop(0)
 
             for label, norm, reindent in _TOLERANCES:
                 spans = _find_line_spans(content_lines, needle_lines, norm)
@@ -730,8 +865,101 @@ class EditFileTool(BaseTool):
                     f"periksa diff di bawah",
                 )
 
+        # --- Tingkat 3: blok yang hampir identik, asal unik ---
+        #
+        # Sengaja TIDAK berlaku untuk replace_all: mengganti banyak tempat sekaligus
+        # atas dasar kemiripan berarti menerima tebakan berkali-kali dalam satu edit.
+        if not replace_all:
+            for cand_old, cand_new, note in candidates:
+                needle_lines, repl_lines = _aligned_needle_repl(cand_old, cand_new)
+                if not needle_lines:
+                    continue
+                found = _best_fuzzy_span(content_lines, needle_lines)
+                if not found:
+                    continue
+                start, width, ratio = found
+                shift = _indent_of(content_lines[start]) - _indent_of(needle_lines[0])
+                block = _shift_indent(repl_lines, shift)
+                applied = content_lines[:start] + block + content_lines[start + width:]
+                extra = f"{note}; " if note else ""
+                return (
+                    "\n".join(applied),
+                    1,
+                    f"{extra}old_string TIDAK cocok persis — yang diganti adalah baris "
+                    f"{start + 1}-{start + width} yang kemiripannya {ratio * 100:.1f}%. "
+                    f"WAJIB periksa diff di bawah: bagian yang berbeda antara old_string "
+                    f"Anda dan isi file asli ikut tertimpa new_string",
+                )
+
         # --- Gagal total: beri model isi file yang SEBENARNYA untuk disalin ---
         return self._mismatch_report(content, candidates[-1][0])
+
+    @staticmethod
+    def _replace_lines(content: str, start_line: int | None, end_line: int | None,
+                       new_string: str, old_string: str):
+        """
+        Mengganti rentang baris apa adanya — jalur yang tidak bisa gagal karena salin-menyalin.
+
+        Ini pelepas kunci untuk model yang tidak mampu menyalin teks persis: nomor baris
+        sudah ada di output read_file, jadi tidak ada yang perlu direproduksi. Harganya,
+        rentang yang salah hitung menimpa kode yang bukan sasaran — karena itu 'old_string'
+        (bila dikirim) tetap dipakai sebagai pagar pengaman, dan diff selalu dikembalikan.
+
+        Returns (new_content, jumlah, catatan) atau str berisi pesan error siap-kirim.
+        """
+        lines = content.split("\n")
+        total = len(lines)
+
+        if start_line is None:
+            return (
+                "Error: 'end_line' dikirim tanpa 'start_line'. Sebutkan keduanya "
+                "(1-indexed, inklusif) atau pakai 'old_string' saja."
+            )
+        if end_line is None:
+            end_line = start_line
+        if start_line < 1:
+            return f"Error: start_line harus >= 1, bukan {start_line}."
+        if start_line > total:
+            return (
+                f"Error: start_line {start_line} melewati akhir '{{path}}' yang hanya "
+                f"{total} baris. Baca ulang file dengan read_file untuk nomor baris yang benar."
+            )
+        if end_line < start_line:
+            return f"Error: end_line ({end_line}) lebih kecil dari start_line ({start_line})."
+        # Model sering menyebut satu baris melebihi akhir file saat memaksudkan "sampai
+        # habis". Dipangkas saja — menolaknya hanya memicu percobaan ulang.
+        end_line = min(end_line, total)
+
+        block = lines[start_line - 1:end_line]
+
+        if old_string.strip():
+            needle_source = strip_line_numbers(old_string) or old_string
+            needle_lines, _, _ = _trim_blank_edges(needle_source.split("\n"))
+            ratio = difflib.SequenceMatcher(
+                None, _norm_block(needle_lines), _norm_block(block)
+            ).ratio()
+            if ratio < LINE_RANGE_MIN_RATIO:
+                return truncate_output(
+                    f"Error: baris {start_line}-{end_line} di '{{path}}' tidak cocok dengan "
+                    f"'old_string' yang Anda kirim (kemiripan hanya {ratio * 100:.0f}%), jadi "
+                    f"rentangnya kemungkinan salah dan tidak diterapkan agar kode lain tidak "
+                    f"tertimpa.\n\nISI BARIS {start_line}-{end_line} YANG SEBENARNYA:\n"
+                    f"{_numbered(lines, start_line - 1, end_line)}\n\n"
+                    f"Perbaiki nomor barisnya, atau hilangkan 'old_string' bila Anda memang "
+                    f"yakin rentang itu yang harus diganti.",
+                    limit=4000,
+                )
+
+        # new_string kosong berarti "hapus baris-baris itu". Tanpa cabang ini, split("\n")
+        # menghasilkan [""] dan baris yang dihapus berganti jadi baris kosong.
+        repl = new_string.split("\n") if new_string else []
+        applied = lines[:start_line - 1] + repl + lines[end_line:]
+        return (
+            "\n".join(applied),
+            1,
+            f"mengganti baris {start_line}-{end_line} berdasarkan nomor baris, "
+            f"tanpa pencocokan teks — periksa diff di bawah",
+        )
 
     @staticmethod
     def _occurrence_lines(content: str, needle: str, limit: int = 6) -> str:
@@ -795,8 +1023,12 @@ class EditFileTool(BaseTool):
             f"(kemiripan {best_ratio * 100:.0f}%). ISI FILE YANG SEBENARNYA:\n"
             f"{actual}\n\n"
             f"Perbedaannya:\n{diff}\n"
-            f"LANGKAH BERIKUTNYA: salin blok 'ISI FILE YANG SEBENARNYA' di atas sebagai old_string, "
-            f"buang nomor baris dan tanda '→', pertahankan indentasinya apa adanya. "
+            f"CARA TERCEPAT (tidak perlu menyalin apa pun): panggil edit_file lagi pada file "
+            f"yang sama dengan start_line={best_start + 1}, end_line={best_start + window}, "
+            f"dan new_string berisi teks pengganti untuk baris-baris itu. Periksa dulu di blok "
+            f"di atas bahwa rentang itu memang yang Anda maksud.\n"
+            f"ALTERNATIF: salin blok 'ISI FILE YANG SEBENARNYA' sebagai old_string, buang nomor "
+            f"baris dan tanda '→', pertahankan indentasinya apa adanya. "
             f"Jangan mengirim ulang old_string yang sama seperti tadi:\n{sent[:600]}",
             limit=6000,
         )

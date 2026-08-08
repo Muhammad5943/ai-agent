@@ -288,6 +288,78 @@ def _local_scope(node: ast.AST) -> set[str]:
     return names
 
 
+def compute_mccabe_complexity(node: ast.AST) -> int:
+    complexity = 1
+    for child in ast.walk(node):
+        if isinstance(child, (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.Assert)):
+            complexity += 1
+        elif isinstance(child, ast.BoolOp):
+            complexity += max(0, len(child.values) - 1)
+        elif hasattr(ast, "MatchCase") and isinstance(child, ast.MatchCase):
+            complexity += 1
+    return complexity
+
+
+def compute_cognitive_complexity(node: ast.AST) -> int:
+    score = 0
+    def _walk(n: ast.AST, nesting: int):
+        nonlocal score
+        for child in ast.iter_child_nodes(n):
+            if isinstance(child, (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler)):
+                score += 1 + nesting
+                _walk(child, nesting + 1)
+            elif hasattr(ast, "MatchCase") and isinstance(child, ast.MatchCase):
+                score += 1 + nesting
+                _walk(child, nesting + 1)
+            elif isinstance(child, ast.BoolOp):
+                score += max(0, len(child.values) - 1)
+                _walk(child, nesting)
+            else:
+                _walk(child, nesting)
+
+    _walk(node, 0)
+    return score
+
+
+def compute_data_flow_summary(node: ast.AST) -> dict[str, str]:
+    inputs = []
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        for arg in [*getattr(a, "posonlyargs", []), *a.args, *a.kwonlyargs]:
+            anno = (ast.unparse(arg.annotation) if hasattr(ast, "unparse") and arg.annotation else None)
+            inputs.append(f"{arg.arg}: {anno}" if anno else arg.arg)
+        if a.vararg:
+            inputs.append(f"*{a.vararg.arg}")
+        if a.kwarg:
+            inputs.append(f"**{a.kwarg.arg}")
+
+    returns = []
+    mutated_attrs = []
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Return) and sub.value is not None:
+            if hasattr(ast, "unparse"):
+                expr = ast.unparse(sub.value)
+                if len(expr) > 40:
+                    expr = expr[:37] + "..."
+                returns.append(expr)
+            else:
+                returns.append(type(sub.value).__name__)
+        elif isinstance(sub, ast.Assign):
+            for t in sub.targets:
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                    mutated_attrs.append(f"self.{t.attr}")
+
+    returns_str = ", ".join(dict.fromkeys(returns)) if returns else "Tidak ada / return implicit None"
+    inputs_str = ", ".join(inputs) if inputs else "Tanpa parameter"
+    mutated_str = ", ".join(dict.fromkeys(mutated_attrs)) if mutated_attrs else "Tidak ada atribut self yang di-mutate"
+
+    return {
+        "inputs": inputs_str,
+        "returns": returns_str,
+        "mutated": mutated_str,
+    }
+
+
 def _collect_facts(node: ast.AST) -> _UnitFacts:
     facts = _UnitFacts()
     body_nodes = ast.walk(node)
@@ -557,6 +629,17 @@ def _render_python_report(workspace: str, abs_path: str, rel_path: str,
     parts.append("")
     parts.append(f"Unit      : {unit.label()}, panjang {unit.length} baris")
     parts.append(f"Signature : {unit.signature}")
+
+    mccabe = compute_mccabe_complexity(unit.node)
+    cognitive = compute_cognitive_complexity(unit.node)
+    status_kompleks = "Normal" if mccabe <= 10 else ("Tinggi (sangat disarankan refactor)" if mccabe > 15 else "Sedang")
+    parts.append(f"Kompleksitas: McCabe={mccabe}, Cognitive={cognitive} ({status_kompleks})")
+
+    df = compute_data_flow_summary(unit.node)
+    parts.append(f"Aliran Data : Input=[{df['inputs']}] → Return=[{df['returns']}]")
+    if df['mutated'] != "Tidak ada atribut self yang di-mutate":
+        parts.append(f"Mutasi State: {df['mutated']}")
+
     if docstring:
         first = docstring.strip().splitlines()[0]
         parts.append(f"Docstring : {first[:200]}")

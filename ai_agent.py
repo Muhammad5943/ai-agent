@@ -18,7 +18,7 @@ Berikan reasoning langkah demi langkah jika tugasnya kompleks.
 """
 
 class QwenAgent:
-    def __init__(self, model: str = "qwen-coder:32b"):
+    def __init__(self, model: str = "qwen2.5-coder:7b"):
         self.model = model
         self.history = [{"role": "system", "content": SYSTEM_PROMPT}]
     

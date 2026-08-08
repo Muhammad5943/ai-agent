@@ -309,6 +309,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /models      Model & kecocokan VRAM /quota    Sisa kuota tiap provider
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
+  /paste       Tempel gambar clpboard /img <path>   Kirim file gambar
   exit, quit   Keluar
 
 [bold]Skill (playbook otomatis)[/bold]
@@ -392,6 +393,8 @@ def parse_args():
     parser.add_argument("-c", "--continue", dest="resume", action="store_true")
     parser.add_argument("--quota", action="store_true",
                         help="Tampilkan sisa kuota tiap provider lalu keluar")
+    parser.add_argument("-r", "--role", choices=["planner", "researcher", "coder"], default="coder",
+                        help="Peran Sub-Agent (planner: analisis/rencana, researcher: pencarian, coder: penulisan kode)")
     parser.add_argument("-l", "--lang", choices=["id", "en", "auto"], default="auto")
     parser.add_argument("-h", "--help", action="store_true")
     return parser.parse_args()
@@ -405,8 +408,12 @@ def default_temperature(model: str) -> float:
     gemma/thinking justru terjebak mengulang kalimat & pemanggilan tool yang sama
     saat suhunya mendekati 0 — jadi keluarga itu diberi suhu rekomendasi vendornya.
     """
-    low = (model or "").lower()
-    if low.startswith(("gemma", "glm", "qwen3", "deepseek-r1")):
+    # Nama vendor dibuang lebih dulu: model cloud datang ber-namespace ('z-ai/glm-5.2',
+    # 'google/gemma-4-31b-it:free'), sehingga pencocokan awalan pada nama utuh tidak
+    # pernah kena dan seluruh keluarga ini diam-diam berjalan di suhu 0,1 — persis suhu
+    # yang membuat mereka mengulang tool call yang sama sampai giliran dihentikan.
+    low = (model or "").lower().rsplit("/", 1)[-1]
+    if low.startswith(("gemma", "glm", "qwen3", "deepseek-r1", "minimax", "step-")):
         return 0.7
     return 0.1
 
@@ -417,7 +424,7 @@ def gpu_placement(model_name: str) -> str | None:
 
     Ini pembeda terbesar antara agent yang terasa responsif dan yang terasa
     menggantung: model yang tidak muat VRAM menghitung prefill di CPU, dan prefill
-    itulah yang memakan waktu (terukur 9,2k token = 21 detik pada gemma4:26b yang
+    itulah yang memakan waktu (terukur 9,2k token = 21 detik pada qwen2.5-coder:7b yang
     73% jalan di CPU, versus 5,3 detik pada model yang penuh di GPU).
     Mengembalikan None bila modelnya belum dimuat atau Ollama tidak bisa dihubungi.
     """
@@ -535,7 +542,7 @@ def main():
 
     temperature = current_temperature()
     tool_registry = get_default_registry(include_extras=not args.no_extras)
-    agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry)
+    agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=args.role)
 
     # --- skill: playbook yang hanya dikirim ke model saat relevan ---
     available_skills = load_skills(workspace_path)
@@ -600,7 +607,7 @@ def main():
             if danger:
                 return f"perintah ini {danger}"
             return "menjalankan perintah shell" if args.safe else None
-        if args.safe:
+        if args.safe or name in ("write_file", "edit_file"):
             return "mengubah file"
         return None
 
@@ -822,7 +829,7 @@ def main():
         # Hanya skill yang BELUM pernah dikirim di sesi ini yang diikutkan: teks skill
         # yang sudah terkirim masih ada di riwayat percakapan, jadi model tetap
         # memegangnya. Mengirim ulang satu playbook berarti ~1.100 token prefill lagi
-        # (≈2,5 detik pada gemma4:26b) tanpa menambah informasi apa pun.
+        # (���≈2,5 detik pada qwen2.5-coder:7b) tanpa menambah informasi apa pun.
         already = skill_state.setdefault("sent", set())
         fresh = [s for s in active_skills if s.name not in already]
         already.update(s.name for s in fresh)
@@ -911,7 +918,7 @@ def main():
             console.print(
                 f"[red]Model '{active_model()}' tidak bisa melihat gambar dan tidak ada model vision "
                 f"terpasang.[/red] [dim]Pasang salah satu (mis. `ollama pull qwen2.5-vl:7b`) "
-                f"atau jalankan dengan -m gemma4:26b.[/dim]"
+                f"atau jalankan dengan -m qwen2.5-vl:26b.[/dim]"
             )
             return False
 
@@ -1033,6 +1040,19 @@ def main():
 
         low = user_input.lower()
 
+        # Handle empty input (just Enter pressed) - treat as continue/thinking signal
+        if not low:
+            # If we have conversation history, ask the agent to continue/thinking
+            if messages:
+                # Add a system prompt to encourage continuation
+                messages.append({"role": "system", "content": "Continue your previous thought or provide additional insights based on the current context."})
+                # Process as normal - this will trigger the agent to respond
+                low = "continue"
+            else:
+                # No history, just show a friendly message
+                console.print("[dim]Tekan Enter untuk melanjutkan atau ketik pesan baru...[/dim]")
+                continue
+
         if low in ("exit", "quit", "keluar", "/exit", "/quit"):
             save_session(messages, workspace_path, model_name)
             console.print("[yellow]Sampai jumpa![/yellow]")
@@ -1081,6 +1101,16 @@ def main():
                         f"[dim]Pilihan: {', '.join(s.name for s in available_skills) or '(kosong)'}[/dim]"
                     )
                 continue
+        if low in ("/role", "/roles") or low.startswith("/role "):
+            arg = user_input.split(maxsplit=1)[1].strip().lower() if " " in user_input else ""
+            if arg in ("planner", "researcher", "coder"):
+                agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=arg)
+                console.print(f"[bold cyan]Ganti Peran Sub-Agent:[/bold cyan] [green]{agent.role.display_name}[/green]")
+            else:
+                current_role = agent.role.display_name if agent.role else "Coder Agent (Default)"
+                console.print(f"[bold cyan]Peran Aktif:[/bold cyan] {current_role}")
+                console.print("[dim]Penggunaan: /role <planner | researcher | coder>[/dim]")
+            continue
 
             if not available_skills:
                 console.print(

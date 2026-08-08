@@ -5,7 +5,7 @@ from typing import Generator
 from core.ollama_provider import model_capabilities
 
 OLLAMA_BASE_URL = "http://localhost:11434"
-DEFAULT_MODEL = "gemma4:12b"
+DEFAULT_MODEL = "qwen2.5-coder:7b"
 REQUEST_TIMEOUT = (10, 600)  # (connect, read) — read panjang karena model lokal bisa lambat
 
 

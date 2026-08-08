@@ -1,5 +1,6 @@
 import streamlit as st
 import base64
+from streamlit_paste_button import paste_image_button
 
 def render_file_uploader() -> tuple[list[dict], list[dict]]:
     """
@@ -10,7 +11,7 @@ def render_file_uploader() -> tuple[list[dict], list[dict]]:
     upload_cols = st.columns([3, 1])
     with upload_cols[0]:
         uploaded_files = st.file_uploader(
-            "📎 Lampirkan File (Gambar untuk multimodal, atau file teks)",
+            "���📎 Lampirkan File (Gambar untuk multimodal, atau file teks)",
             type=["png", "jpg", "jpeg", "gif", "webp", "txt", "py", "js", "md", "json"],
             accept_multiple_files=True,
             help="Upload gambar untuk analisis vision, atau file teks untuk dibaca AI"
@@ -34,7 +35,7 @@ def render_file_uploader() -> tuple[list[dict], list[dict]]:
                         "url": f"data:{mime_type};base64,{base64_image}"
                     }
                 })
-                st.image(uploaded_file, caption=f"📷 {uploaded_file.name}", width=200)
+                st.image(uploaded_file, caption=f"���📷 {uploaded_file.name}", width=200)
             else:
                 # Text file - read content
                 try:
@@ -47,7 +48,25 @@ def render_file_uploader() -> tuple[list[dict], list[dict]]:
                         st.code(text_content[:1000] + ("..." if len(text_content) > 1000 else ""), language="text")
                 except Exception:
                     st.warning(f"Tidak dapat membaca {uploaded_file.name}")
-                    
+    
+    # Paste button for clipboard image
+    pasted_data = paste_image_button(label="📋 Tempel Gambar dari Clipboard", key="paste_button")
+    if pasted_data.image_data is not None:
+        # Convert PIL Image to bytes
+        import io
+        img_byte_arr = io.BytesIO()
+        pasted_data.image_data.save(img_byte_arr, format='PNG')
+        img_bytes = img_byte_arr.getvalue()
+        
+        base64_image = base64.b64encode(img_bytes).decode('utf-8')
+        attached_images.append({
+            "type": "image_url",
+            "image_url": {
+                "url": f"data:image/png;base64,{base64_image}"
+            }
+        })
+        st.image(pasted_data.image_data, caption="📷 Gambar dari Clipboard", width=200)
+    
     st.markdown("---")
     return attached_images, attached_text_files
 
