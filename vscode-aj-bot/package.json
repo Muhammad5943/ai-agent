@@ -1,0 +1,18 @@
+{
+  "name": "aj-bot-cli-integration",
+  "displayName": "aj-bot CLI Integration",
+  "description": "Run aj-bot CLI and insert its output into the active editor",
+  "version": "0.0.1",
+  "publisher": "local",
+  "engines": { "vscode": "^1.50.0" },
+  "activationEvents": ["onCommand:aj-bot.run"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "aj-bot.run",
+        "title": "aj-bot: Run"
+      }
+    ]
+  }
+}

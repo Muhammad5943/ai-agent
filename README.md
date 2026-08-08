@@ -1,11 +1,77 @@
 # Aj Bot Agent 🤖
 
 Asisten AI coding dengan dukungan:
+- ✅ **Rantai multi-provider** - Model cloud gratis dulu, Ollama lokal saat kuota habis
 - ✅ **Ollama Local** - Model 100% lokal tanpa API key
 - ✅ **OpenRouter** - Akses model premium & gratis
 - ✅ **NVIDIA NIM** - Model enterprise-grade
 - ✅ **File Attachment** - Upload gambar & file teks
 - ✅ **Tool Calling** - Eksekusi command, baca/tulis file otomatis
+
+---
+
+## 🔀 Rantai Multi-Provider (mode `auto`, default CLI)
+
+`aj-bot` memakai model cloud gratis selama kuotanya masih ada, lalu turun ke Ollama
+lokal yang tidak terbatas — dan naik lagi sendiri setelah kuota harian direset.
+
+```
+Gemini → OpenRouter (:free) → GitHub Models → NVIDIA NIM → DeepSeek → Ollama (lokal)
+```
+
+Urutannya bukan selera, melainkan dua aturan:
+
+1. **Kuota yang terisi ulang tiap hari lebih dulu.** Gemini, OpenRouter, dan GitHub
+   direset tiap tengah malam — jatah yang tidak dipakai hangus percuma. Kredit NVIDIA
+   NIM jumlahnya tetap dan tidak pulih sendiri, jadi disimpan untuk belakangan.
+2. **Yang cepat lebih dulu.** Diukur pada prompt uji yang sama:
+
+   | Tingkat | Model | Waktu |
+   |---|---|---|
+   | NVIDIA NIM | `nvidia/nemotron-3-super-120b-a12b` | **2,7 detik** |
+   | DeepSeek (via NIM) | `deepseek-ai/deepseek-v4-flash` | 145 detik |
+   | DeepSeek (via NIM) | `deepseek-ai/deepseek-v4-pro` | 250 detik |
+
+   Keduanya benar hasilnya, tapi satu giliran agent memanggil API 5–8 kali. Itulah
+   sebabnya DeepSeek ada di bawah NIM. Naikkan `deepseek` di `AJBOT_CHAIN` bila Anda
+   memang ingin DeepSeek yang mengerjakan dan tidak keberatan menunggu.
+
+```bash
+aj-bot --quota      # sisa kuota tiap tingkat & kapan reset
+aj-bot -p ollama    # paksa lokal saja (mis. untuk kode klien yang tidak boleh keluar)
+```
+
+Tingkat tanpa API key otomatis dilewati; isi key-nya di `.env` untuk mengaktifkan.
+
+Dua catatan tentang isi rantai:
+
+- **DeepSeek tidak punya free tier di API resminya**, dan per Agustus 2026 tidak ada
+  varian `:free` di OpenRouter. Tingkat `deepseek` karena itu dilayani lewat kredit
+  gratis NVIDIA NIM — atau lewat API resmi berbayar bila `DEEPSEEK_API_KEY` diisi.
+- **GitHub Models sedang dipensiunkan** dan saat ini membalas `410
+  github_models_retirement_brownout`. Tingkatnya tetap ada supaya langsung jalan bila
+  layanannya kembali; router menutupnya sendiri setelah satu percobaan per hari.
+
+Cara kerjanya:
+
+| Kejadian | Tindakan router |
+|---|---|
+| `429` kuota harian | Tingkat itu ditutup **sampai tengah malam** di zona waktu providernya |
+| `429` limit per-menit | Jeda ~60 detik; setelah itu jarak antar-request dijaga untuk sisa hari |
+| `401` / `404` / `410` | Dimatikan sampai key/model di `.env` diganti atau ganti hari |
+| `5xx` / timeout | Backoff bertingkat 30 detik → 2 menit → 10 menit |
+| Jawaban kosong | Dianggap gagal — jatah token habis di penalaran, tingkat berikutnya yang menjawab |
+
+Dua hal yang perlu diketahui:
+
+- **Provider dikunci per giliran.** Sekali satu tingkat dipakai di awal giliran, ia
+  dipertahankan sampai giliran selesai. Satu tugas yang dikerjakan bergantian oleh
+  beberapa model menghasilkan langkah yang saling bertentangan.
+- **Kode Anda dikirim ke pihak ketiga** di mode `auto`. Pakai `-p ollama` untuk
+  workspace yang isinya tidak boleh meninggalkan laptop.
+
+Status kuota tersimpan di `~/.aj-bot/quota.json` supaya provider yang sudah habis
+tidak ditembak ulang setiap kali `aj-bot` dijalankan.
 
 ---
 

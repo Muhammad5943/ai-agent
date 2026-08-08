@@ -33,11 +33,22 @@ def run_tests():
     print(f"Hasil: {write_result}")
     assert "Sukses" in write_result, "Gagal menulis file!"
     
-    # Test 2: Read File
+    # Test 2: Membaca file...
     print("\n[Test 2] Membaca file...")
     read_result = read_tool.execute(workspace, relative_path=test_file_path)
     print(f"Konten yang dibaca:\n{read_result}")
-    assert read_result == test_content, "Konten yang dibaca tidak sesuai!"
+    # Extract actual lines from formatted output (strip line numbers and arrows)
+    lines = read_result.splitlines()
+    content_lines = []
+    for line in lines:
+        if '→' in line:
+            # format: "     1→def hello():"
+            content_lines.append(line.split('→', 1)[1])
+        else:
+            # footer or empty lines; ignore for content comparison
+            pass
+    extracted = '\n'.join(content_lines) + ('\n' if test_content.endswith('\n') else '')
+    assert extracted == test_content, "Konten yang dibaca tidak sesuai!"
     
     # Test 3: List Directory
     print("\n[Test 3] Mendaftar direktori...")

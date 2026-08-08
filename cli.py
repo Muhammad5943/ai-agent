@@ -17,7 +17,7 @@ try:
 except ImportError:
     pass
 
-from core import CodingAgent, OllamaProvider, OpenAIProvider
+from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
 from core.config import OLLAMA_BASE_URL
 from core import vision
 from core.skills import SKILL_BLOCK_HEADER, load_skills, render_skills, select_skills
@@ -286,8 +286,11 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
 
 [bold]Opsi[/bold]
   -w, --workspace PATH   Direktori kerja (default: direktori sekarang)
-  -p, --provider NAME    ollama | openrouter | nvidia (default: ollama)
-  -m, --model NAME       Nama model
+  -p, --provider NAME    auto | ollama | openrouter | nvidia (default: auto)
+                         auto = pakai model cloud gratis dulu, turun ke Ollama
+                         lokal saat kuotanya habis, naik lagi setelah reset harian
+  -m, --model NAME       Nama model (di mode auto: model Ollama-nya saja)
+      --quota            Lihat sisa kuota tiap provider lalu keluar
   -t, --temperature N    Temperature (default: 0.1, atau 0.7 untuk gemma/thinking)
       --vision-model M   Model pembaca gambar bila model utama buta gambar
       --thinking         Nyalakan mode berpikir model (default mati; kalau nyala,
@@ -303,7 +306,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /help        Bantuan ini            /tools    Daftar tool yang aktif
   /clear       Kosongkan riwayat      /todo     Lihat daftar task
   /cost        Statistik giliran      /vision   Status dukungan gambar
-  /models      Model & kecocokan VRAM
+  /models      Model & kecocokan VRAM /quota    Sisa kuota tiap provider
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   exit, quit   Keluar
@@ -372,7 +375,8 @@ def parse_args():
     parser.add_argument("prompt", nargs="*", default=None,
                         help="Prompt sekali jalan. Kosongkan untuk mode interaktif.")
     parser.add_argument("-w", "--workspace", default=".")
-    parser.add_argument("-p", "--provider", choices=["ollama", "openrouter", "nvidia"], default="ollama")
+    parser.add_argument("-p", "--provider",
+                        choices=["auto", "ollama", "openrouter", "nvidia"], default="auto")
     parser.add_argument("-m", "--model", default=None)
     parser.add_argument("-t", "--temperature", type=float, default=None)
     parser.add_argument("--vision-model", default=None,
@@ -386,6 +390,8 @@ def parse_args():
     parser.add_argument("--yolo", action="store_true", help="Tanpa konfirmasi sama sekali")
     parser.add_argument("--no-extras", action="store_true")
     parser.add_argument("-c", "--continue", dest="resume", action="store_true")
+    parser.add_argument("--quota", action="store_true",
+                        help="Tampilkan sisa kuota tiap provider lalu keluar")
     parser.add_argument("-l", "--lang", choices=["id", "en", "auto"], default="auto")
     parser.add_argument("-h", "--help", action="store_true")
     return parser.parse_args()
@@ -433,7 +439,15 @@ def gpu_placement(model_name: str) -> str | None:
     return None
 
 
-def build_provider(provider_name: str, model_name: str | None, think: bool = False):
+def build_provider(provider_name: str, model_name: str | None, think: bool = False,
+                   on_event=None):
+    if provider_name == "auto":
+        # Rantai berjenjang: model cloud gratis dulu, Ollama sebagai jaring pengaman
+        # yang tidak bisa kehabisan kuota. Nama model dipegang tiap kandidat sendiri,
+        # jadi yang dikembalikan ke agent hanya penanda.
+        router = build_router(OLLAMA_BASE_URL, think=think,
+                              ollama_model=model_name, on_event=on_event)
+        return router, "auto"
     if provider_name == "ollama":
         return (OllamaProvider(OLLAMA_BASE_URL, think=think),
                 model_name or "qwen2.5-coder:14b-instruct")
@@ -454,6 +468,36 @@ def build_provider(provider_name: str, model_name: str | None, think: bool = Fal
     return provider, model_name or "nvidia/llama-3.1-nemotron-70b-instruct"
 
 
+def show_quota(router) -> None:
+    """Sisa kuota tiap tingkat dalam rantai fallback."""
+    if router is None:
+        console.print("[dim]Kuota hanya berlaku di mode auto (-p auto).[/dim]")
+        return
+    table = Table(title="Rantai provider", show_lines=False)
+    table.add_column("", style="green", width=2)
+    table.add_column("Provider", style="cyan")
+    table.add_column("Model")
+    table.add_column("Pakai hari ini", justify="right")
+    table.add_column("Status")
+    for row in router.status_rows():
+        used = "tak terbatas" if row["limit"] is None else f"{row['used']}/{row['limit']}"
+        table.add_row(
+            "→" if row["active"] else "",
+            row["label"],
+            row["model"],
+            used,
+            f"[green]{row['state']}[/green]" if row["ready"] else f"[yellow]{row['state']}[/yellow]",
+        )
+    console.print(table)
+    console.print(
+        "[dim]Angka pemakaian hanya sabuk pengaman lokal; yang menentukan sebenarnya "
+        "adalah balasan 429 dari provider.\n"
+        "Kuota harian (Gemini, OpenRouter, GitHub) terisi lagi tengah malam di zona "
+        "waktu masing-masing. Kredit NVIDIA NIM tidak pulih sendiri — karena itu "
+        "tingkat NIM ditaruh di bawah tingkat harian.[/dim]"
+    )
+
+
 # ---------------------------------------------------------------------- main
 
 def main():
@@ -468,7 +512,28 @@ def main():
         sys.exit(1)
 
     llm_provider, model_name = build_provider(args.provider, args.model, think=args.thinking)
-    temperature = args.temperature if args.temperature is not None else default_temperature(model_name)
+    router = llm_provider if isinstance(llm_provider, RouterProvider) else None
+
+    if args.quota:
+        show_quota(router)
+        sys.exit(0)
+
+    def active_model() -> str:
+        """Model yang benar-benar melayani sekarang (di mode auto bisa berpindah)."""
+        return router.active.model if router else model_name
+
+    def active_is_local() -> bool:
+        return router.active.local if router else args.provider == "ollama"
+
+    def current_temperature() -> float:
+        # Dihitung per giliran, bukan sekali di awal: di mode auto model aktif bisa
+        # berpindah dari qwen-coder (suhu 0.1) ke gemma/glm yang justru terjebak
+        # mengulang kalimat pada suhu mendekati nol.
+        if args.temperature is not None:
+            return args.temperature
+        return default_temperature(active_model())
+
+    temperature = current_temperature()
     tool_registry = get_default_registry(include_extras=not args.no_extras)
     agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry)
 
@@ -477,12 +542,16 @@ def main():
     skill_state: dict = {"forced": set()}
 
     # --- kemampuan melihat gambar ---
+    # Di mode auto, kandidat cloud yang di depan semuanya bisa melihat gambar; yang
+    # perlu dijaga hanya kasus turun ke model Ollama yang buta gambar, dan itu sudah
+    # ditangani lewat model vision terpisah.
     is_ollama = args.provider == "ollama"
+    ollama_main = active_model() if (is_ollama or (router and active_is_local())) else None
     model_sees_images = (
-        vision.supports_vision(model_name, OLLAMA_BASE_URL) if is_ollama else True
+        vision.supports_vision(ollama_main, OLLAMA_BASE_URL) if ollama_main else True
     )
     vision_model = args.vision_model or os.getenv("AJBOT_VISION_MODEL")
-    if not vision_model and is_ollama and not model_sees_images:
+    if not vision_model and not model_sees_images:
         vision_model = vision.pick_vision_model(OLLAMA_BASE_URL)
     image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_model)
 
@@ -501,6 +570,24 @@ def main():
         stop_status()
         active_status[0] = Status(f"[bold yellow]{label}[/bold yellow]", console=console)
         active_status[0].start()
+
+    def router_event(level: str, msg: str) -> None:
+        """
+        Notifikasi perpindahan provider dari router.
+
+        Spinner dimatikan dulu: Status milik rich menggambar ulang barisnya sendiri,
+        jadi mencetak di atasnya tanpa berhenti akan mengacak tampilan. Setelah pesan
+        keluar, spinner dinyalakan lagi karena giliran agent belum selesai.
+        """
+        was_running = active_status[0] is not None
+        stop_status()
+        style = {"warn": "yellow", "info": "cyan"}.get(level, "dim")
+        console.print(f"[{style}]{msg}[/{style}]")
+        if was_running:
+            start_status()
+
+    if router:
+        router.on_event = router_event
 
     def needs_approval(name: str, tool_args: dict) -> str | None:
         """Mengembalikan alasan perlu konfirmasi, atau None jika boleh langsung jalan."""
@@ -622,7 +709,9 @@ def main():
         ke CPU membuat prefill (membaca prompt) berkali-kali lebih lambat, dan itu
         yang paling terasa pada agent karena setiap giliran membaca prompt panjang.
         """
-        if not is_ollama:
+        # Di mode auto, Ollama tetap tingkat terakhir rantai — daftar ini tetap
+        # relevan karena ke sanalah agent turun saat semua kuota gratis habis.
+        if not is_ollama and router is None:
             console.print(f"[dim]Provider aktif: {args.provider} (bukan Ollama lokal).[/dim]")
             return
         try:
@@ -670,12 +759,15 @@ def main():
                 f"[dim]VRAM {total_gib:.1f} GB — anggaran bobot ~{budget:.1f} GB "
                 f"(sisanya KV cache konteks {os.getenv('OLLAMA_NUM_CTX', '32768')} & desktop)[/dim]"
             )
+        local_model = active_model() if active_is_local() else (
+            router.candidates[-1].model if router else model_name
+        )
         for size_gib, name, verdict in rows:
-            mark = "→" if name == model_name else " "
+            mark = "→" if name == local_model else " "
             console.print(f" {mark} {escape(name[:40]):40s} {size_gib:5.1f} GB  {verdict}")
-        placement = gpu_placement(model_name)
+        placement = gpu_placement(local_model)
         if placement:
-            console.print(f"[dim]Model aktif sekarang: {model_name} — {placement}[/dim]")
+            console.print(f"[dim]Model lokal: {local_model} — {placement}[/dim]")
         console.print(
             "[dim]Ganti model: keluar lalu jalankan mis. "
             "[bold]aj-bot -m qwen2.5-coder:7b[/bold][/dim]"
@@ -700,13 +792,13 @@ def main():
             f"generate {gen:.0f}s ({stats.get('out_tokens', 0)} token)[/dim]"
         )
         speed_hint_shown[0] = True
-        placement = gpu_placement(model_name) if is_ollama else None
+        placement = gpu_placement(active_model()) if active_is_local() else None
         if not placement or placement.startswith(("100%", "99%")):
             return
         # Penempatan di CPU memperlambat prefill DAN generate sekaligus, jadi petunjuk
         # ini tidak dibatasi pada kasus prefill yang dominan.
         console.print(
-            f"[dim]   Penyebabnya penempatan: {model_name} hanya {placement.split(' /')[0]} "
+            f"[dim]   Penyebabnya penempatan: {active_model()} hanya {placement.split(' /')[0]} "
             f"di GPU, sisanya dihitung CPU.\n"
             f"   Model yang muat penuh di VRAM terukur ~4x lebih cepat membaca prompt dan "
             f"~2x lebih cepat menulis. Ketik [bold]/models[/bold] untuk melihat mana yang muat.[/dim]"
@@ -718,6 +810,11 @@ def main():
         turn_stats["started"] = time.time()
         stream_filter.reset()
         thinking_shown[0] = False
+        if router:
+            # Melepas ikatan sticky: giliran baru boleh naik lagi ke provider terbaik
+            # yang kuotanya sudah pulih, sementara di DALAM satu giliran providernya
+            # dipertahankan agar langkah-langkah agent tidak saling bertentangan.
+            router.begin_turn()
 
         active_skills = select_skills(
             available_skills, recent_user_text(), skill_state["forced"]
@@ -742,7 +839,7 @@ def main():
                 messages=messages,
                 model=model_name,
                 workspace_path=workspace_path,
-                temperature=temperature,
+                temperature=current_temperature(),
                 max_tokens=args.max_tokens,
                 max_iterations=args.max_iterations,
                 on_chunk=on_chunk,
@@ -812,13 +909,13 @@ def main():
         # Jalur fallback: minta model vision mendeskripsikan gambarnya lebih dulu.
         if not vision_model:
             console.print(
-                f"[red]Model '{model_name}' tidak bisa melihat gambar dan tidak ada model vision "
+                f"[red]Model '{active_model()}' tidak bisa melihat gambar dan tidak ada model vision "
                 f"terpasang.[/red] [dim]Pasang salah satu (mis. `ollama pull qwen2.5-vl:7b`) "
                 f"atau jalankan dengan -m gemma4:26b.[/dim]"
             )
             return False
 
-        console.print(f"[dim]Model '{model_name}' tidak bisa melihat gambar — "
+        console.print(f"[dim]Model '{active_model()}' tidak bisa melihat gambar — "
                       f"dianalisis dulu oleh '{vision_model}'...[/dim]")
         start_status(f"👁  {vision_model} membaca gambar...")
         try:
@@ -895,10 +992,28 @@ def main():
     vision_note = "gambar: native" if model_sees_images else (
         f"gambar: lewat {vision_model}" if vision_model else "gambar: tidak didukung"
     )
+    if router:
+        ready = {r["name"]: r["ready"] for r in router.status_rows()}
+        chain = " → ".join(
+            f"[bold cyan]{c.label}[/bold cyan]" if ready.get(c.name)
+            else f"[dim]{c.label}[/dim]"
+            for c in router.candidates
+        )
+        provider_line = f"Rantai    : {chain}\n"
+        model_line = (
+            f"Model     : [bold cyan]{router.candidates[0].model}[/bold cyan] "
+            f"[dim](temp {temperature}, {vision_note}; /quota untuk sisa kuota)[/dim]\n"
+        )
+    else:
+        provider_line = f"Provider  : [bold]{args.provider}[/bold]\n"
+        model_line = (
+            f"Model     : [bold cyan]{model_name}[/bold cyan] "
+            f"[dim](temp {temperature}, {vision_note})[/dim]\n"
+        )
     console.print(Panel(
         f"Workspace : [bold green]{workspace_path}[/bold green]\n"
-        f"Provider  : [bold]{args.provider}[/bold]\n"
-        f"Model     : [bold cyan]{model_name}[/bold cyan] [dim](temp {temperature}, {vision_note})[/dim]\n"
+        f"{provider_line}"
+        f"{model_line}"
         f"Tools     : [bold]{len(tool_registry.get_all())}[/bold] aktif"
         f"{'  [red](YOLO: tanpa konfirmasi)[/red]' if args.yolo else ''}"
         f"{'  [yellow](SAFE: konfirmasi tiap aksi)[/yellow]' if args.safe else ''}\n"
@@ -1007,12 +1122,15 @@ def main():
                     f"({stats.get('in_tokens', 0)} token masuk) + "
                     f"generate {stats['gen_s']}s ({stats.get('out_tokens', 0)} token keluar)[/dim]"
                 )
-            placement = gpu_placement(model_name) if is_ollama else None
+            placement = gpu_placement(active_model()) if active_is_local() else None
             if placement:
                 console.print(f"[dim]Penempatan   : {placement}[/dim]")
             continue
         if low == "/models":
             show_models()
+            continue
+        if low in ("/quota", "/kuota"):
+            show_quota(router)
             continue
         if low == "/cwd":
             console.print(f"[dim]{workspace_path}[/dim]")
@@ -1023,7 +1141,7 @@ def main():
             continue
         if low == "/vision":
             console.print(
-                f"[dim]Model utama : {model_name} "
+                f"[dim]Model utama : {active_model()} "
                 f"({'bisa melihat gambar' if model_sees_images else 'buta gambar'})\n"
                 f"Model vision: {vision_model or '(tidak ada / tidak diperlukan)'}\n"
                 f"Cara pakai  : /paste \\[instruksi]  •  /img <path> \\[instruksi]  •  "

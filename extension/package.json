@@ -1,0 +1,34 @@
+{
+    "name": "aj-bot-bridge",
+    "displayName": "AJ-Bot Bridge",
+    "description": "Bridge to connect AJ-Bot agent via a custom chat interface.",
+    "version": "0.0.1",
+    "engines": {
+        "vscode": "^1.60.0"
+    },
+    "categories": [
+        "Other"
+    ],
+    "activationEvents": [
+        "onStartup"
+    ],
+    "main": "extension/extension.ts",
+    "contributes": {
+        "viewsContainers": {
+            "1": {
+                "id": "aj-bot-explorer",
+                "title": "AJ-Bot AI",
+                "icon": ""
+            }
+        },
+        "views": {
+            "aj-bot-explorer": [
+                {
+                    "type": "webview",
+                    "id": "aj-bot-chat-view",
+                    "name": "AJ-Bot Chat"
+                }
+            ]
+        }
+    }
+}

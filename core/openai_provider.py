@@ -25,9 +25,86 @@ def sanitize_messages_for_fallback(messages: list[dict]) -> list[dict]:
         clean_msgs.append(new_msg)
     return clean_msgs
 
+def to_wire_messages(messages: list[dict]) -> list[dict]:
+    """
+    Menerjemahkan tool_calls dari bentuk internal agent ke format wire OpenAI.
+
+    Agent menyimpan tool call sebagai {"id", "name", "arguments": dict} — bentuk yang
+    sama untuk semua provider. API OpenAI menuntut {"id", "type": "function",
+    "function": {"name", "arguments": <string JSON>}}. Tanpa terjemahan ini, riwayat
+    yang dikirim mulai iterasi KEDUA sudah cacat: sebagian provider membalas 400,
+    sebagian lagi diam-diam mengabaikan tool call sebelumnya sehingga model kehilangan
+    jejak apa yang sudah dikerjakannya dan mengulang langkah yang sama.
+
+    Idempoten: pesan yang sudah berformat wire dibiarkan apa adanya.
+    """
+    out: list[dict] = []
+    for msg in messages:
+        calls = msg.get("tool_calls")
+        if msg.get("role") != "assistant" or not calls:
+            out.append(msg)
+            continue
+
+        converted = []
+        for i, tc in enumerate(calls):
+            if isinstance(tc.get("function"), dict):
+                converted.append(tc)
+                continue
+            args = tc.get("arguments", {})
+            if not isinstance(args, str):
+                args = json.dumps(args, ensure_ascii=False)
+            converted.append({
+                "id": tc.get("id") or f"call_{i}",
+                "type": "function",
+                "function": {"name": tc.get("name", ""), "arguments": args},
+            })
+
+        new_msg = {**msg, "tool_calls": converted}
+        # Skema OpenAI memperbolehkan content null pada pesan yang berisi tool call;
+        # string kosong ditolak sebagian provider.
+        if not new_msg.get("content"):
+            new_msg["content"] = None
+        out.append(new_msg)
+    return out
+
+
+def _reasoning_of(delta) -> str:
+    """
+    Isi kanal penalaran, bila providernya memisahkan itu dari jawaban.
+
+    Model reasoning yang dilayani lewat endpoint OpenAI-compatible (gpt-oss,
+    deepseek-r1, glm) mengirim penalarannya di field 'reasoning', bukan 'content'.
+    Tanpa dibaca, layar terlihat diam total padahal model sedang menulis — dan lebih
+    parah, tanda bahwa penalaran itulah yang menghabiskan anggaran token jadi tidak
+    kelihatan sama sekali.
+    """
+    for attr in ("reasoning", "reasoning_content"):
+        val = getattr(delta, attr, None)
+        if isinstance(val, str) and val:
+            return val
+    extra = getattr(delta, "model_extra", None) or {}
+    for key in ("reasoning", "reasoning_content"):
+        val = extra.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return ""
+
+
 class OpenAIProvider(LLMProvider):
-    def __init__(self, base_url: str, api_key: str, provider_name: str = "OpenRouter"):
+    """
+    Klien untuk endpoint apa pun yang OpenAI-compatible (OpenRouter, NVIDIA NIM,
+    Gemini via /v1beta/openai, GitHub Models, Groq, ...).
+
+    strict: bila True, kegagalan API dilempar sebagai exception alih-alih diubah
+        menjadi teks "Error API: ...". Router (core.model_router) membutuhkan ini —
+        error yang disamarkan sebagai jawaban model membuat kuota habis terlihat
+        seperti balasan normal, sehingga fallback tidak pernah terpicu.
+    """
+
+    def __init__(self, base_url: str, api_key: str, provider_name: str = "OpenRouter",
+                 strict: bool = False):
         self.provider_name = provider_name
+        self.strict = strict
         extra_headers = {}
         if provider_name == "OpenRouter":
             extra_headers = {
@@ -43,6 +120,7 @@ class OpenAIProvider(LLMProvider):
         
     def chat(self, messages: list[dict], model: str, tools: list[dict] = None, 
              temperature: float = 0.2, max_tokens: int = 2048) -> tuple[str, list[dict]]:
+        messages = to_wire_messages(messages)
         try:
             try:
                 response = self.client.chat.completions.create(
@@ -82,10 +160,13 @@ class OpenAIProvider(LLMProvider):
                     })
             return content, tool_calls
         except Exception as e:
+            if self.strict:
+                raise
             return f"Error API: {str(e)}", []
             
     def chat_stream(self, messages: list[dict], model: str, tools: list[dict] = None,
                     temperature: float = 0.2, max_tokens: int = 2048):
+        messages = to_wire_messages(messages)
         try:
             try:
                 stream = self.client.chat.completions.create(
@@ -115,6 +196,9 @@ class OpenAIProvider(LLMProvider):
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta
+                reasoning = _reasoning_of(delta)
+                if reasoning:
+                    yield {"type": "thinking", "delta": reasoning}
                 if delta.content:
                     yield {"type": "content", "delta": delta.content}
                 if delta.tool_calls:
@@ -148,4 +232,6 @@ class OpenAIProvider(LLMProvider):
                     })
                 yield {"type": "tool_calls", "tool_calls": tool_calls}
         except Exception as e:
+            if self.strict:
+                raise
             yield {"type": "content", "delta": f"Error API: {str(e)}"}
