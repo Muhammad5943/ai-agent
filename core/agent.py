@@ -1,12 +1,31 @@
 import json
+import os
 
 from core.config import parse_text_tool_call
+from core.context import ContextManager, count_tokens
 from core.prompts import build_system_prompt
-from core.llm_provider import LLMProvider
+from core.llm_provider import LLMProvider, DEFAULT_CONTEXT_WINDOW
 from tools.terminal_tools import ToolRegistry
 
-# Batas kasar ukuran percakapan yang dikirim ke model (karakter, ~4 char/token).
-DEFAULT_CONTEXT_CHAR_BUDGET = 240_000
+# Berapa bagian dari context window yang boleh dipakai riwayat percakapan. Sisanya
+# untuk token keluaran, skema tool yang ikut dikirim tiap panggilan, dan hasil tool
+# berikutnya yang belum ada saat anggaran dihitung.
+HISTORY_BUDGET_RATIO = 0.60
+
+# Ambang minimum agar percakapan tetap bisa berjalan pada model ber-window sangat kecil.
+MIN_HISTORY_BUDGET_TOKENS = 3_000
+
+# Tool yang mengubah kode, dan tool yang membuktikan perubahan itu tidak merusak apa pun.
+MUTATING_TOOLS = {"edit_file", "write_file"}
+VERIFYING_TOOLS = {"code_check", "run_tests"}
+
+# Kata yang menandakan agent mengklaim pekerjaan selesai. Dipakai gerbang verifikasi:
+# klaim tanpa bukti eksekusi adalah kebiasaan yang paling merusak kepercayaan.
+_DONE_CLAIMS = (
+    "sudah diperbaiki", "sudah selesai", "telah diperbaiki", "telah selesai",
+    "berhasil diperbaiki", "perbaikan selesai", "sudah saya perbaiki",
+    "sudah diterapkan", "sudah berhasil", "fixed", "done.", "berhasil ditambahkan",
+)
 
 
 class ToolDenied(Exception):
@@ -17,6 +36,12 @@ class ToolDenied(Exception):
 # jadi percobaan ketiga diblokir. (run_terminal_command TIDAK termasuk — perintah
 # yang sama wajar dijalankan ulang setelah kode diperbaiki.)
 DETERMINISTIC_TOOLS = {"edit_file", "write_file"}
+
+# Tool yang hasilnya BERUBAH ketika kode berubah, jadi pemanggilan berulang dengan
+# argumen yang sama justru bentuk verifikasi — bukan perulangan sia-sia. Memblokirnya
+# berarti menghukum agent karena menjalankan test lagi setelah memperbaiki bug, dan
+# itu bertabrakan langsung dengan gerbang verifikasi yang menuntut bukti.
+REPEATABLE_TOOLS = {"run_terminal_command", "run_tests", "code_check", "db_query"}
 
 MAX_SAME_FAILURE = 2
 MAX_FAILURE_STREAK = 3
@@ -119,9 +144,48 @@ class CodingAgent:
             self.tool_registry = tool_registry
 
         self.last_stats: dict = {}
+        self.budget_warning: str = ""
         self._system_cache: tuple[str, str] = ("", "")
 
     # ------------------------------------------------------------------ utils
+
+    def history_budget(self, max_tokens: int, tools_payload: list[dict] | None) -> int:
+        """
+        Anggaran token untuk riwayat, diturunkan dari window model yang sedang melayani.
+
+        Sebelumnya angkanya konstanta 240.000 KARAKTER (≈60k token) sementara Ollama
+        berjalan pada num_ctx 32.768 — selisih itu tidak pernah memunculkan error,
+        Ollama hanya memotong token tertua diam-diam. Yang terpotong adalah system
+        prompt dan permintaan asli user, jadi gejalanya muncul sebagai agent yang
+        "kehilangan context lalu berhalusinasi".
+        """
+        window = getattr(self.provider, "context_window", DEFAULT_CONTEXT_WINDOW)
+        try:
+            window = int(window)
+        except (TypeError, ValueError):
+            window = DEFAULT_CONTEXT_WINDOW
+
+        schema_tokens = 0
+        if tools_payload:
+            schema_tokens = count_tokens(json.dumps(tools_payload, ensure_ascii=False))
+
+        # Dua batas, ambil yang paling ketat: proporsi window, dan sisa nyata setelah
+        # keluaran + skema tool + margin untuk hasil tool berikutnya.
+        by_ratio = int(window * HISTORY_BUDGET_RATIO)
+        by_reserve = window - max_tokens - schema_tokens - 1_500
+
+        # Window terlalu sempit bahkan untuk skema tool + keluaran. Ini harus DILAPORKAN,
+        # bukan dibiarkan: kalau kita diam saja, batas bawah anggaran memaksa prompt
+        # melewati window, dan model memotong token tertua tanpa memberi tahu — persis
+        # bentuk kegagalan yang seluruh perbaikan ini dimaksudkan untuk menghilangkan.
+        self.budget_warning = ""
+        if by_reserve < MIN_HISTORY_BUDGET_TOKENS:
+            self.budget_warning = (
+                f"context window model ini hanya {window} token, sementara skema "
+                f"{schema_tokens} + keluaran {max_tokens} sudah menghabiskan hampir semuanya. "
+                f"Jalankan dengan --no-extras, turunkan --max-tokens, atau naikkan OLLAMA_NUM_CTX."
+            )
+        return max(MIN_HISTORY_BUDGET_TOKENS, min(by_ratio, by_reserve))
 
     def _system_prompt(self, workspace_path: str) -> str:
         cached_path, cached_prompt = self._system_cache
@@ -221,71 +285,91 @@ class CodingAgent:
         return cleaned, missing
 
     @staticmethod
-    def _msg_size(msg: dict) -> int:
-        content = msg.get("content", "")
-        if isinstance(content, list):
-            return sum(len(str(p)) for p in content)
-        return len(str(content))
-
-    def _compact(self, api_messages: list[dict], budget: int) -> list[dict]:
+    def _release_evicted(guard: dict, evicted_ids: list[str]) -> None:
         """
-        Memangkas percakapan agar muat di context window.
+        Mengizinkan lagi pemanggilan tool yang hasilnya sudah dibuang dari context.
 
-        Strategi: system prompt dan pesan-pesan terbaru dipertahankan utuh;
-        hasil tool yang lama dipangkas jadi ringkasan pendek, karena isinya
-        sudah tercermin di keputusan model berikutnya.
+        Tanpa ini agent terkunci di antara dua aturan yang saling bertentangan:
+        pemangkasan menyuruh "panggil ulang bila detailnya dibutuhkan", sementara
+        loop guard menolak dengan "hasilnya sudah ada di percakapan di atas" —
+        padahal hasil itu baru saja dihapus. Buntu semacam itu berakhir di _give_up,
+        dan dari sisi user terlihat seperti agent yang menyerah tanpa sebab.
         """
-        total = sum(self._msg_size(m) for m in api_messages)
-        if total <= budget:
-            return api_messages
+        if not evicted_ids:
+            return
+        sig_by_id = guard.get("sig_by_id") or {}
+        for tool_id in evicted_ids:
+            sig = sig_by_id.get(tool_id)
+            if not sig:
+                continue
+            guard.setdefault("evicted", set()).add(sig)
+            guard["failed"].pop(sig, None)
+            guard["recent"] = [s for s in guard["recent"] if s != sig]
 
-        keep_recent = 12
-        head = api_messages[:1]                    # system prompt
-        middle = api_messages[1:-keep_recent] if len(api_messages) > keep_recent + 1 else []
-        tail = api_messages[-keep_recent:] if len(api_messages) > keep_recent + 1 else api_messages[1:]
+    @staticmethod
+    def _claims_done(text: str) -> bool:
+        low = (text or "").lower()
+        return any(claim in low for claim in _DONE_CLAIMS)
 
-        compacted = []
-        for m in middle:
-            if m.get("role") == "tool" and self._msg_size(m) > 1500:
-                shrunk = dict(m)
-                content = str(m.get("content", ""))
-                shrunk["content"] = (
-                    content[:800]
-                    + f"\n\n... [hasil tool lama dipangkas, {len(content) - 800} karakter dihilangkan "
-                      f"untuk menghemat context. Panggil ulang tool bila detailnya masih dibutuhkan.]"
-                )
-                compacted.append(shrunk)
-            else:
-                compacted.append(m)
+    @staticmethod
+    def _status_board(messages: list[dict], workspace_path: str) -> str:
+        """
+        Blok pendek berisi tujuan, daftar tugas, fakta terkunci, dan file yang sudah basi.
 
-        result = head + compacted + tail
-        total = sum(self._msg_size(m) for m in result)
+        Alasannya: pada giliran panjang, permintaan asli tenggelam di antara puluhan
+        hasil tool, dan begitu pemangkasan mulai bekerja ia bisa hilang sama sekali.
+        Mengulang SELURUH permintaan mahal dan merusak prefix cache; yang dikirim di
+        sini hanya intisarinya, dan hanya sesekali.
+        """
+        from core.context import is_real_user_message
+        from tools.file_state import tracker
+        from tools.todo_tools import state as todo_state
 
-        # Masih kebesaran: buang pesan-pesan tertua (selain system prompt).
-        while total > budget and len(result) > keep_recent + 2:
-            removed = result.pop(1)
-            total -= self._msg_size(removed)
+        goal = ""
+        for msg in reversed(messages):
+            if is_real_user_message(msg):
+                content = msg.get("content", "")
+                if isinstance(content, list):
+                    content = " ".join(
+                        str(p.get("text", "")) for p in content if isinstance(p, dict)
+                    )
+                goal = " ".join(str(content).split())[:300]
+                break
 
-        # Upaya terakhir: pangkas isi hasil tool dari yang tertua, sisakan 3 pesan
-        # terakhir utuh karena itulah konteks langsung yang sedang dikerjakan model.
-        if total > budget:
-            for idx in range(1, max(1, len(result) - 3)):
-                if total <= budget:
-                    break
-                m = result[idx]
-                if m.get("role") != "tool":
-                    continue
-                size = self._msg_size(m)
-                if size <= 400:
-                    continue
-                # Salin dulu: dict yang sama juga dipegang riwayat percakapan milik
-                # pemanggil, jadi memangkas in-place akan menghapus data user.
-                shrunk = dict(m)
-                shrunk["content"] = str(m.get("content", ""))[:400] + \
-                    "\n\n... [dipangkas untuk menghemat context]"
-                result[idx] = shrunk
-                total -= size - self._msg_size(shrunk)
-        return result
+        lines = ["## Status Kerja"]
+        if goal:
+            lines.append(f"Tujuan asli user: {goal}")
+
+        if todo_state.items:
+            lines.append("")
+            lines.append("Daftar tugas:")
+            lines.append(todo_state.render())
+
+        facts = todo_state.render_facts()
+        if facts:
+            lines.append("")
+            lines.append("Fakta terkunci (sudah dibuktikan lewat tool, jangan ditebak ulang):")
+            lines.append(facts)
+
+        stale = tracker.stale_paths()
+        if stale:
+            lines.append("")
+            lines.append(
+                "⚠ File berikut BERUBAH di disk sejak terakhir Anda baca, jadi isi yang "
+                "ada di percakapan sudah usang — baca ulang sebelum mengeditnya:"
+            )
+            for path in stale[:5]:
+                try:
+                    shown = os.path.relpath(path, workspace_path)
+                except ValueError:
+                    shown = path
+                lines.append(f"  - {shown}")
+
+        if len(lines) == 1:
+            return ""
+        lines.append("")
+        lines.append("[Blok ini pengingat otomatis, bukan permintaan baru. Lanjutkan pekerjaan.]")
+        return "\n".join(lines)
 
     def _prepare_call(self, tool_name: str, tool_args: dict, hint_text: str) -> tuple[dict, str]:
         """
@@ -358,7 +442,7 @@ class CodingAgent:
         on_tool_start=None,
         on_tool_end=None,
         on_thinking=None,
-        context_budget: int = DEFAULT_CONTEXT_CHAR_BUDGET,
+        context_budget: int | None = None,
         turn_extra: str = "",
     ) -> list[dict]:
         """
@@ -377,6 +461,9 @@ class CodingAgent:
             seluruh percakapan (terukur: prefill 0,1 detik -> 18,7 detik pada gemma4:26b).
             Pesan ini ikut dikembalikan sebagai riwayat supaya giliran berikutnya
             menyusun prefix yang sama persis.
+
+        context_budget: anggaran riwayat dalam TOKEN. None berarti dihitung sendiri dari
+            context window provider yang sedang melayani (lihat `history_budget`).
 
         Returns:
             list[dict]: pesan-pesan baru yang dihasilkan selama loop ini.
@@ -414,17 +501,45 @@ class CodingAgent:
 
         # Penjaga perulangan: signature terakhir, jumlah kegagalan per signature,
         # dan kegagalan berturut-turut per tool.
-        guard = {"recent": [], "failed": {}, "streak": {}, "blocked": 0, "argfail": 0}
+        guard = {
+            "recent": [], "failed": {}, "streak": {}, "blocked": 0, "argfail": 0,
+            # sig_by_id memetakan tool_call_id -> signature, supaya saat sebuah hasil
+            # tool dibuang dari context kita tahu pemanggilan MANA yang harus
+            # diizinkan lagi. 'evicted' berisi signature yang izinnya sudah dipulihkan.
+            "sig_by_id": {}, "evicted": set(),
+            # Dipakai gerbang verifikasi (blok E).
+            "mutated": False, "verified": False,
+        }
         tools_used: list[str] = []
         iteration = 0
         malformed_retries = 0
         empty_retries = 0
         truncated_retries = 0
+        unverified_nudges = 0
+        last_status_iter = 0
         timing = {"prefill_s": 0.0, "gen_s": 0.0, "in_tokens": 0, "out_tokens": 0}
+
+        tools_payload = self.tool_registry.to_openai_tools()
+        budget_tokens = context_budget or self.history_budget(max_tokens, tools_payload)
+        ctx = ContextManager(budget_tokens)
 
         while iteration < max_iterations:
             iteration += 1
-            api_messages = self._compact(api_messages, context_budget)
+            api_messages, evicted = ctx.fit(api_messages)
+            self._release_evicted(guard, evicted)
+
+            # Papan status disisipkan di UJUNG percakapan, dan hanya sesekali. Dua
+            # alasannya: posisi terakhir adalah tempat perhatian model paling tinggi,
+            # dan menambah di ujung tidak menggeser token awal sehingga prefix cache
+            # tetap utuh. Dipasang setelah pemangkasan benar-benar membuang sesuatu —
+            # persis saat tujuan asli paling berisiko tenggelam.
+            trimmed = (ctx.last_report.get("dropped", 0) + ctx.last_report.get("summarized", 0)) > 0
+            if (iteration == 3 or (trimmed and iteration - last_status_iter >= 5)) \
+                    and iteration > last_status_iter:
+                board = self._status_board(messages, workspace_path)
+                if board:
+                    last_status_iter = iteration
+                    api_messages.append({"role": "user", "content": board})
 
             full_response = ""
             thinking_text = ""
@@ -434,7 +549,7 @@ class CodingAgent:
             stream = self.provider.chat_stream(
                 messages=api_messages,
                 model=model,
-                tools=self.tool_registry.to_openai_tools(),
+                tools=tools_payload,
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
@@ -478,6 +593,7 @@ class CodingAgent:
                         guard, tools_used,
                         on_tool_start, on_tool_end,
                         hint_text=full_response,
+                        tool_id=tool_id,
                     )
 
                     tool_msg = {
@@ -567,7 +683,31 @@ class CodingAgent:
                 )})
                 continue
 
-            # --- E. Tidak ada tool call lagi: selesai ---
+            # --- E. Gerbang verifikasi: klaim selesai wajib punya bukti eksekusi ---
+            # Ini kebiasaan yang paling merusak kepercayaan pada agent: melaporkan
+            # "sudah diperbaiki" berdasarkan RENCANA, bukan berdasarkan hasil tool
+            # yang benar-benar sukses. Dorongan dibatasi sekali per giliran supaya
+            # tidak berubah jadi loop bila model memang tidak sanggup memverifikasi.
+            if (
+                guard.get("mutated") and not guard.get("verified")
+                and unverified_nudges < 1
+                and self._claims_done(full_response)
+                and self.tool_registry.get("code_check")
+            ):
+                unverified_nudges += 1
+                assistant_msg = {"role": "assistant", "content": full_response}
+                api_messages.append(assistant_msg)
+                new_history.append(assistant_msg)
+                api_messages.append({"role": "user", "content": (
+                    "[SISTEM] Anda menyatakan pekerjaan selesai, tetapi belum ada verifikasi "
+                    "yang lulus di giliran ini — file sudah diubah tanpa satu pun pemeriksaan. "
+                    "Jalankan `code_check` pada file yang Anda ubah (atau `run_tests` bila proyek "
+                    "punya test), lalu laporkan hasil SEBENARNYA. Kalau verifikasinya gagal, "
+                    "katakan gagal beserta pesan errornya — jangan diperhalus."
+                )})
+                continue
+
+            # --- F. Tidak ada tool call lagi: selesai ---
             new_history.append({"role": "assistant", "content": full_response})
             break
         else:
@@ -590,6 +730,11 @@ class CodingAgent:
             "gen_s": round(timing["gen_s"], 1),
             "in_tokens": timing["in_tokens"],
             "out_tokens": timing["out_tokens"],
+            # Anggaran & pemakaian context: satu-satunya cara melihat apakah riwayat
+            # sedang dipangkas diam-diam, dan seberapa dekat kita ke batas window.
+            "context_budget": budget_tokens,
+            "context_used": ctx.last_report.get("total", 0),
+            "context_trimmed": ctx.last_report.get("dropped", 0) + ctx.last_report.get("summarized", 0),
         }
         return new_history
 
@@ -600,6 +745,7 @@ class CodingAgent:
         guard, tools_used,
         on_tool_start, on_tool_end,
         hint_text: str = "",
+        tool_id: str = "",
     ) -> str:
         """Menjalankan satu tool: validasi argumen, cek izin, deteksi loop, eksekusi, laporkan."""
         tool_args, arg_error = self._prepare_call(tool_name, tool_args, hint_text)
@@ -610,6 +756,8 @@ class CodingAgent:
             return arg_error
 
         signature = f"{tool_name}:{json.dumps(tool_args, sort_keys=True, default=str)}"
+        if tool_id:
+            guard.setdefault("sig_by_id", {})[tool_id] = signature
         blocked = self._loop_block(tool_name, tool_args, signature, guard)
         if blocked:
             guard["blocked"] = guard.get("blocked", 0) + 1
@@ -636,6 +784,15 @@ class CodingAgent:
         result = self._execute_tool(tool_name, tool_args, workspace_path)
         result = self._track_outcome(tool_name, signature, result, guard)
 
+        failed = isinstance(result, str) and result.startswith(("Error", "Ditolak"))
+        if tool_name in MUTATING_TOOLS and not failed:
+            guard["mutated"] = True
+            # Perubahan baru membatalkan verifikasi sebelumnya: bukti yang sudah ada
+            # berlaku untuk kode versi lama, bukan untuk yang barusan ditulis.
+            guard["verified"] = False
+        elif tool_name in VERIFYING_TOOLS and not failed:
+            guard["verified"] = True
+
         if on_tool_end:
             on_tool_end(tool_name, result)
         return result
@@ -650,6 +807,14 @@ class CodingAgent:
     def _loop_block(tool_name, tool_args, signature, guard) -> str | None:
         """Mengembalikan pesan penolakan bila pemanggilan ini jelas perulangan sia-sia."""
         recent = guard["recent"]
+
+        # Hasilnya sudah dibuang dari context oleh pemangkasan: pemanggilan ulang
+        # BUKAN perulangan sia-sia, ia satu-satunya cara mendapatkan kembali data
+        # yang memang sudah tidak ada. Izin dipulihkan sekali per pembuangan.
+        if signature in guard.get("evicted", set()):
+            guard["evicted"].discard(signature)
+            return None
+
         if tool_name in DETERMINISTIC_TOOLS and guard["failed"].get(signature, 0) >= MAX_SAME_FAILURE:
             path = tool_args.get("relative_path") or tool_args.get("path") or "file itu"
             extra = ""
@@ -685,9 +850,9 @@ class CodingAgent:
         # batas iterasi habis. Pengulangan kedua masih wajar — membaca ulang file
         # setelah diedit itu verifikasi — tetapi yang ketiga tidak menambah informasi
         # apa pun, dan tiap putaran memakan satu panggilan model penuh.
-        # run_terminal_command dikecualikan: menjalankan test yang sama setelah kode
-        # diperbaiki justru cara memverifikasi.
-        if tool_name != "run_terminal_command" and recent.count(signature) >= 2:
+        # Tool di REPEATABLE_TOOLS dikecualikan: menjalankan test/pemeriksaan yang sama
+        # setelah kode diperbaiki justru cara memverifikasi.
+        if tool_name not in REPEATABLE_TOOLS and recent.count(signature) >= 2:
             return (
                 f"Error: '{tool_name}' dengan argumen yang sama sudah dipanggil 2 kali di giliran "
                 f"ini, jadi tidak dijalankan lagi — hasilnya sudah ada di percakapan di atas. "

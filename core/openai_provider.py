@@ -1,6 +1,6 @@
 import json
 from openai import OpenAI
-from core.llm_provider import LLMProvider
+from core.llm_provider import LLMProvider, DEFAULT_CONTEXT_WINDOW
 
 def sanitize_messages_for_fallback(messages: list[dict]) -> list[dict]:
     """Mengubah format pesan agar aman digunakan pada model tanpa dukungan vision/tools."""
@@ -90,6 +90,44 @@ def _reasoning_of(delta) -> str:
     return ""
 
 
+# Window per keluarga model, dicocokkan sebagai substring pada id model (nama vendor
+# ikut dibawa: 'google/gemma-4-26b-a4b-it:free'). Angkanya sengaja di bawah spesifikasi
+# resmi: melebihi window tidak memunculkan error, hanya pemotongan diam-diam dari token
+# tertua — dan pemotongan itu memakan system prompt lebih dulu.
+MODEL_CONTEXT_WINDOWS: list[tuple[str, int]] = [
+    ("gemini-3", 1_000_000),
+    ("gemini-2", 1_000_000),
+    ("gemini", 128_000),
+    ("gpt-4o", 128_000),
+    ("gpt-5", 256_000),
+    ("gpt-oss", 128_000),
+    ("nemotron", 128_000),
+    ("deepseek-v4", 128_000),
+    ("deepseek", 64_000),
+    ("glm-5", 128_000),
+    ("glm", 128_000),
+    ("minimax", 128_000),
+    ("step-3", 64_000),
+    ("qwen3", 256_000),
+    ("qwen", 128_000),
+    ("north-mini-code", 128_000),
+    ("gemma-4", 128_000),
+    ("gemma", 8_000),
+    ("llama-3.3", 128_000),
+    ("llama-3", 128_000),
+    ("mistral", 32_000),
+]
+
+
+def window_for_model(model: str, default: int = DEFAULT_CONTEXT_WINDOW) -> int:
+    """Perkiraan context window sebuah id model. Konservatif bila tidak dikenali."""
+    low = (model or "").lower()
+    for needle, size in MODEL_CONTEXT_WINDOWS:
+        if needle in low:
+            return size
+    return default
+
+
 class OpenAIProvider(LLMProvider):
     """
     Klien untuk endpoint apa pun yang OpenAI-compatible (OpenRouter, NVIDIA NIM,
@@ -99,12 +137,16 @@ class OpenAIProvider(LLMProvider):
         menjadi teks "Error API: ...". Router (core.model_router) membutuhkan ini —
         error yang disamarkan sebagai jawaban model membuat kuota habis terlihat
         seperti balasan normal, sehingga fallback tidak pernah terpicu.
+
+    context_window: diisi pemanggil karena satu klien melayani banyak model; router
+        mengambilnya dari `window_for_model(cand.model)`.
     """
 
     def __init__(self, base_url: str, api_key: str, provider_name: str = "OpenRouter",
-                 strict: bool = False):
+                 strict: bool = False, context_window: int = DEFAULT_CONTEXT_WINDOW):
         self.provider_name = provider_name
         self.strict = strict
+        self._context_window = context_window
         extra_headers = {}
         if provider_name == "OpenRouter":
             extra_headers = {
@@ -112,7 +154,11 @@ class OpenAIProvider(LLMProvider):
                 "X-Title": "Antigravity Custom AI Agent"
             }
         self.client = OpenAI(base_url=base_url, api_key=api_key, default_headers=extra_headers)
-        
+
+    @property
+    def context_window(self) -> int:
+        return self._context_window
+
     def list_models(self) -> list[str]:
         # Karena OpenRouter & NIM memiliki ratusan model, kita return list kosong 
         # dan dropdown model diurus oleh UI.

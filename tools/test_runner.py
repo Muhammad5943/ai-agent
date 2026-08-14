@@ -1,0 +1,275 @@
+"""
+Menjalankan test dan mengubah keluarannya jadi laporan terstruktur.
+
+`run_terminal_command` mengembalikan output pytest apa adanya — pada suite yang sedikit
+saja gagal, itu ribuan baris, dan bagian yang benar-benar menentukan langkah berikutnya
+(nama test, baris assert, frame kode PROYEK di dalam traceback) terkubur di antaranya.
+Model kecil tenggelam di situ dan sering menyimpulkan hal yang salah.
+
+Tool ini memisahkan tiga hal yang selalu dibutuhkan dan membuang sisanya: apa yang gagal,
+di baris mana, dan frame kode proyek TERDEKAT di traceback — logika terakhir itu sama
+dengan yang dipakai `analyze_traceback`, dan menyatukannya di sini berarti debugging
+tidak perlu langkah manual sama sekali.
+"""
+
+import os
+import re
+import subprocess
+import time
+from typing import List, Optional
+
+from tools.base import BaseTool, truncate_output
+
+DEFAULT_TIMEOUT = 300
+
+_LIB_MARKERS = ("site-packages", "dist-packages", "/usr/lib/python", "\\lib\\",
+                "/pytest/", "_pytest")
+
+_FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)')
+_PYTEST_LOC_RE = re.compile(r"^([\w./\\-]+\.py):(\d+):", re.M)
+_SUMMARY_RE = re.compile(
+    r"(\d+)\s+(passed|failed|error|errors|skipped|xfailed|xpassed)", re.I)
+
+
+def _is_project_frame(path: str, workspace: str) -> bool:
+    if any(marker in path for marker in _LIB_MARKERS):
+        return False
+    try:
+        return os.path.commonpath([os.path.abspath(path), workspace]) == workspace
+    except ValueError:
+        return False
+
+
+class Failure:
+    __slots__ = ("name", "location", "assertion", "project_frame", "detail")
+
+    def __init__(self):
+        self.name = ""
+        self.location = ""
+        self.assertion = ""
+        self.project_frame = ""
+        self.detail = ""
+
+    def render(self, index: int) -> str:
+        out = [f"GAGAL {index} — {self.name}"]
+        if self.assertion:
+            out.append(f"  Assert : {self.assertion}")
+        if self.location:
+            out.append(f"  Lokasi : {self.location}")
+        if self.project_frame and self.project_frame != self.location:
+            out.append(f"  Kode proyek terdekat di traceback: {self.project_frame}")
+        if self.detail:
+            out.append(f"  Detail : {self.detail}")
+        return "\n".join(out)
+
+
+class PytestParser:
+    """Memecah keluaran pytest jadi daftar kegagalan yang bisa ditindaklanjuti."""
+
+    def __init__(self, output: str, workspace: str):
+        self.output = output
+        self.workspace = workspace
+
+    def summary(self) -> str:
+        for line in reversed(self.output.splitlines()):
+            if "passed" in line or "failed" in line or "error" in line:
+                if set(line.strip()) & {"="} or "warning" in line or "passed" in line:
+                    counts = _SUMMARY_RE.findall(line)
+                    if counts:
+                        return ", ".join(f"{n} {k.lower()}" for n, k in counts)
+        counts = _SUMMARY_RE.findall(self.output)
+        return ", ".join(f"{n} {k.lower()}" for n, k in counts[-4:]) if counts else ""
+
+    def failures(self) -> List[Failure]:
+        blocks = re.split(r"^_{5,}\s+(.+?)\s+_{5,}$", self.output, flags=re.M)
+        results: List[Failure] = []
+        # split menghasilkan [pembuka, judul1, isi1, judul2, isi2, ...]
+        for i in range(1, len(blocks) - 1, 2):
+            failure = Failure()
+            failure.name = blocks[i].strip()
+            body = blocks[i + 1]
+            results.append(self._fill(failure, body))
+        if not results:
+            results = self._from_short_summary()
+        return results
+
+    def _fill(self, failure: Failure, body: str) -> Failure:
+        for line in body.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("E "):
+                failure.assertion = stripped[2:].strip()[:200]
+                break
+
+        loc = _PYTEST_LOC_RE.search(body)
+        if loc:
+            failure.location = f"{loc.group(1)}:{loc.group(2)}"
+
+        frames = _FRAME_RE.findall(body)
+        for path, line_no in reversed(frames):
+            if _is_project_frame(path, self.workspace):
+                try:
+                    rel = os.path.relpath(path, self.workspace)
+                except ValueError:
+                    rel = path
+                failure.project_frame = f"{rel}:{line_no}"
+                break
+
+        err = re.search(r"^E\s+(\w*Error|\w*Exception):?\s*(.*)$", body, re.M)
+        if err and not failure.assertion:
+            failure.detail = f"{err.group(1)}: {err.group(2)}"[:200]
+        return failure
+
+    def _from_short_summary(self) -> List[Failure]:
+        """Cadangan: baca blok 'short test summary info' bila format panjangnya tidak ada."""
+        out = []
+        section = self.output.split("short test summary info")
+        if len(section) < 2:
+            return out
+        for line in section[-1].splitlines():
+            m = re.match(r"\s*(FAILED|ERROR)\s+(\S+)\s*-?\s*(.*)", line)
+            if not m:
+                continue
+            failure = Failure()
+            failure.name = m.group(2)
+            failure.detail = m.group(3)[:200]
+            out.append(failure)
+        return out
+
+
+class RunTestsTool(BaseTool):
+    @property
+    def name(self) -> str:
+        return "run_tests"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Menjalankan test proyek dan mengembalikan RINGKASAN TERSTRUKTUR: berapa yang lulus/gagal, "
+            "dan untuk tiap kegagalan — nama test, baris assert yang gagal, serta frame kode PROYEK "
+            "terdekat di traceback (bukan frame library). Pakai ini alih-alih menjalankan pytest lewat "
+            "run_terminal_command: outputnya jauh lebih pendek dan langsung menunjuk kode yang harus "
+            "diperiksa. Wajib dijalankan setelah mengubah kode, sebelum menyatakan pekerjaan selesai."
+        )
+
+    @property
+    def mutates(self) -> bool:
+        # Menjalankan test = menjalankan kode proyek, yang bisa menyentuh disk/database.
+        # Ditandai agar lapisan izin memperlakukannya seperti perintah terminal.
+        return True
+
+    @property
+    def parameters(self) -> dict:
+        return {
+            "type": "object",
+            "properties": {
+                "scope": {
+                    "type": "string",
+                    "description": (
+                        "Batasi jalannya test: path file/direktori test, atau 'file.py::nama_test'. "
+                        "Kosongkan untuk menjalankan seluruh suite. Membatasi scope jauh lebih cepat "
+                        "saat sedang memperbaiki satu kegagalan."
+                    ),
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Perintah test khusus bila proyek tidak memakai pytest (mis. 'npm test', 'go test ./...').",
+                },
+            },
+        }
+
+    def preview(self, workspace_path: str, **kwargs) -> str:
+        return kwargs.get("command") or f"pytest {kwargs.get('scope', '')}".strip()
+
+    # ------------------------------------------------------------ runner
+
+    @staticmethod
+    def _python_bin(workspace: str) -> str:
+        """Interpreter virtualenv proyek bila ada — memakai python sistem sering gagal impor."""
+        for candidate in (".venv/bin/python", "venv/bin/python",
+                          ".venv/Scripts/python.exe", "venv/Scripts/python.exe"):
+            full = os.path.join(workspace, candidate)
+            if os.path.isfile(full):
+                return full
+        return "python3"
+
+    def _build_command(self, workspace: str, scope: str, custom: str) -> Optional[List[str]]:
+        if custom:
+            return ["bash", "-lc", custom]
+        has_pytest = any(
+            os.path.exists(os.path.join(workspace, name))
+            for name in ("pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini", "tests", "test")
+        )
+        py = self._python_bin(workspace)
+        if has_pytest or scope.endswith(".py") or "::" in scope:
+            cmd = [py, "-m", "pytest", "-q", "--no-header", "--tb=short"]
+            if scope:
+                cmd.append(scope)
+            return cmd
+        if os.path.exists(os.path.join(workspace, "package.json")):
+            return ["bash", "-lc", "npm test --silent"]
+        if os.path.exists(os.path.join(workspace, "go.mod")):
+            return ["bash", "-lc", "go test ./..."]
+        return None
+
+    def execute(self, workspace_path: str, **kwargs) -> str:
+        scope = str(kwargs.get("scope") or "").strip()
+        custom = str(kwargs.get("command") or "").strip()
+
+        cmd = self._build_command(workspace_path, scope, custom)
+        if cmd is None:
+            return (
+                "Error: tidak bisa menebak cara menjalankan test di proyek ini (tidak ada "
+                "pytest.ini/pyproject.toml/tests/, package.json, atau go.mod). Sebutkan "
+                "perintahnya lewat parameter 'command'."
+            )
+
+        started = time.time()
+        try:
+            proc = subprocess.run(cmd, cwd=workspace_path, capture_output=True,
+                                  text=True, timeout=DEFAULT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return (f"Error: test melewati batas {DEFAULT_TIMEOUT} detik dan dihentikan. "
+                    f"Persempit dengan parameter 'scope'.")
+        except FileNotFoundError as e:
+            return f"Error: perintah test tidak bisa dijalankan ({e})."
+
+        elapsed = time.time() - started
+        output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+
+        if custom or not cmd[1:3] == ["-m", "pytest"]:
+            status = "LULUS" if proc.returncode == 0 else f"GAGAL (exit {proc.returncode})"
+            return truncate_output(
+                f"=== Hasil test: {status} ({elapsed:.1f} detik) ===\n"
+                f"Perintah: {' '.join(cmd)}\n\n{output.strip()}",
+                limit=8000,
+            )
+
+        parser = PytestParser(output, os.path.abspath(workspace_path))
+        summary = parser.summary() or ("selesai tanpa ringkasan" if proc.returncode == 0 else "gagal")
+
+        if proc.returncode == 0:
+            return f"=== Hasil test ===\nRingkasan: {summary} ({elapsed:.1f} detik)\nSemua test LULUS."
+
+        if "no tests ran" in output.lower() or "ERROR: file or directory not found" in output:
+            return (f"=== Hasil test ===\nTidak ada test yang dijalankan.\n"
+                    f"Perintah: {' '.join(cmd)}\n{output.strip()[:1500]}")
+
+        failures = parser.failures()
+        lines = [
+            "=== Hasil test ===",
+            f"Ringkasan: {summary} ({elapsed:.1f} detik)",
+            "",
+        ]
+        if failures:
+            for i, failure in enumerate(failures, 1):
+                lines.append(failure.render(i))
+                lines.append("")
+        else:
+            lines.append("Kegagalan tidak bisa diurai dari keluaran pytest. Potongan mentah:")
+            lines.append(output.strip()[-2000:])
+
+        lines.append(
+            "Perbaiki PENYEBABNYA di kode yang diuji. JANGAN melemahkan atau menghapus test "
+            "supaya lulus — kalau memang test-nya yang salah, katakan itu ke user lebih dulu."
+        )
+        return truncate_output("\n".join(lines), limit=10000)

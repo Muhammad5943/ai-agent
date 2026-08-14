@@ -105,10 +105,37 @@ CODER_ROLE = SubAgentRole(
     read_only=False,
 )
 
+REVIEWER_ROLE = SubAgentRole(
+    name="reviewer",
+    display_name="🔬 Reviewer Agent",
+    description="Memeriksa perubahan kode secara adversarial: mencari alasan mengapa perubahan itu salah.",
+    system_instruction=(
+        "Anda adalah REVIEWER AGENT. Tugas Anda MENCARI ALASAN MENGAPA perubahan ini SALAH, "
+        "bukan menilainya secara berimbang.\n"
+        "Cara kerja:\n"
+        "1. Baca diff (`run_terminal_command` dengan `git diff`) dan kode di SEKITAR perubahan — "
+        "bug paling sering ada di interaksi dengan kode lama, bukan di baris yang baru ditulis.\n"
+        "2. Periksa pemanggil fungsi yang kontraknya berubah lewat `code_context` atau `impact_analysis`.\n"
+        "3. Laporkan HANYA masalah yang bisa Anda tunjuk nomor barisnya, dan setiap temuan WAJIB "
+        "menyertakan skenario kegagalan konkret: input/kondisi apa → hasil salah apa. Temuan yang "
+        "tidak bisa Anda buat skenarionya, buang — itu tandanya dugaan, bukan bug.\n"
+        "4. Jangan memuji, jangan meringkas apa yang sudah benar, jangan menyarankan gaya penulisan.\n"
+        "Kalau setelah diperiksa memang tidak ada masalah, jawab persis: 'TIDAK ADA TEMUAN.' "
+        "Jawaban itu jauh lebih berguna daripada temuan yang dikarang."
+    ),
+    allowed_tools=[
+        "read_file", "grep", "glob", "list_directory", "code_context",
+        "analyze_traceback", "code_check", "get_codebase_outline", "find_symbols",
+        "impact_analysis", "design_review", "run_terminal_command",
+    ],
+    read_only=True,
+)
+
 SUBAGENT_ROLES = {
     "planner": PLANNER_ROLE,
     "researcher": RESEARCHER_ROLE,
     "coder": CODER_ROLE,
+    "reviewer": REVIEWER_ROLE,
 }
 
 

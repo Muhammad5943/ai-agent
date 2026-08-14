@@ -212,6 +212,11 @@ class Candidate:
     tz: str = "UTC"                    # zona waktu tempat kuota harian direset
     local: bool = False                # True = tidak menembak internet
     key_tail: str = ""                 # 6 karakter terakhir API key, untuk sidik jari
+    context_window: int = 32_000       # token prompt maksimum model ini
+    # Kekuatan penalaran relatif (0-3). Bukan tolok ukur resmi — hanya urutan yang
+    # dipakai memilih model untuk sub-agent yang tugasnya menuntut penalaran
+    # (planner, reviewer) versus yang cuma butuh cepat (researcher).
+    reasoning: int = 1
     _provider: LLMProvider | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -256,9 +261,42 @@ class RouterProvider(LLMProvider):
 
     # ------------------------------------------------------------- lifecycle
 
+    @property
+    def context_window(self) -> int:
+        """
+        Window kandidat yang sedang melayani — bukan yang terbesar di rantai.
+
+        Router bisa turun dari Gemini (1M) ke model :free ber-window 32k di tengah
+        sesi panjang. Memakai angka terbesar berarti riwayat yang sudah disusun untuk
+        1M dikirim ke model 32k, dan sisanya dipotong diam-diam.
+        """
+        return self.active.context_window
+
     def begin_turn(self) -> None:
         """Dipanggil sebelum tiap giliran agent — melepas ikatan sticky."""
         self._sticky = None
+
+    def for_role(self, role: str) -> "RouterProvider":
+        """
+        Router turunan dengan urutan kandidat disesuaikan jenis tugas sub-agent.
+
+        Ledger-nya SAMA (kuota dihitung sekali untuk seluruh proses), yang berbeda
+        hanya urutan preferensi. Alasannya: model lemah tidak boleh kebagian bagian
+        yang menuntut penalaran (merencanakan, mengkritik hasil), sementara pekerjaan
+        eksplorasi yang panjang justru harus jatuh ke model tercepat karena ia
+        dipanggil berkali-kali.
+        """
+        want_reasoning = role in ("planner", "reviewer")
+        ordered = sorted(
+            self.candidates,
+            key=lambda c: (
+                -c.reasoning if want_reasoning else c.reasoning,
+                self.candidates.index(c),
+            ),
+        )
+        sub = RouterProvider(ordered, ledger=self.ledger, on_event=self.on_event)
+        sub.active = self.active if self.active in ordered else ordered[0]
+        return sub
 
     def _emit(self, level: str, msg: str) -> None:
         if self.on_event:
@@ -484,14 +522,17 @@ def _fmt_eta(seconds: float) -> str:
 # ------------------------------------------------------- rantai bawaan
 
 def _openai_candidate(name, label, base_url, key, model, provider_name,
-                      rpm, rpd, tz) -> Candidate:
-    from core.openai_provider import OpenAIProvider
+                      rpm, rpd, tz, reasoning: int = 1) -> Candidate:
+    from core.openai_provider import OpenAIProvider, window_for_model
 
+    window = window_for_model(model)
     return Candidate(
         name=name, label=label, model=model,
         build=lambda: OpenAIProvider(base_url=base_url, api_key=key,
-                                     provider_name=provider_name, strict=True),
+                                     provider_name=provider_name, strict=True,
+                                     context_window=window),
         rpm=rpm, rpd=rpd, tz=tz, key_tail=str(key)[-6:],
+        context_window=window, reasoning=reasoning,
     )
 
 
@@ -543,6 +584,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "Gemini",
         _int_env("AJBOT_GEMINI_RPM", 10), _int_env("AJBOT_GEMINI_RPD", 200),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
+        reasoning=3,
     )
 
     or_key = os.getenv("OPENROUTER_API_KEY")
@@ -558,6 +600,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "OpenRouter",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=1,
     )
 
     gh_key = os.getenv("GITHUB_MODELS_TOKEN") or os.getenv("GITHUB_TOKEN")
@@ -569,6 +612,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "GitHub Models",
         _int_env("AJBOT_GITHUB_RPM", 10), _int_env("AJBOT_GITHUB_RPD", 100),
         os.getenv("AJBOT_GITHUB_TZ", "UTC"),
+        reasoning=2,
     )
 
     nv_key = os.getenv("NVIDIA_API_KEY")
@@ -590,7 +634,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         os.getenv("AJBOT_NVIDIA_GLM_MODEL", "z-ai/glm-5.2"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_GLM_RPM", 20), _int_env("AJBOT_NVIDIA_GLM_RPD", 0),
-        "UTC",
+        "UTC", reasoning=3,
     )
 
     # Terukur 4 detik pada satu percobaan dan 73 detik pada percobaan berikutnya dengan
@@ -602,7 +646,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         os.getenv("AJBOT_NVIDIA_STEPFUN_MODEL", "stepfun-ai/step-3.7-flash"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_STEPFUN_RPM", 20), _int_env("AJBOT_NVIDIA_STEPFUN_RPD", 0),
-        "UTC",
+        "UTC", reasoning=2,
     )
 
     # Terukur 16 dan 17 detik — konsisten, dan tool calling-nya benar.
@@ -612,7 +656,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         os.getenv("AJBOT_NVIDIA_MINIMAX_MODEL", "minimaxai/minimax-m3"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_MINIMAX_RPM", 20), _int_env("AJBOT_NVIDIA_MINIMAX_RPD", 0),
-        "UTC",
+        "UTC", reasoning=2,
     )
 
     # DeepSeek tidak punya free tier di API resminya, dan per Agustus 2026 tidak ada
@@ -627,7 +671,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
             os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"), ds_key,
             os.getenv("AJBOT_DEEPSEEK_MODEL", "deepseek-chat"), "DeepSeek",
             _int_env("AJBOT_DEEPSEEK_RPM", 0), _int_env("AJBOT_DEEPSEEK_RPD", 0),
-            os.getenv("AJBOT_DEEPSEEK_TZ", "UTC"),
+            os.getenv("AJBOT_DEEPSEEK_TZ", "UTC"), reasoning=2,
         ) if ds_key else (
             _openai_candidate(
                 "deepseek", "DeepSeek (via NIM)",
@@ -642,7 +686,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
                 os.getenv("AJBOT_DEEPSEEK_NIM_MODEL", "deepseek-ai/deepseek-v4-flash-0731"),
                 "NVIDIA NIM",
                 _int_env("AJBOT_DEEPSEEK_RPM", 20), _int_env("AJBOT_DEEPSEEK_RPD", 0),
-                "UTC",
+                "UTC", reasoning=2,
             ) if nv_key else None
         )
     )
@@ -661,14 +705,18 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         os.getenv("AJBOT_NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_RPM", 20), _int_env("AJBOT_NVIDIA_RPD", 0),
-        "UTC",
+        "UTC", reasoning=2,
     )
 
     model = ollama_model or os.getenv("AJBOT_OLLAMA_MODEL", "qwen2.5-coder:14b-instruct")
+    # Window Ollama ditentukan num_ctx yang KITA kirim, bukan spesifikasi model — jadi
+    # angkanya dibaca dari provider yang sama, bukan ditebak dari nama model.
+    _ollama_provider = OllamaProvider(ollama_base_url, think=think)
     specs["ollama"] = lambda: Candidate(
         name="ollama", label="Ollama (lokal)", model=model,
-        build=lambda: OllamaProvider(ollama_base_url, think=think),
+        build=lambda: _ollama_provider,
         rpm=None, rpd=None, local=True,
+        context_window=_ollama_provider.num_ctx, reasoning=0,
     )
 
     # Urutan bawaan mendahulukan kuota yang TERISI ULANG SETIAP HARI (Gemini,

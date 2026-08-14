@@ -10,9 +10,17 @@ from tools.base import BaseTool
 VALID_STATUS = ("pending", "in_progress", "completed")
 
 
+# Fakta yang lebih tua dari ini dibuang saat daftar penuh. Angkanya kecil karena
+# blok status ikut dikirim ke model — nilainya justru dari kepadatannya.
+MAX_FACTS = 12
+
+
 class TodoState:
     def __init__(self):
         self.items: list[dict] = []
+        # Fakta terkunci: hal yang sudah DIBUKTIKAN lewat hasil tool dan tidak boleh
+        # ikut hilang saat hasil tool-nya diringkas atau dibuang dari context.
+        self.facts: list[dict] = []
 
     def render(self) -> str:
         if not self.items:
@@ -22,6 +30,29 @@ class TodoState:
             f"{icons.get(item.get('status'), '[ ]')} {item.get('content', '')}"
             for item in self.items
         )
+
+    def add_fact(self, fact: str, source: str = "") -> bool:
+        """Menyimpan satu fakta. False bila sudah ada yang sama persis."""
+        fact = " ".join(str(fact).split())
+        source = " ".join(str(source).split())
+        if not fact:
+            return False
+        if any(f["fact"] == fact for f in self.facts):
+            return False
+        self.facts.append({"fact": fact, "source": source})
+        if len(self.facts) > MAX_FACTS:
+            del self.facts[0]
+        return True
+
+    def render_facts(self) -> str:
+        return "\n".join(
+            f"  - {f['fact']}" + (f"  ({f['source']})" if f["source"] else "")
+            for f in self.facts
+        )
+
+    def reset(self) -> None:
+        self.items.clear()
+        self.facts.clear()
 
 
 # State bersama agar CLI bisa merender daftar task terbaru.
@@ -107,3 +138,66 @@ class TodoWriteTool(BaseTool):
 
         done = sum(1 for t in cleaned if t["status"] == "completed")
         return f"Daftar tugas diperbarui ({done}/{len(cleaned)} selesai):\n{state.render()}{warning}"
+
+
+class RememberFactTool(BaseTool):
+    """
+    Mengunci satu temuan agar tidak hilang saat context dipangkas.
+
+    Ini penangkal halusinasi yang paling murah di seluruh agent: hasil tool yang
+    panjang PASTI diringkas atau dibuang saat percakapan memanjang, dan begitu itu
+    terjadi model kehilangan dasar faktanya lalu mulai menebak. Fakta yang dikunci di
+    sini ikut disisipkan ulang ke context, dan karena setiap fakta wajib membawa
+    `source` berupa `file:baris`, klaim tanpa bukti tidak punya tempat untuk lewat.
+    """
+
+    @property
+    def name(self) -> str:
+        return "remember_fact"
+
+    @property
+    def description(self) -> str:
+        return (
+            "Mengunci satu fakta penting yang Anda temukan dari hasil tool, agar tidak hilang "
+            "saat percakapan memanjang dan context dipangkas. Pakai untuk: lokasi fungsi/kelas, "
+            "akar masalah sebuah bug, nilai konfigurasi, keputusan desain yang sudah disepakati. "
+            "Satu pemanggilan = satu fakta, dan WAJIB menyertakan sumbernya (mis. 'core/agent.py:266'). "
+            "Jangan dipakai untuk dugaan — hanya untuk yang sudah Anda lihat sendiri di output tool."
+        )
+
+    @property
+    def parameters(self) -> dict:
+        return {
+            "type": "object",
+            "properties": {
+                "fact": {
+                    "type": "string",
+                    "description": "Fakta dalam satu kalimat pendek, mis. 'budget context dihitung di history_budget()'.",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "Bukti asalnya: 'file.py:123', nama tool, atau perintah yang dijalankan.",
+                },
+            },
+            "required": ["fact", "source"],
+        }
+
+    def preview(self, workspace_path: str, **kwargs) -> str:
+        return str(kwargs.get("fact", ""))[:80]
+
+    def execute(self, workspace_path: str, **kwargs) -> str:
+        fact = str(kwargs.get("fact") or "").strip()
+        source = str(kwargs.get("source") or "").strip()
+        if not fact:
+            return "Error: parameter 'fact' wajib diisi."
+        if not source:
+            return (
+                "Error: parameter 'source' wajib diisi. Fakta tanpa sumber tidak bisa dibedakan "
+                "dari tebakan — sebutkan file:baris, nama tool, atau perintah yang membuktikannya."
+            )
+        if not state.add_fact(fact, source):
+            return f"Fakta itu sudah tercatat sebelumnya. Total {len(state.facts)} fakta terkunci."
+        return (
+            f"Fakta dikunci ({len(state.facts)} total). Fakta ini akan tetap ada di context "
+            f"meski hasil tool aslinya nanti dipangkas."
+        )

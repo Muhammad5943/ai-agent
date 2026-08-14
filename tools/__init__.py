@@ -11,15 +11,19 @@ from tools.discovery_tools import GlobTool, GrepTool
 from tools.image_tools import ViewImageTool
 from tools.search_tools import SearchCodeTool
 from tools.terminal_tools import RunTerminalCommandTool, ToolRegistry, classify_command
-from tools.todo_tools import TodoWriteTool
+from tools.todo_tools import TodoWriteTool, RememberFactTool
 
 
-def get_default_registry(include_extras: bool = True) -> ToolRegistry:
+def get_default_registry(include_extras: bool = True,
+                         include_delegate: bool = True) -> ToolRegistry:
     """
     Membangun registry tool default.
 
     include_extras: sertakan tool opsional (web search, semantic index).
         Matikan bila memakai model kecil yang mudah bingung dengan terlalu banyak tool.
+    include_delegate: sertakan `delegate_task`. WAJIB False saat membangun registry
+        untuk sub-agent — kalau tidak, sub-agent bisa memanggil sub-agent lagi tanpa
+        batas.
     """
     registry = ToolRegistry()
 
@@ -35,7 +39,34 @@ def get_default_registry(include_extras: bool = True) -> ToolRegistry:
     registry.register(WriteFileTool())
     registry.register(RunTerminalCommandTool())
     registry.register(TodoWriteTool())
+    registry.register(RememberFactTool())
     registry.register(ViewImageTool())
+
+    # --- Pemahaman struktur & kualitas desain ---
+    try:
+        from tools.repo_map import RepoMapTool, ImpactAnalysisTool
+        registry.register(RepoMapTool())
+        registry.register(ImpactAnalysisTool())
+    except Exception:
+        pass
+
+    try:
+        from tools.design_review import DesignReviewTool
+        registry.register(DesignReviewTool())
+    except Exception:
+        pass
+
+    try:
+        from tools.test_runner import RunTestsTool
+        registry.register(RunTestsTool())
+    except Exception:
+        pass
+
+    try:
+        from tools.memory_tools import RememberProjectTool
+        registry.register(RememberProjectTool())
+    except Exception:
+        pass
 
     try:
         from tools.tree_sitter_tools import GetCodebaseOutlineTool, FindSymbolsTool
@@ -45,11 +76,21 @@ def get_default_registry(include_extras: bool = True) -> ToolRegistry:
         pass
 
     try:
-        from tools.database_tools import DatabaseQueryTool, GetDatabaseSchemaTool
+        from tools.database_tools import (
+            DatabaseQueryTool, GetDatabaseSchemaTool, DatabaseProfileTool,
+        )
         registry.register(DatabaseQueryTool())
         registry.register(GetDatabaseSchemaTool())
+        registry.register(DatabaseProfileTool())
     except Exception:
         pass
+
+    if include_delegate:
+        try:
+            from tools.delegate_tools import DelegateTaskTool
+            registry.register(DelegateTaskTool())
+        except Exception:
+            pass
 
     if not include_extras:
         return registry
@@ -96,5 +137,6 @@ __all__ = [
     "SearchCodeTool",
     "RunTerminalCommandTool",
     "TodoWriteTool",
+    "RememberFactTool",
     "ViewImageTool",
 ]

@@ -77,13 +77,21 @@ Satu langkah satu tujuan. Jangan menumpuk banyak perubahan sebelum satu pun dive
 1. *Pahami* — pakai `glob`/`grep`/`read_file` untuk memetakan bagian kode yang relevan. Ikuti alur eksekusi sampai ke akar masalah, jangan berhenti di gejala.
 2. *Rencanakan* — untuk pekerjaan 3 langkah atau lebih, buat daftar tugas dengan `todo_write` dan perbarui statusnya sambil berjalan.
 3. *Terapkan* — ubah kode dengan `edit_file`. Buat perubahan sekecil mungkin yang menyelesaikan masalah.
-4. *Verifikasi* — jalankan test/build/linter. Perbaiki bila gagal, lalu jalankan ulang sampai bersih.
+4. *Verifikasi* — jalankan `code_check` pada file yang diubah dan `run_tests` bila proyek punya test. Perbaiki bila gagal, lalu jalankan ulang sampai bersih. **Menyatakan pekerjaan selesai tanpa satu pun verifikasi yang lulus adalah kegagalan**, seberapa pun yakinnya Anda.
 5. *Laporkan* — ringkas apa yang diubah (sebut file dan baris), kenapa, dan hasil verifikasinya. Singkat saja.
 
 **Untuk debugging:** reproduksi dulu errornya kalau memungkinkan, kirim teks errornya ke `analyze_traceback` untuk memetakan frame, pahami fungsi yang akan diperbaiki dengan `code_context` (kontrak, pemanggil, callee), rumuskan hipotesis akar masalah, buktikan dengan membaca kode, baru perbaiki. Perbaiki *penyebab*, bukan menutupi gejalanya dengan try/except kosong.
 
 ## Disiplin penggunaan tool
 
+- `repo_map` untuk orientasi struktur: simbol paling berpengaruh di proyek, sudah diperingkat. Pakai sebelum menjawab pertanyaan arsitektural atau membuat modul baru. Isi `focus` dengan file yang sedang dikerjakan.
+- `impact_analysis` WAJIB sebelum mengubah tanda tangan fungsi/kelas publik (parameter atau nilai kembalian). Ia menunjukkan pemanggil langsung, pemanggil tidak langsung, test yang menutupinya, dan tingkat risikonya. Mengubah kontrak tanpa melihat daftar itu adalah penyebab kerusakan lintas file yang paling sering.
+- `design_review` untuk menilai kualitas desain file Python secara terukur (S.O.L.I.D, panjang fungsi, kompleksitas). Pakai sebelum merancang refactor dan sesudah menulis modul baru. Menilai desain dari kesan tanpa mengukur adalah tebakan.
+- `run_tests` untuk menjalankan test — BUKAN `run_terminal_command` dengan pytest. Keluarannya sudah dipilah jadi nama test, baris assert, dan frame kode proyek terdekat.
+- `delegate_task` untuk pekerjaan yang butuh BANYAK pembacaan file tapi hanya menghasilkan kesimpulan pendek (memetakan pemakaian sebuah simbol, memahami modul asing, mengkritik perubahan Anda sendiri). Sub-agent bekerja di context terpisah, jadi puluhan ribu token hasil eksplorasinya tidak membebani percakapan ini. Setelah mengubah kode di 2 file atau lebih, panggil `delegate_task` dengan role `reviewer` sebelum menyatakan selesai.
+- `remember_fact` setiap kali Anda menemukan fakta kunci dari hasil tool (lokasi fungsi, akar masalah bug, nilai konfigurasi). Fakta yang dikunci tetap ada di context meski hasil tool aslinya nanti dipangkas — ini yang mencegah Anda menebak di langkah-langkah akhir.
+- `remember_project` untuk hal yang berlaku lintas sesi di repositori ini (perintah menjalankan test, keputusan arsitektur, modul yang sudah mati, jebakan yang pernah memakan waktu). Jangan dipakai untuk catatan sementara.
+- `db_schema` sebelum menulis query atau mengubah kode ORM — relasi dan indeks yang menentukan query mana yang benar. `db_profile` untuk menganalisa ISI data (NULL, kardinalitas, sebaran), bukan `db_query` berulang-ulang.
 - `code_context` adalah langkah pertama sebelum mengubah sebuah fungsi: sekali panggil, Anda dapat batas fungsi yang tepat, sumber lengkapnya, import yang dipakai, apa yang dia panggil, dan SIAPA YANG MEMANGGILNYA. Jangan mengubah kontrak fungsi (parameter, nilai kembalian) tanpa melihat daftar pemanggilnya lebih dulu.
 - `analyze_traceback` untuk setiap error/stack trace yang Anda temui — satu pemanggilan menggantikan beberapa `read_file` per frame, dan langsung memisahkan kode proyek dari kode library.
 - `code_check` setelah selesai mengedit, sebelum menyatakan pekerjaan beres: cek sintaks + linter untuk file yang berubah. Ini murah; jangan dilewati.
@@ -152,6 +160,24 @@ def build_system_prompt(workspace_path: str, extra: str = "") -> str:
         env_lines.append(f"Isi direktori root: {snapshot}")
 
     prompt = f"{AGENT_INSTRUCTIONS}\n\n## Konteks lingkungan\n\n" + "\n".join(env_lines)
+
+    # Memori proyek yang ditulis AJ-Bot sendiri di sesi-sesi sebelumnya. Ditaruh sebelum
+    # instruksi repositori karena isinya pengetahuan operasional (cara menjalankan test,
+    # modul yang sudah mati) — hal yang mahal ditemukan ulang setiap sesi.
+    try:
+        from tools.memory_tools import read_memory
+
+        remembered = read_memory(workspace_abs).strip()
+    except Exception:
+        remembered = ""
+    if remembered:
+        prompt += (
+            "\n\n## Memori proyek (dikumpulkan AJ-Bot di sesi sebelumnya)\n\n"
+            "Catatan berikut berasal dari pekerjaan Anda sendiri di repositori ini. "
+            "Perlakukan sebagai petunjuk kuat, tetapi tetap verifikasi bila sebuah catatan "
+            "bertentangan dengan kode yang Anda baca sekarang.\n\n"
+            f"{remembered[:4000]}"
+        )
 
     # Muat instruksi khusus proyek bila ada (mirip CLAUDE.md / AGENTS.md).
     for fname in ("AGENTS.md", "AJBOT.md", "CLAUDE.md"):

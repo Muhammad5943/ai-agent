@@ -32,6 +32,17 @@ class FileTracker:
         except OSError:
             return False
 
+    def stale_paths(self) -> list[str]:
+        """
+        Semua file yang sudah dibaca agent tetapi berubah di disk sesudahnya.
+
+        Dipakai papan status agent: isi file yang ada di context sudah tidak
+        menggambarkan keadaan sebenarnya, dan mengedit berdasarkan versi lama adalah
+        kelas halusinasi tersendiri — sintaksnya benar, tetapi menimpa perubahan yang
+        tidak diketahui agent.
+        """
+        return [path for path in self._read if self.is_stale(path)]
+
     def forget(self, abs_path: str) -> None:
         self._read.pop(abs_path, None)
 

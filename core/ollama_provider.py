@@ -58,6 +58,17 @@ class OllamaProvider(LLMProvider):
         self.think = think
         self.keep_alive = keep_alive
 
+    @property
+    def context_window(self) -> int:
+        """
+        num_ctx adalah batas yang benar-benar berlaku di sini.
+
+        Ollama TIDAK membalas error ketika prompt melewatinya — ia memotong token
+        tertua diam-diam, jadi angka ini harus jadi patokan agent, bukan sekadar
+        opsi yang dikirim ke server.
+        """
+        return self.num_ctx
+
     def list_models(self) -> list[str]:
         try:
             resp = requests.get(f"{self.base_url}/api/tags", timeout=5)

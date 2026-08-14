@@ -22,7 +22,8 @@ from core.config import OLLAMA_BASE_URL
 from core import vision
 from core.skills import SKILL_BLOCK_HEADER, load_skills, render_skills, select_skills
 from tools import get_default_registry, classify_command
-from tools import image_tools
+from tools import image_tools, delegate_tools
+from tools.database_tools import classify_db_call, is_destructive_sql
 from tools.todo_tools import state as todo_state
 from tools.file_state import tracker as file_tracker
 
@@ -50,6 +51,13 @@ READ_ONLY_TOOLS = {
     "google_search", "stackoverflow_search", "semantic_search",
     "symbol_search", "todo_write", "view_image",
     "code_context", "analyze_traceback", "code_check",
+    # Semuanya hanya MEMBACA: memetakan struktur, menilai desain, mengunci fakta.
+    # Sebelumnya tool seperti ini jatuh ke cabang terakhir needs_approval dan diberi
+    # label "mengubah file" di mode --safe — keliru, dan membuat user menyetujui
+    # sesuatu yang tidak pernah terjadi.
+    "get_codebase_outline", "find_symbols", "code_indexer",
+    "repo_map", "impact_analysis", "design_review", "db_schema",
+    "db_profile", "remember_fact", "delegate_task",
 }
 
 _IMAGE_EXT_RE = "png|jpe?g|gif|bmp|webp"
@@ -309,6 +317,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /models      Model & kecocokan VRAM /quota    Sisa kuota tiap provider
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
+  /compact     Ringkas sesi panjang   /context  Pemakaian context window
   /paste       Tempel gambar clpboard /img <path>   Kirim file gambar
   exit, quit   Keluar
 
@@ -329,15 +338,31 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   Agent juga punya tool [bold]view_image[/bold] untuk melihat gambar sendiri.
 
 [bold]Yang bisa dilakukan[/bold]
+  • Memetakan struktur proyek yang sudah diperingkat lewat [bold]repo_map[/bold] — dimuat
+    otomatis di awal sesi, jadi agent tidak mulai dari buta
+  • Menjawab "kalau saya ubah ini, apa saja yang ikut rusak?" lewat [bold]impact_analysis[/bold]
+  • Menilai desain S.O.L.I.D dengan ANGKA lewat [bold]design_review[/bold] (panjang fungsi,
+    kompleksitas McCabe, kelompok tanggung jawab dalam satu kelas)
+  • Mendelegasikan eksplorasi berat ke sub-agent lewat [bold]delegate_task[/bold], supaya
+    puluhan ribu token hasil pencarian tidak membebani percakapan Anda
   • Memahami sebuah fungsi utuh sebelum mengubahnya — kontrak, callee, dan siapa
     pemanggilnya — lewat tool [bold]code_context[/bold]
   • Membedah traceback dalam satu langkah dengan [bold]analyze_traceback[/bold], lalu
-    memverifikasi hasil editnya dengan [bold]code_check[/bold]
-  • Menganalisis & memperbaiki bug lintas file (baca kode dulu, bukan menebak)
+    memverifikasi hasil editnya dengan [bold]code_check[/bold] / [bold]run_tests[/bold]
+  • Memetakan skema & relasi database ([bold]db_schema[/bold]) dan memprofilkan isi data
+    ([bold]db_profile[/bold]: NULL, kardinalitas, sebaran nilai)
   • Membuat fitur baru, refactor, dan menulis test
-  • Menjalankan test/linter/build, membaca errornya, lalu memperbaiki sendiri
   • Membaca screenshot error/mockup UI dan menindaklanjutinya di kode
   • Menjelaskan bagian kode mana pun dengan rujukan file:baris
+
+[bold]Yang menjaga agent tetap jujur[/bold]
+  • Anggaran context dihitung dari window model yang sedang melayani — prompt tidak
+    pernah lagi melewatinya diam-diam (cek dengan [bold]/context[/bold])
+  • Klaim "sudah selesai" setelah mengubah file ditolak bila belum ada verifikasi
+    yang lulus
+  • Fakta penting dikunci lewat [bold]remember_fact[/bold] (wajib bersumber file:baris)
+    dan tetap ada meski hasil tool aslinya dipangkas
+  • Query database yang menghapus data selalu minta konfirmasi, bahkan di mode --yolo
 """
 
 
@@ -367,6 +392,69 @@ def load_session() -> list[dict]:
         return data.get("messages", [])
     except Exception:
         return []
+
+
+def compact_history(messages: list[dict]) -> str:
+    """
+    Meringkas sesi berjalan jadi satu pesan pembuka.
+
+    Katup pelepas manual untuk sesi yang sangat panjang. Yang dipertahankan adalah
+    hal yang tidak bisa ditemukan ulang tanpa biaya: permintaan-permintaan user,
+    file yang benar-benar diubah, dan fakta yang sudah dikunci. Isi hasil tool
+    dibuang seluruhnya — itu bisa dibaca ulang kapan saja, dan justru itulah yang
+    memakan hampir seluruh window.
+    """
+    from core.context import is_real_user_message
+
+    requests, edited, commands = [], [], []
+    for msg in messages:
+        if is_real_user_message(msg):
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(
+                    str(p.get("text", "")) for p in content if isinstance(p, dict)
+                )
+            text = " ".join(str(content).split())
+            if text:
+                requests.append(text[:200])
+        elif msg.get("role") == "assistant":
+            for tc in msg.get("tool_calls") or []:
+                argumen = tc.get("arguments") or {}
+                if not isinstance(argumen, dict):
+                    continue
+                if tc.get("name") in ("edit_file", "write_file"):
+                    path = argumen.get("relative_path")
+                    if path and path not in edited:
+                        edited.append(str(path))
+                elif tc.get("name") in ("run_terminal_command", "run_tests"):
+                    cmd = argumen.get("command") or argumen.get("scope")
+                    if cmd and cmd not in commands:
+                        commands.append(str(cmd)[:80])
+
+    parts = ["[RINGKASAN SESI SEBELUMNYA — dibuat lewat /compact]", ""]
+    if requests:
+        parts.append("Yang saya minta sejauh ini:")
+        parts.extend(f"  {i}. {r}" for i, r in enumerate(requests[-8:], 1))
+        parts.append("")
+    if edited:
+        parts.append(f"File yang sudah Anda ubah ({len(edited)}): " + ", ".join(edited[-15:]))
+    if commands:
+        parts.append("Perintah/test yang sudah dijalankan: " + "; ".join(commands[-6:]))
+    if todo_state.items:
+        parts.append("")
+        parts.append("Daftar tugas terakhir:")
+        parts.append(todo_state.render())
+    facts = todo_state.render_facts()
+    if facts:
+        parts.append("")
+        parts.append("Fakta terkunci (sudah dibuktikan, jangan ditebak ulang):")
+        parts.append(facts)
+    parts.append("")
+    parts.append(
+        "Isi hasil tool dari sesi sebelumnya sudah dibuang untuk mengosongkan context. "
+        "Kalau butuh detail sebuah file, baca ulang dengan read_file — jangan mengandalkan ingatan."
+    )
+    return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------- args
@@ -567,6 +655,7 @@ def main():
     approvals = {"always": set(), "denied_all": False}
     turn_stats = {"tools": 0, "started": 0.0}
     speed_hint_shown = [False]
+    budget_warned = [False]
 
     def stop_status():
         if active_status[0]:
@@ -598,16 +687,33 @@ def main():
 
     def needs_approval(name: str, tool_args: dict) -> str | None:
         """Mengembalikan alasan perlu konfirmasi, atau None jika boleh langsung jalan."""
+        # Query database yang tidak bisa dibatalkan diperiksa SEBELUM --yolo dan sebelum
+        # "selalu izinkan": sekali DROP/TRUNCATE/DELETE-tanpa-WHERE berjalan, tidak ada
+        # undo, tidak ada git yang bisa mengembalikannya. Satu-satunya perlindungan yang
+        # masuk akal di sini adalah bertanya, bahkan saat user sudah bilang jangan tanya.
+        if name == "db_query":
+            query = str(tool_args.get("query", ""))
+            if is_destructive_sql(query):
+                return f"query database TIDAK BISA DIBATALKAN — {classify_db_call(tool_args.get('db_type', ''), query)}"
+
         if args.yolo or name in approvals["always"]:
             return None
         if name in READ_ONLY_TOOLS:
             return None
-        if name == "run_terminal_command":
+
+        if name == "db_query":
+            reason = classify_db_call(tool_args.get("db_type", ""), tool_args.get("query", ""))
+            if reason:
+                return f"{reason} di database"
+            # Query baca murni tidak lebih berbahaya daripada read_file.
+            return "membaca database" if args.safe else None
+
+        if name in ("run_terminal_command", "run_tests"):
             danger = classify_command(str(tool_args.get("command", "")))
             if danger:
                 return f"perintah ini {danger}"
             return "menjalankan perintah shell" if args.safe else None
-        if args.safe or name in ("write_file", "edit_file"):
+        if args.safe or name in ("write_file", "edit_file", "remember_project"):
             return "mengubah file"
         return None
 
@@ -675,6 +781,66 @@ def main():
         render_tool_result(name, result)
         start_status()
 
+    # --- delegasi sub-agent ---
+    #
+    # Sub-agent berjalan dengan context KOSONG dan terpisah, lalu dibuang. Itulah
+    # seluruh gunanya: hasil eksplorasi yang belasan ribu token tidak pernah menyentuh
+    # percakapan utama. Yang kembali hanya laporan akhirnya.
+    def run_subagent(role: str, task: str, hint: str) -> str:
+        sub_registry = get_default_registry(
+            include_extras=not args.no_extras, include_delegate=False
+        )
+        # Sub-agent penalaran (planner/reviewer) berhak atas model terkuat yang masih
+        # punya kuota, sementara researcher yang memanggil API belasan kali sebaiknya
+        # jatuh ke yang tercepat. Di luar mode auto, providernya sama dengan agent utama.
+        sub_provider = router.for_role(role) if router else llm_provider
+        sub_agent = CodingAgent(provider=sub_provider, tool_registry=sub_registry,
+                                subagent_role=role)
+
+        prompt = task
+        if hint:
+            prompt += f"\n\nFakta yang sudah diketahui agent utama:\n{hint}"
+        prompt += (
+            "\n\nJawab dengan laporan akhir yang padat dan berdiri sendiri. Sebutkan lokasi "
+            "sebagai file:baris. Jangan menyertakan proses pencarian Anda — hanya kesimpulannya."
+        )
+
+        stop_status()
+        console.print(f"[dim]  ↳ sub-agent {role} bekerja di context terpisah...[/dim]")
+
+        def sub_tool_start(name: str, tool_args: dict):
+            # Izin tetap ditegakkan: peran reviewer boleh menjalankan `git diff`, dan
+            # jalur itu memakai run_terminal_command yang sama dengan agent utama.
+            reason = needs_approval(name, tool_args)
+            if reason:
+                return on_tool_start(name, tool_args)
+            console.print(f"[dim]    · {role}: {name}[/dim]")
+            return True
+
+        history = sub_agent.run(
+            messages=[{"role": "user", "content": prompt}],
+            model=model_name,
+            workspace_path=workspace_path,
+            temperature=current_temperature(),
+            max_tokens=args.max_tokens,
+            max_iterations=min(15, args.max_iterations),
+            on_tool_start=sub_tool_start,
+        )
+        stats = sub_agent.last_stats or {}
+        console.print(
+            f"[dim]  ↳ sub-agent {role} selesai "
+            f"({stats.get('tool_calls', 0)} tool, {stats.get('iterations', 0)} iterasi) — "
+            f"context utama tidak ikut terbebani[/dim]"
+        )
+        start_status()
+
+        for msg in reversed(history):
+            if msg.get("role") == "assistant" and str(msg.get("content", "")).strip():
+                return str(msg["content"])
+        return ""
+
+    delegate_tools.configure(run_subagent)
+
     # --- riwayat percakapan ---
     messages: list[dict] = []
     if args.resume:
@@ -687,6 +853,63 @@ def main():
             skill_state["sent"] = {
                 s.name for s in available_skills if f"### Skill: {s.name}" in riwayat
             }
+
+    def inject_repo_map() -> None:
+        """
+        Menyuntikkan peta struktur proyek satu kali di awal sesi.
+
+        Ditaruh sebagai pesan pertama dan TIDAK pernah berubah sepanjang sesi, jadi
+        prefix cache tetap utuh — aturan yang sama dengan blok skill. Nilainya: agent
+        tidak lagi memulai buta, dan pertanyaan arsitektural bisa dijawab tanpa
+        membaca puluhan file lebih dulu.
+        """
+        if os.getenv("AJBOT_REPO_MAP", "1") == "0" or messages:
+            return
+        try:
+            from tools.repo_map import RepoMapTool, looks_like_project
+        except Exception:
+            return
+
+        # Direktori yang bukan akar proyek tidak dipetakan otomatis. Kejadian nyata:
+        # `aj-bot` dijalankan dari `$HOME`, lalu pemetaan menelusuri seluruh isi rumah
+        # user dan sesi tidak pernah sampai ke prompt. Agent tetap bisa memanggil
+        # `repo_map` sendiri bila memang dibutuhkan.
+        if not looks_like_project(workspace_path):
+            console.print(
+                f"[dim]🗺  peta proyek dilewati — {escape(workspace_path)} tidak tampak "
+                f"seperti akar proyek (tidak ada .git/package.json/pyproject.toml/...).\n"
+                f"   Jalankan aj-bot dari direktori proyek, atau pakai -w <path>.[/dim]"
+            )
+            return
+
+        started = time.time()
+        try:
+            with console.status("[dim]Memetakan struktur proyek...[/dim]"):
+                peta = RepoMapTool().execute(workspace_path, max_symbols=45)
+        except KeyboardInterrupt:
+            console.print("[dim]🗺  pemetaan dibatalkan — sesi tetap jalan tanpa peta.[/dim]")
+            return
+        except Exception as e:
+            console.print(f"[dim]Peta proyek dilewati: {e}[/dim]")
+            return
+        if peta.startswith("Tidak ada") or peta.startswith("Error"):
+            return
+        messages.append({
+            "role": "user",
+            "content": (
+                f"{peta}\n\n[Peta di atas dibuat otomatis saat sesi dimulai sebagai orientasi. "
+                f"Bukan permintaan — tunggu instruksi saya berikutnya. Peta ini bisa usang bila "
+                f"kode berubah; verifikasi dengan read_file sebelum mengandalkan detailnya.]"
+            ),
+        })
+        messages.append({
+            "role": "assistant",
+            "content": "Peta proyek diterima. Siap menerima instruksi.",
+        })
+        console.print(
+            f"[dim]🗺  peta proyek dimuat ({time.time() - started:.1f}s) — "
+            f"ketik /context untuk melihat pemakaian window[/dim]"
+        )
 
     def recent_user_text(limit: int = 2) -> str:
         """Teks permintaan user terakhir — dasar pemilihan skill."""
@@ -858,6 +1081,12 @@ def main():
             messages.extend(new_messages)
             stream_filter.flush()
             print()
+            # Window yang terlalu sempit dilaporkan sekali per sesi. Diam di sini berarti
+            # mengulang bug aslinya: prompt melewati window, model memotong token tertua,
+            # dan user melihatnya sebagai agent yang berhalusinasi.
+            if agent.budget_warning and not budget_warned[0]:
+                budget_warned[0] = True
+                console.print(f"[yellow]⚠ {agent.budget_warning}[/yellow]")
             report_speed()
             return True
         except KeyboardInterrupt:
@@ -990,6 +1219,7 @@ def main():
     # ------------------------------------------------------------ one-shot
     prompt_text = " ".join(args.prompt) if args.prompt else ""
     if prompt_text.strip():
+        inject_repo_map()
         if not queue_user_message(prompt_text):
             sys.exit(1)
         run_turn()
@@ -1028,6 +1258,8 @@ def main():
         title="🤖 AJ-Bot Coding Agent", border_style="green",
     ))
 
+    inject_repo_map()
+
     while True:
         try:
             user_input = Prompt.ask("\n[bold blue]You[/bold blue]").strip()
@@ -1062,7 +1294,7 @@ def main():
             continue
         if low == "/clear":
             messages.clear()
-            todo_state.items.clear()
+            todo_state.reset()
             file_tracker.reset()
             # Teks skill ikut terhapus bersama riwayat, jadi catatan "sudah terkirim"
             # harus direset — kalau tidak, skill tidak akan pernah dikirim lagi.
@@ -1101,17 +1333,10 @@ def main():
                         f"[dim]Pilihan: {', '.join(s.name for s in available_skills) or '(kosong)'}[/dim]"
                     )
                 continue
-        if low in ("/role", "/roles") or low.startswith("/role "):
-            arg = user_input.split(maxsplit=1)[1].strip().lower() if " " in user_input else ""
-            if arg in ("planner", "researcher", "coder"):
-                agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=arg)
-                console.print(f"[bold cyan]Ganti Peran Sub-Agent:[/bold cyan] [green]{agent.role.display_name}[/green]")
-            else:
-                current_role = agent.role.display_name if agent.role else "Coder Agent (Default)"
-                console.print(f"[bold cyan]Peran Aktif:[/bold cyan] {current_role}")
-                console.print("[dim]Penggunaan: /role <planner | researcher | coder>[/dim]")
-            continue
-
+            # Tanpa argumen: tampilkan daftarnya. Sebelumnya cabang ini tidak pernah
+            # tercapai — 'continue' di atas berada di dalam `if arg:` sementara kode
+            # daftarnya ditaruh SETELAH blok /role, jadi mengetik '/skills' polos jatuh
+            # ke bawah dan dikirim ke model sebagai pertanyaan biasa.
             if not available_skills:
                 console.print(
                     f"[dim]Belum ada skill. Letakkan file .md di {escape(os.path.join(SCRIPT_DIR, 'skills'))} "
@@ -1136,8 +1361,55 @@ def main():
                 "Pakai /skill <nama> untuk memaksa aktif, /skill off untuk mematikan paksaan.[/dim]"
             )
             continue
+        if low in ("/role", "/roles") or low.startswith("/role "):
+            arg = user_input.split(maxsplit=1)[1].strip().lower() if " " in user_input else ""
+            if arg in ("planner", "researcher", "coder", "reviewer"):
+                agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=arg)
+                console.print(f"[bold cyan]Ganti Peran Sub-Agent:[/bold cyan] [green]{agent.role.display_name}[/green]")
+            else:
+                current_role = agent.role.display_name if agent.role else "Coder Agent (Default)"
+                console.print(f"[bold cyan]Peran Aktif:[/bold cyan] {current_role}")
+                console.print("[dim]Penggunaan: /role <planner | researcher | coder | reviewer>[/dim]")
+            continue
+
+        if low == "/compact":
+            if len(messages) < 4:
+                console.print("[dim]Riwayat masih pendek — belum perlu diringkas.[/dim]")
+                continue
+            summary = compact_history(messages)
+            before = len(messages)
+            messages.clear()
+            messages.append({"role": "user", "content": summary})
+            skill_state["sent"] = set()
+            console.print(Panel(summary, title="🗜 Ringkasan sesi", border_style="cyan"))
+            console.print(
+                f"[dim]{before} pesan → 1 ringkasan. Fakta terkunci dan daftar tugas tetap "
+                f"utuh; detail hasil tool dibuang.[/dim]"
+            )
+            continue
+
+        if low == "/context":
+            stats = agent.last_stats or {}
+            window = getattr(llm_provider, "context_window", 0)
+            used = stats.get("context_used", 0)
+            budget = stats.get("context_budget", 0)
+            console.print(
+                f"[dim]Window model aktif : {window} token ({active_model()})\n"
+                f"Anggaran riwayat   : {budget} token\n"
+                f"Terpakai giliran ini: {used} token"
+                + (f" ({used / budget * 100:.0f}% anggaran)" if budget else "") + "\n"
+                f"Dipangkas          : {stats.get('context_trimmed', 0)} unit\n"
+                f"Fakta terkunci     : {len(todo_state.facts)}[/dim]"
+            )
+            if budget and used > budget * 0.85:
+                console.print("[yellow]Riwayat mendekati batas — pertimbangkan /compact.[/yellow]")
+            continue
+
         if low == "/todo":
             console.print(Panel(todo_state.render(), title="📋 Task", border_style="cyan"))
+            if todo_state.facts:
+                console.print(Panel(todo_state.render_facts(),
+                                    title="📌 Fakta terkunci", border_style="green"))
             continue
         if low == "/cost":
             stats = agent.last_stats or {}
