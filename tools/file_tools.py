@@ -335,12 +335,35 @@ def syntax_warning(abs_path: str, content: str, old_content: str | None = None) 
 
     if not fresh:
         return ""
-    listing = "\n".join(f"  - {f}" for f in fresh[:6])
-    return (
-        f"\n\n⚠️ Sintaks file ini valid, tetapi edit ini memunculkan pola yang biasanya bug:\n"
-        f"{listing}\n"
-        f"Periksa apakah itu memang yang Anda maksud; kalau tidak, perbaiki sekarang."
-    )
+
+    # Temuan pasti-bug dipisahkan dari catatan gaya, dan dinyatakan sebagai kerusakan
+    # yang harus diperbaiki SEKARANG. Menyampaikan keduanya dengan kalimat yang sama
+    # ("periksa apakah itu memang maksud Anda") membuat kerusakan nyata terbaca seperti
+    # preferensi, dan itu persis yang membuat agent melanjutkan ke langkah berikutnya
+    # di atas file yang sudah rusak.
+    from tools.syntax_check import CERTAIN_MARK
+
+    certain = [f for f in fresh if CERTAIN_MARK in f]
+    notes = [f for f in fresh if CERTAIN_MARK not in f]
+    parts = []
+    if certain:
+        parts.append(
+            "\n\n⛔ EDIT INI MEMBUAT BUG BARU (sintaksnya sah, jadi tidak akan tertangkap "
+            "pemeriksaan sintaks):"
+        )
+        parts.extend(f"  - {f}" for f in certain[:6])
+        parts.append(
+            "Perbaiki ini lebih dulu, sebelum mengedit file lain atau menjalankan apa pun. "
+            "Kalau perubahan terakhir yang menyebabkannya, kembalikan bagian itu dan terapkan "
+            "ulang dengan benar."
+        )
+    if notes:
+        parts.append(
+            "\n\n⚠️ Sintaks file ini valid, tetapi edit ini memunculkan pola yang biasanya bug:"
+        )
+        parts.extend(f"  - {f}" for f in notes[:6])
+        parts.append("Periksa apakah itu memang yang Anda maksud; kalau tidak, perbaiki sekarang.")
+    return "\n".join(parts)
 
 
 def _numbered(content_lines: list[str], start: int, end: int) -> str:

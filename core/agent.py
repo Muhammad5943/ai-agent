@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 from core.config import parse_text_tool_call
 from core.context import ContextManager, count_tokens
@@ -18,6 +19,72 @@ MIN_HISTORY_BUDGET_TOKENS = 3_000
 # Tool yang mengubah kode, dan tool yang membuktikan perubahan itu tidak merusak apa pun.
 MUTATING_TOOLS = {"edit_file", "write_file"}
 VERIFYING_TOOLS = {"code_check", "run_tests"}
+
+# Perintah terminal yang hanya MELIHAT keadaan. Menjalankannya dengan sukses tidak
+# membuktikan apa pun tentang kode yang baru diubah, jadi tidak boleh dihitung sebagai
+# verifikasi — kalau dihitung, `ls` sudah cukup untuk melewati gerbang di blok E.
+_INSPECTION_CMD = re.compile(
+    r"^\s*(?:sudo\s+)?(ls|ll|cat|pwd|echo|head|tail|wc|which|whoami|env|printenv|"
+    r"find|grep|rg|sed|awk|tree|du|df|date|stat|file|"
+    r"git\s+(?:status|diff|log|show|branch|remote|blame))\b"
+)
+
+# Penanda bahwa sebuah hasil verifikasi berkata GAGAL. Membedakan "verifikasi
+# dijalankan" dari "verifikasi LULUS" adalah inti gerbang di blok E: sebelum ini
+# `code_check` yang melaporkan sintaks rusak tetap dihitung sebagai bukti, sehingga
+# agent justru boleh menyatakan pekerjaan selesai pada saat pemeriksaannya sendiri
+# berkata kodenya rusak. Itu bukan gerbang yang bocor sedikit — itu gerbang yang
+# menyetujui persis kasus yang harus dicegahnya.
+_VERIFY_FAIL_MARKERS = (
+    "SINTAKS RUSAK",
+    "[BUG]",
+    "REGRESI YANG TERDETEKSI",
+    "TIDAK BISA di-parse",
+    "test GAGAL",
+    "Hasil test: GAGAL",
+)
+
+
+def verification_outcome(tool_name: str, result: str, tool_args: dict | None = None) -> str | None:
+    """
+    Membaca PUTUSAN sebuah hasil verifikasi: 'pass', 'fail', atau None (bukan verifikasi).
+
+    Isi hasil tool sengaja dibaca dengan penanda tekstual, bukan exit code terstruktur,
+    karena itulah bentuk yang benar-benar dilihat model — dan kalau penandanya berubah,
+    yang harus ikut berubah adalah tempat ini, bukan interpretasi model.
+    """
+    if not isinstance(result, str):
+        return None
+    if result.startswith(("Error", "Ditolak")):
+        return "fail" if tool_name in VERIFYING_TOOLS else None
+
+    if tool_name == "code_check":
+        if any(m in result for m in _VERIFY_FAIL_MARKERS):
+            return "fail"
+        return "pass"
+
+    if tool_name == "run_tests":
+        low = result.lower()
+        if "semua test lulus" in low or "hasil test: lulus" in low:
+            return "pass"
+        if "tidak ada test yang dijalankan" in low:
+            return None          # tidak lulus, tidak gagal — belum membuktikan apa pun
+        if "gagal" in low or "failed" in low or "error" in low:
+            return "fail"
+        return "pass"
+
+    if tool_name == "run_terminal_command":
+        command = str((tool_args or {}).get("command") or "")
+        if _INSPECTION_CMD.match(command):
+            return None
+        if result.startswith("Exit Code: 0"):
+            return "pass"
+        if result.startswith("Exit Code:"):
+            return "fail"
+        return None
+
+    return None
+
 
 # Kata yang menandakan agent mengklaim pekerjaan selesai. Dipakai gerbang verifikasi:
 # klaim tanpa bukti eksekusi adalah kebiasaan yang paling merusak kepercayaan.
@@ -106,6 +173,20 @@ ARG_ALIASES = {
     "function": "target",
     "function_name": "target",
 }
+
+
+def _first_lines(text: str, limit: int = 6) -> str:
+    """Beberapa baris paling informatif dari hasil verifikasi yang gagal."""
+    if not isinstance(text, str):
+        return ""
+    interesting = [
+        ln.strip() for ln in text.splitlines()
+        if ln.strip() and any(
+            mark in ln for mark in ("✗", "[BUG]", "SINTAKS RUSAK", "GAGAL", "Exit Code:", "Error")
+        )
+    ]
+    chosen = interesting or [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return " | ".join(chosen[:limit])[:600]
 
 
 def _looks_like_tool_call(text: str) -> bool:
@@ -507,8 +588,11 @@ class CodingAgent:
             # tool dibuang dari context kita tahu pemanggilan MANA yang harus
             # diizinkan lagi. 'evicted' berisi signature yang izinnya sudah dipulihkan.
             "sig_by_id": {}, "evicted": set(),
-            # Dipakai gerbang verifikasi (blok E).
-            "mutated": False, "verified": False,
+            # Dipakai gerbang verifikasi (blok E). 'verify_fail' menyimpan ringkasan
+            # verifikasi terakhir yang GAGAL — dibedakan dari "belum diverifikasi"
+            # karena dorongan yang tepat untuk keduanya berbeda: yang satu perlu
+            # menjalankan pemeriksaan, yang satu perlu memperbaiki temuan.
+            "mutated": False, "verified": False, "verify_fail": "",
         }
         tools_used: list[str] = []
         iteration = 0
@@ -688,23 +772,53 @@ class CodingAgent:
             # "sudah diperbaiki" berdasarkan RENCANA, bukan berdasarkan hasil tool
             # yang benar-benar sukses. Dorongan dibatasi sekali per giliran supaya
             # tidak berubah jadi loop bila model memang tidak sanggup memverifikasi.
+            # Dua keadaan yang berbeda dan butuh dorongan berbeda:
+            #   (a) belum ada verifikasi sama sekali    -> jalankan pemeriksaannya;
+            #   (b) verifikasi sudah dijalankan dan GAGAL -> perbaiki temuannya.
+            # Keadaan (b) dulu tidak terdeteksi: `guard["verified"]` diset hanya karena
+            # tool-nya sukses dijalankan, tanpa membaca putusannya, sehingga `code_check`
+            # yang melaporkan sintaks rusak justru MENGIZINKAN klaim "sudah selesai".
+            #
+            # Giliran yang berakhir tepat setelah mengubah kode juga ikut dijaga, bukan
+            # hanya yang memakai kata "sudah selesai": model sering menutup dengan
+            # deskripsi perubahan tanpa kata klaim apa pun, dan efeknya ke user sama —
+            # kode berubah tanpa satu pun bukti.
+            claims = self._claims_done(full_response)
+            gate_limit = 2 if claims else 1
             if (
-                guard.get("mutated") and not guard.get("verified")
-                and unverified_nudges < 1
-                and self._claims_done(full_response)
+                guard.get("mutated")
+                and (not guard.get("verified") or guard.get("verify_fail"))
+                and unverified_nudges < gate_limit
                 and self.tool_registry.get("code_check")
             ):
                 unverified_nudges += 1
                 assistant_msg = {"role": "assistant", "content": full_response}
                 api_messages.append(assistant_msg)
                 new_history.append(assistant_msg)
-                api_messages.append({"role": "user", "content": (
-                    "[SISTEM] Anda menyatakan pekerjaan selesai, tetapi belum ada verifikasi "
-                    "yang lulus di giliran ini — file sudah diubah tanpa satu pun pemeriksaan. "
-                    "Jalankan `code_check` pada file yang Anda ubah (atau `run_tests` bila proyek "
-                    "punya test), lalu laporkan hasil SEBENARNYA. Kalau verifikasinya gagal, "
-                    "katakan gagal beserta pesan errornya — jangan diperhalus."
-                )})
+
+                fail_note = guard.get("verify_fail") or ""
+                if fail_note:
+                    nudge = (
+                        f"[SISTEM] Verifikasi terakhir di giliran ini GAGAL, jadi perubahan Anda "
+                        f"belum terbukti benar — dan kalau temuannya soal regresi, perubahan itu "
+                        f"justru merusak kode lain.\n"
+                        f"Temuan: {fail_note}\n"
+                        f"Perbaiki temuan itu lebih dulu, lalu jalankan ulang pemeriksaan yang sama "
+                        f"sampai LULUS. Kalau Anda menilai temuannya salah, katakan alasannya secara "
+                        f"spesifik ke user — jangan diam-diam mengabaikannya, dan jangan menyatakan "
+                        f"pekerjaan selesai selama temuan ini masih ada."
+                    )
+                else:
+                    nudge = (
+                        "[SISTEM] Anda mengubah file tetapi belum ada satu pun verifikasi yang lulus "
+                        "di giliran ini. Jalankan `code_check` pada file yang Anda ubah — selain "
+                        "sintaks dan linter, ia juga memeriksa apakah perubahan Anda memutus "
+                        "pemanggil di file LAIN (itu bug baru, dan paling sering terlewat). "
+                        "Kalau proyek punya test yang menyentuh file itu, jalankan `run_tests` "
+                        "dengan scope tersebut. Lalu laporkan hasil SEBENARNYA — kalau gagal, "
+                        "katakan gagal beserta pesan errornya, jangan diperhalus."
+                    )
+                api_messages.append({"role": "user", "content": nudge})
                 continue
 
             # --- F. Tidak ada tool call lagi: selesai ---
@@ -735,6 +849,12 @@ class CodingAgent:
             "context_budget": budget_tokens,
             "context_used": ctx.last_report.get("total", 0),
             "context_trimmed": ctx.last_report.get("dropped", 0) + ctx.last_report.get("summarized", 0),
+            # Keadaan bukti di akhir giliran. Dipakai lapisan CLI untuk memberi tahu user
+            # ketika kode berubah tanpa verifikasi yang lulus — informasi itu tidak boleh
+            # bergantung pada kejujuran model dalam menuliskan laporannya sendiri.
+            "mutated": bool(guard.get("mutated")),
+            "verified": bool(guard.get("verified")),
+            "verify_fail": guard.get("verify_fail") or "",
         }
         return new_history
 
@@ -790,8 +910,28 @@ class CodingAgent:
             # Perubahan baru membatalkan verifikasi sebelumnya: bukti yang sudah ada
             # berlaku untuk kode versi lama, bukan untuk yang barusan ditulis.
             guard["verified"] = False
-        elif tool_name in VERIFYING_TOOLS and not failed:
-            guard["verified"] = True
+            guard["verify_fail"] = ""
+            # Tool-nya sukses, tetapi umpan balik pasca-tulis bisa berkata file itu
+            # sekarang rusak. Itu kegagalan verifikasi, bukan catatan tambahan —
+            # tanpa mencatatnya, agent boleh menyatakan selesai atas file yang
+            # bahkan tidak bisa di-parse.
+            if isinstance(result, str) and (
+                "TIDAK BISA di-parse" in result or "[BUG]" in result
+            ):
+                guard["verify_fail"] = (
+                    f"'{tool_name}' berhasil menulis, tetapi pemeriksaan otomatis setelah "
+                    f"penulisan menemukan kerusakan di file itu."
+                )
+        else:
+            outcome = verification_outcome(tool_name, result, tool_args)
+            if outcome == "pass":
+                guard["verified"] = True
+                guard["verify_fail"] = ""
+            elif outcome == "fail":
+                # Verifikasi yang GAGAL bukan bukti — dan yang lebih penting, ia
+                # tidak boleh menghapus fakta bahwa belum ada bukti sama sekali.
+                guard["verified"] = False
+                guard["verify_fail"] = _first_lines(result)
 
         if on_tool_end:
             on_tool_end(tool_name, result)

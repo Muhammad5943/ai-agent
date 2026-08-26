@@ -23,8 +23,11 @@ from tools.code_context import (
     render_lines,
 )
 from tools.file_tools import resolve_path
+from tools.regression_check import changed_line_ranges, is_git_repo, regression_report, related_tests
 from tools.syntax_check import (
+    CERTAIN_MARK,
     CHECKABLE_EXT,
+    certain_findings,
     check_file,
     external_linter,
     python_pattern_findings,
@@ -179,6 +182,11 @@ class Frame:
         self.func = func or "?"
         self.raw = raw
         self.abs_path: str = ""
+        # True bila baris ini termasuk kode yang belum di-commit. Ini sinyal
+        # lokalisasi terkuat yang ada: kalau sebuah error muncul di baris yang baru
+        # diubah, hipotesis "perubahan itu penyebabnya" jauh lebih mungkin benar
+        # daripada hipotesis apa pun yang diturunkan dari jenis exception-nya.
+        self.recent = False
 
     @property
     def in_project(self) -> bool:
@@ -264,6 +272,32 @@ def _resolve_frame_path(workspace: str, frame: Frame, basename_index: dict[str, 
     hits = basename_index.get(os.path.basename(raw)) or []
     if len(hits) == 1:
         frame.abs_path = hits[0]
+
+
+def _mark_recent_frames(workspace: str, frames: list[Frame]) -> int:
+    """
+    Menandai frame yang barisnya termasuk perubahan yang belum di-commit.
+
+    Rentang diambil sekali per file (satu pemanggilan git per file), dan toleransi
+    2 baris dipakai karena penambahan/penghapusan menggeser nomor baris di sekitar
+    hunk tanpa benar-benar mengubah baris itu.
+    """
+    if not is_git_repo(workspace):
+        return 0
+    cache: dict[str, list[tuple[int, int]]] = {}
+    marked = 0
+    for frame in frames:
+        if not frame.in_project:
+            continue
+        rel = os.path.relpath(frame.abs_path, workspace)
+        if rel not in cache:
+            cache[rel] = changed_line_ranges(workspace, rel)
+        for lo, hi in cache[rel]:
+            if lo - 2 <= frame.line <= hi + 2:
+                frame.recent = True
+                marked += 1
+                break
+    return marked
 
 
 def _basename_index(workspace: str) -> dict[str, list[str]]:
@@ -358,15 +392,58 @@ class AnalyzeTracebackTool(BaseTool):
                 f"(sisanya library/stdlib — jangan diubah)"
             )
 
+            try:
+                n_recent = _mark_recent_frames(workspace, project_frames)
+            except Exception:
+                n_recent = 0
+
             parts.append("")
             parts.append("--- URUTAN PANGGILAN (atas = terluar, bawah = tempat error dilempar) ---")
             for f in ordered:
                 tag = "  " if f.in_project else "· "
                 shown = os.path.relpath(f.abs_path, workspace) if f.in_project else f.raw_path
-                parts.append(f"{tag}{shown}:{f.line}  in {f.func}")
+                mark = "   ← BARIS INI BARU DIUBAH (belum di-commit)" if f.recent else ""
+                parts.append(f"{tag}{shown}:{f.line}  in {f.func}{mark}")
+
+            # Tersangka utama, dinyatakan eksplisit. Model kecil cenderung berhenti di
+            # frame TERAKHIR (yang sering ada di library) atau di frame pertama yang
+            # kebetulan dibacanya; menyebutkan satu titik awal yang konkret memotong
+            # beberapa putaran eksplorasi yang tidak perlu.
+            suspects = [f for f in project_frames if f.recent]
+            if suspects:
+                target = suspects[-1]
+                rel = os.path.relpath(target.abs_path, workspace)
+                parts.append("")
+                parts.append(
+                    f"TERSANGKA UTAMA: {rel}:{target.line} (in {target.func}) — frame kode "
+                    f"proyek terdalam yang barisnya BARU DIUBAH dan belum di-commit. "
+                    f"Mulai dari sini: bandingkan dengan versi sebelumnya "
+                    f"(`git diff -- {rel}`) sebelum menduga penyebab lain. "
+                    f"Error yang muncul tepat di kode yang baru diubah hampir selalu "
+                    f"disebabkan perubahan itu, bukan oleh bug lama."
+                )
+            elif project_frames:
+                target = project_frames[-1]
+                rel = os.path.relpath(target.abs_path, workspace)
+                extra = ""
+                if n_recent == 0 and is_git_repo(workspace):
+                    extra = (" Tidak ada frame yang menyentuh perubahan yang belum di-commit, "
+                             "jadi ini kemungkinan bug lama atau dipicu data/kondisi baru — "
+                             "bukan akibat edit terakhir.")
+                parts.append("")
+                parts.append(
+                    f"TERSANGKA UTAMA: {rel}:{target.line} (in {target.func}) — frame kode "
+                    f"proyek TERDALAM, yaitu baris milik proyek terakhir yang dieksekusi "
+                    f"sebelum error dilempar.{extra}"
+                )
 
             # Frame proyek terdalam ditampilkan lengkap: di sanalah kerja dimulai.
+            # Frame yang baru diubah selalu ikut ditampilkan meski tidak termasuk
+            # yang terdalam — di situlah penyebabnya paling sering berada.
             to_expand = project_frames[-expand:]
+            for f in reversed(project_frames):
+                if f.recent and f not in to_expand and len(to_expand) < expand + 2:
+                    to_expand.insert(0, f)
             if to_expand:
                 parts.append("")
                 parts.append(
@@ -394,9 +471,18 @@ class AnalyzeTracebackTool(BaseTool):
 
         parts.append("")
         parts.append(
-            "LANGKAH BERIKUTNYA: pastikan dulu hipotesis mana yang benar dengan membaca kode "
-            "(code_context pada fungsi yang dicurigai, grep pada pemanggilnya), baru ubah kode. "
-            "Setelah memperbaiki, jalankan ulang perintah yang menghasilkan error ini sebagai bukti."
+            "LANGKAH BERIKUTNYA (urut, jangan dilompati):\n"
+            "1. BUKTIKAN, jangan menebak: buka fungsi tersangka dengan code_context, lalu "
+            "tunjukkan baris mana yang menghasilkan nilai/kondisi yang memicu error ini. "
+            "Kalau Anda belum bisa menunjuk barisnya, hipotesis Anda belum terbukti.\n"
+            "2. Perbaiki PENYEBABNYA, bukan tempat error muncul. Menambahkan `if x is None: "
+            "return` di lokasi error hanya memindahkan gejalanya ke tempat lain dan "
+            "menyembunyikan bug aslinya.\n"
+            "3. Jalankan ULANG perintah yang menghasilkan error ini — itu satu-satunya bukti "
+            "bahwa perbaikan Anda bekerja. Traceback yang hilang bukan hasil yang bisa "
+            "diasumsikan.\n"
+            "4. Jalankan code_check pada file yang Anda ubah. Perbaikan yang membuat error ini "
+            "hilang tapi memutus pemanggil di file lain bukan perbaikan."
         )
         return truncate_output("\n".join(parts), limit=26000)
 
@@ -535,6 +621,8 @@ class CodeCheckTool(BaseTool):
         parts = [f"HASIL CODE CHECK — {source_note}", ""]
         problems = 0
         checked = 0
+        certain_total = 0
+        checked_rel: list[str] = []
         skipped: list[str] = []
 
         for rel in requested:
@@ -554,6 +642,7 @@ class CodeCheckTool(BaseTool):
 
             checked += 1
             display = os.path.relpath(abs_path, workspace)
+            checked_rel.append(display)
             syntax = check_file(abs_path)
             if syntax:
                 problems += 1
@@ -562,6 +651,7 @@ class CodeCheckTool(BaseTool):
                 parts.append("")
                 continue
 
+            bugs: list[str] = []
             notes: list[str] = []
             if include_lint:
                 lint = external_linter(abs_path)
@@ -572,18 +662,36 @@ class CodeCheckTool(BaseTool):
                         "    " + ln.replace(abs_path, display)
                         for ln in output.splitlines()[:25]
                     )
-                elif ext in PYTHON_EXT:
-                    source = None
+                # Pemeriksaan pola dijalankan SELALU, bukan hanya saat linter tidak ada.
+                # Linter eksternal tidak menangkap kelas bug yang justru paling sering
+                # dibuat agent saat mengedit: definisi ganda di dalam kelas, `return`
+                # yang masuk ke dalam loop, handler except yang tertutup handler di
+                # atasnya, dan fungsi yang mengembalikan None secara implisit.
+                if ext in PYTHON_EXT:
                     try:
                         with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
                             source = f.read()
                     except OSError:
                         source = None
                     if source is not None:
-                        for finding in python_pattern_findings(source)[:15]:
-                            notes.append(f"    {finding}")
+                        findings = python_pattern_findings(source)
+                        bugs = [f"    {f}" for f in certain_findings(findings)[:8]]
+                        notes.extend(
+                            f"    {f}" for f in findings
+                            if CERTAIN_MARK not in f
+                        )
+                        del notes[25:]
 
-            if notes:
+            if bugs:
+                problems += 1
+                certain_total += len(bugs)
+                parts.append(f"✗ {display} — sintaks OK tapi ADA BUG:")
+                parts.extend(bugs)
+                if notes:
+                    parts.append("  catatan lain:")
+                    parts.extend(notes)
+                parts.append("")
+            elif notes:
                 problems += 1
                 parts.append(f"⚠ {display} — sintaks OK, ada catatan:")
                 parts.extend(notes)
@@ -595,16 +703,47 @@ class CodeCheckTool(BaseTool):
             parts.append("")
             parts.append("Dilewati: " + "; ".join(skipped[:10]))
 
+        # Regresi lintas file: satu-satunya bagian pemeriksaan yang melihat DAMPAK
+        # perubahan, bukan isi file yang diubah. Di sinilah "sudah bersih" paling
+        # sering ternyata salah.
+        regression = ""
+        try:
+            regression = regression_report(workspace, checked_rel)
+        except Exception as e:
+            regression = f"\n[Pemeriksaan regresi tidak bisa dijalankan: {type(e).__name__}: {e}]"
+        if regression:
+            parts.append(regression)
+
         parts.append("")
-        if problems == 0:
+        if problems == 0 and not regression:
             parts.append(
-                f"Ringkasan: {checked} file diperiksa, semua bersih. "
-                f"Catatan: ini hanya cek statis — tetap jalankan test/perintah nyata sebagai bukti."
+                f"Ringkasan: {checked} file diperiksa, semua bersih, dan tidak ada pemakaian "
+                f"di file lain yang rusak karena perubahan ini. "
+                f"Catatan: ini masih cek statis — jalankan test/perintah nyata sebagai bukti."
             )
         else:
+            head = f"Ringkasan: {checked} file diperiksa, {problems} bermasalah"
+            if certain_total:
+                head += f", {certain_total} temuan yang hampir pasti bug"
+            if regression:
+                head += ", DAN ada pemakaian di file lain yang rusak"
+            parts.append(head + ".")
             parts.append(
-                f"Ringkasan: {checked} file diperiksa, {problems} bermasalah. "
-                f"Perbaiki yang bertanda ✗ (sintaks rusak) lebih dulu — file itu tidak bisa dijalankan. "
-                f"Catatan ⚠ adalah petunjuk, nilai sendiri relevansinya."
+                "Urutan penanganan: (1) ✗ SINTAKS RUSAK — file itu tidak bisa dijalankan sama "
+                "sekali; (2) temuan bertanda [BUG] dan regresi lintas file — itu kerusakan nyata, "
+                f"bukan saran gaya; (3) catatan ⚠ — petunjuk, nilai sendiri relevansinya. "
+                "JANGAN menyatakan pekerjaan selesai selama masih ada butir (1) atau (2)."
+            )
+
+        tests = []
+        try:
+            tests = related_tests(workspace, checked_rel)
+        except Exception:
+            tests = []
+        if tests:
+            parts.append(
+                "Test yang menyentuh file-file ini (scope tercepat untuk membuktikan perbaikan): "
+                + ", ".join(tests)
+                + f". Jalankan: run_tests(scope='{tests[0]}')."
             )
         return truncate_output("\n".join(parts), limit=20000)

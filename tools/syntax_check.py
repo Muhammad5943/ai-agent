@@ -12,6 +12,7 @@ tanpa risiko circular import.
 """
 
 import ast
+import builtins
 import json
 import os
 import shutil
@@ -140,6 +141,52 @@ def check_file(abs_path: str, source: str | None = None) -> str | None:
 # Bukan pengganti linter sungguhan, tetapi menangkap bug yang benar-benar sering
 # muncul di kode hasil generate model dan tetap jalan tanpa ruff/flake8 terpasang.
 
+# Penanda temuan yang HAMPIR PASTI bug (bukan sekadar gaya penulisan): nama yang tidak
+# terdefinisi, definisi ganda, kode mati. Dipakai `code_check` untuk membedakan mana yang
+# wajib diperbaiki sekarang dari mana yang cuma catatan.
+CERTAIN_MARK = "[BUG]"
+
+
+def _body_lists(tree: ast.AST):
+    """Semua daftar statement yang membentuk satu scope/blok, beserta node induknya."""
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            body = getattr(node, field, None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.stmt):
+                yield node, body
+
+
+def _always_exits(body: list) -> bool:
+    """True bila blok ini PASTI keluar (return/raise) di semua cabangnya."""
+    if not body:
+        return False
+    last = body[-1]
+    if isinstance(last, (ast.Return, ast.Raise)):
+        return True
+    if isinstance(last, ast.If):
+        return bool(last.orelse) and _always_exits(last.body) and _always_exits(last.orelse)
+    if isinstance(last, ast.With) or isinstance(last, ast.AsyncWith):
+        return _always_exits(last.body)
+    if isinstance(last, ast.Try):
+        if last.finalbody and _always_exits(last.finalbody):
+            return True
+        handlers_exit = all(_always_exits(h.body) for h in last.handlers)
+        body_exit = _always_exits(last.orelse or last.body)
+        return bool(last.handlers) and handlers_exit and body_exit
+    if isinstance(last, ast.While):
+        # `while True:` tanpa break tidak pernah jatuh ke bawah.
+        const_true = isinstance(last.test, ast.Constant) and bool(last.test.value)
+        has_break = any(isinstance(n, ast.Break) for n in ast.walk(last))
+        return const_true and not has_break
+    if isinstance(last, ast.Match):
+        wildcard = any(
+            isinstance(c.pattern, ast.MatchAs) and c.pattern.pattern is None and c.guard is None
+            for c in last.cases
+        )
+        return wildcard and all(_always_exits(c.body) for c in last.cases)
+    return False
+
+
 class _PatternVisitor(ast.NodeVisitor):
     def __init__(self):
         self.findings: list[tuple[int, str]] = []
@@ -176,6 +223,11 @@ class _PatternVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node):
+        # `from __future__ import annotations` memang tidak pernah dirujuk sebagai nama —
+        # ia mengubah perilaku compiler. Melaporkannya sebagai import tak terpakai
+        # menuntun agent menghapusnya, dan itu memutus semua anotasi forward reference.
+        if node.module == "__future__":
+            return
         if self._depth == 0 and not any(a.name == "*" for a in node.names):
             self._record_import(node, node.names)
         self.generic_visit(node)
@@ -219,7 +271,13 @@ class _PatternVisitor(ast.NodeVisitor):
         "ambil elemen pertama" (`for x in xs: return x`) tidak ikut dilaporkan.
         """
         body = node.body
-        if len(body) >= 2 and isinstance(body[-1], ast.Return):
+        # Loop yang memakai `continue` sebagai penyaring adalah idiom "ambil yang
+        # pertama cocok" (`for x in xs: if not match: continue; ...; return x`), dan
+        # di situ `return` di akhir badan loop memang benar. Tanpa pengecualian ini
+        # pemeriksaan menuduh idiom yang sah, dan tuduhan palsu membuat agent belajar
+        # mengabaikan seluruh laporan.
+        has_continue = any(isinstance(n, ast.Continue) for n in ast.walk(node))
+        if not has_continue and len(body) >= 2 and isinstance(body[-1], ast.Return):
             self.findings.append((
                 body[-1].lineno,
                 f"`return` ini berada DI DALAM loop baris {node.lineno} tanpa syarat, jadi loop "
@@ -296,6 +354,24 @@ def python_pattern_findings(source: str) -> list[str]:
     visitor.visit(tree)
 
     findings = list(visitor.findings)
+
+    # Pemeriksaan lintas-scope: dijalankan di luar visitor karena butuh melihat
+    # SELURUH file sekaligus (nama yang diikat di scope lain, urutan statement dalam
+    # satu blok), bukan satu node pada satu waktu.
+    for detector in (
+        undefined_name_findings,
+        duplicate_def_findings,
+        unreachable_findings,
+        except_order_findings,
+        implicit_none_findings,
+        self_assign_findings,
+    ):
+        try:
+            findings.extend(detector(tree))
+        except RecursionError:
+            # File dengan ekspresi sangat bersarang: satu pemeriksaan yang gagal tidak
+            # boleh menghilangkan hasil pemeriksaan lainnya.
+            continue
     # Modul re-export (mis. paket `__init__.py`) mengimpor nama justru untuk diteruskan;
     # tanpa pengecualian ini setiap re-export dilaporkan sebagai import tak terpakai.
     used = visitor.used_names | _exported_names(tree)
@@ -312,8 +388,17 @@ def python_pattern_findings(source: str) -> list[str]:
         return 1 <= lineno <= len(lines) and "noqa" in lines[lineno - 1].lower()
 
     findings = [f for f in findings if not suppressed(f[0])]
-    findings.sort(key=lambda item: item[0])
-    return [f"baris {lineno}: {msg}" for lineno, msg in findings]
+    # Temuan yang hampir pasti bug ditaruh di atas: pemanggil membatasi jumlah baris
+    # yang ditampilkan, dan yang paling mahal untuk dilewatkan harus lolos batas itu.
+    findings.sort(key=lambda item: (CERTAIN_MARK not in item[1], item[0]))
+    emitted: set[tuple[int, str]] = set()
+    out: list[str] = []
+    for lineno, msg in findings:
+        if (lineno, msg) in emitted:
+            continue
+        emitted.add((lineno, msg))
+        out.append(f"baris {lineno}: {msg}")
+    return out
 
 
 def external_linter(abs_path: str) -> tuple[str, str] | None:
@@ -343,3 +428,300 @@ def external_linter(abs_path: str) -> tuple[str, str] | None:
         if out:
             return name, out[:4000]
     return None
+
+
+# --------------------------------------------------- deteksi bug lintas-scope
+#
+# Empat kelas bug di bawah adalah yang paling sering DIBUAT oleh agent saat mengedit
+# kode — bukan yang paling sering ada di kode manusia. Semuanya lolos dari `compile()`
+# (sintaksnya sah) dan tidak terdeteksi tanpa linter eksternal, jadi tanpa pemeriksaan
+# ini kerusakan baru muncul sebagai traceback beberapa langkah kemudian, saat jejaknya
+# sudah tertimbun edit lain.
+
+_MODULE_DUNDERS = {
+    "__file__", "__name__", "__doc__", "__all__", "__package__", "__spec__",
+    "__loader__", "__builtins__", "__debug__", "__path__", "__class__",
+    "__annotations__", "__dict__", "__module__", "__qualname__",
+}
+
+
+def _annotation_node_ids(tree: ast.AST) -> set[int]:
+    """
+    Id node yang berada di dalam anotasi tipe.
+
+    Anotasi dilewati saat mencari nama tak terdefinisi: forward reference
+    (`def f() -> "Node"`) dan `from __future__ import annotations` membuat nama di
+    situ sah walau belum ada saat file dijalankan.
+    """
+    ids: set[int] = set()
+    roots: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign) and node.annotation is not None:
+            roots.append(node.annotation)
+        elif isinstance(node, ast.arg) and node.annotation is not None:
+            roots.append(node.annotation)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.returns is not None:
+            roots.append(node.returns)
+    for root in roots:
+        for sub in ast.walk(root):
+            ids.add(id(sub))
+    return ids
+
+
+def _collect_bound(node: ast.AST, bound: set[str]) -> None:
+    """Semua nama yang PERNAH diikat di file ini, di scope mana pun."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        bound.add(node.name)
+        args = node.args
+        for a in (list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)):
+            bound.add(a.arg)
+        if args.vararg:
+            bound.add(args.vararg.arg)
+        if args.kwarg:
+            bound.add(args.kwarg.arg)
+    elif isinstance(node, ast.Lambda):
+        args = node.args
+        for a in (list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs)):
+            bound.add(a.arg)
+        if args.vararg:
+            bound.add(args.vararg.arg)
+        if args.kwarg:
+            bound.add(args.kwarg.arg)
+    elif isinstance(node, ast.ClassDef):
+        bound.add(node.name)
+    elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        for alias in node.names:
+            bound.add(alias.asname or alias.name.split(".")[0])
+    elif isinstance(node, (ast.Global, ast.Nonlocal)):
+        bound.update(node.names)
+    elif isinstance(node, ast.ExceptHandler) and node.name:
+        bound.add(node.name)
+    elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        bound.add(node.id)
+    elif isinstance(node, ast.MatchAs) and node.name:
+        bound.add(node.name)
+    elif isinstance(node, ast.MatchStar) and node.name:
+        bound.add(node.name)
+    elif isinstance(node, ast.MatchMapping) and node.rest:
+        bound.add(node.rest)
+    elif hasattr(ast, "TypeAlias") and isinstance(node, getattr(ast, "TypeAlias")):
+        target = getattr(node, "name", None)
+        if isinstance(target, ast.Name):
+            bound.add(target.id)
+    for child in ast.iter_child_nodes(node):
+        _collect_bound(child, bound)
+
+
+def undefined_name_findings(tree: ast.Module) -> list[tuple[int, str]]:
+    """
+    Nama yang dipakai tetapi tidak pernah diikat di file ini dan bukan builtin.
+
+    Ini penangkap regresi paling langsung: import yang terhapus saat edit, fungsi
+    yang diganti nama tapi masih dipanggil dengan nama lama, dan salah tulis. Semua
+    memicu NameError saat baris itu dijalankan — sering kali baru berbulan-bulan
+    kemudian kalau barisnya jarang lewat.
+
+    Sengaja SANGAT konservatif: sebuah nama dianggap aman bila diikat di mana pun di
+    file ini (scope mana pun), dan file dengan `import *` dilewati seluruhnya — lebih
+    baik melewatkan bug daripada menuduh kode yang benar.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            return []
+        # globals()/locals() yang dipakai untuk menyuntik nama membuat analisis statis
+        # tidak bisa dipercaya lagi.
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id in {"exec", "eval"}:
+            return []
+
+    bound: set[str] = set()
+    _collect_bound(tree, bound)
+    safe = bound | set(dir(builtins)) | _MODULE_DUNDERS
+    skip_ids = _annotation_node_ids(tree)
+
+    seen: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+            continue
+        if id(node) in skip_ids or node.id in safe or node.id in seen:
+            continue
+        seen[node.id] = node.lineno
+
+    return [
+        (lineno, (
+            f"{CERTAIN_MARK} nama '{name}' dipakai tapi tidak pernah didefinisikan atau "
+            f"diimpor di file ini — baris ini akan memicu NameError saat dijalankan. "
+            f"Penyebab tersering: import yang terhapus saat edit, atau fungsi yang diganti "
+            f"nama sementara pemanggilnya belum ikut diganti."
+        ))
+        for name, lineno in sorted(seen.items(), key=lambda kv: kv[1])[:8]
+    ]
+
+
+_OVERLOAD_DECORATORS = {
+    "overload", "typing.overload", "property", "setter", "getter", "deleter",
+    "register", "singledispatch", "singledispatchmethod",
+}
+
+
+def _decorator_names(node: ast.AST) -> set[str]:
+    names: set[str] = set()
+    for dec in getattr(node, "decorator_list", []) or []:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, ast.Name):
+            names.add(target.id)
+        elif isinstance(target, ast.Attribute):
+            names.add(target.attr)
+    return names
+
+
+def duplicate_def_findings(tree: ast.Module) -> list[tuple[int, str]]:
+    """
+    Dua definisi dengan nama sama di scope yang sama: yang pertama mati begitu saja.
+
+    Bentuk paling sering: agent menambahkan kembali method yang sudah ada karena
+    tidak membaca seluruh kelas lebih dulu. Kodenya jalan, tetapi salah satu versi —
+    biasanya yang benar — tidak pernah dipakai.
+    """
+    out: list[tuple[int, str]] = []
+    for parent, body in _body_lists(tree):
+        if not isinstance(parent, (ast.Module, ast.ClassDef, ast.FunctionDef,
+                                   ast.AsyncFunctionDef)):
+            continue
+        first: dict[str, int] = {}
+        for stmt in body:
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if _decorator_names(stmt) & _OVERLOAD_DECORATORS:
+                continue
+            if stmt.name in first:
+                where = f"kelas {parent.name}" if isinstance(parent, ast.ClassDef) else "file ini"
+                out.append((stmt.lineno, (
+                    f"{CERTAIN_MARK} '{stmt.name}' didefinisikan DUA KALI di {where} "
+                    f"(sebelumnya di baris {first[stmt.name]}). Definisi yang pertama "
+                    f"tertimpa dan tidak pernah dipakai — gabungkan keduanya, atau hapus "
+                    f"yang tidak dipakai. Pastikan dulu versi mana yang benar."
+                )))
+            else:
+                first[stmt.name] = stmt.lineno
+    return out
+
+
+def unreachable_findings(tree: ast.Module) -> list[tuple[int, str]]:
+    """Statement setelah return/raise/break/continue di blok yang sama: tidak pernah jalan."""
+    out: list[tuple[int, str]] = []
+    for _, body in _body_lists(tree):
+        for i, stmt in enumerate(body[:-1]):
+            if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                kind = type(stmt).__name__.lower()
+                out.append((body[i + 1].lineno, (
+                    f"{CERTAIN_MARK} kode di baris ini tidak pernah dieksekusi karena "
+                    f"`{kind}` di baris {stmt.lineno} sudah keluar dari blok. Kalau ini "
+                    f"perbaikan yang baru Anda tambahkan, letaknya salah — pindahkan ke "
+                    f"ATAS `{kind}` itu, atau kurangi/ tambah indentasinya."
+                )))
+                break
+    return out
+
+
+def implicit_none_findings(tree: ast.Module) -> list[tuple[int, str]]:
+    """
+    Fungsi yang di satu jalur mengembalikan nilai dan di jalur lain None secara implisit.
+
+    Inilah pabrik `AttributeError: 'NoneType' object has no attribute ...` — errornya
+    muncul di tempat LAIN (di pemanggil), jauh dari sebabnya, sehingga paling mahal
+    dilacak. Hanya dilaporkan bila fungsinya memang punya `return <nilai>`, bukan
+    prosedur biasa.
+    """
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        returns = [
+            n for n in ast.walk(node)
+            if isinstance(n, ast.Return) and _owner_is(node, n)
+        ]
+        has_value = [r for r in returns if r.value is not None]
+        if not has_value:
+            continue
+        if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node)):
+            continue
+        bare = [r for r in returns if r.value is None]
+        falls_through = not _always_exits(node.body)
+        if not bare and not falls_through:
+            continue
+        cause = "ada `return` tanpa nilai" if bare else "eksekusi bisa jatuh sampai akhir fungsi"
+        out.append((node.lineno, (
+            f"'{node.name}()' mengembalikan nilai di satu jalur tapi None di jalur lain "
+            f"({cause}). Pemanggilnya akan kena AttributeError/TypeError di tempat yang jauh "
+            f"dari sini. Tentukan kontraknya: selalu mengembalikan nilai, melempar exception, "
+            f"atau nyatakan None sebagai hasil yang sah dan periksa di semua pemanggil."
+        )))
+    return out
+
+
+def _owner_is(func: ast.AST, target: ast.AST) -> bool:
+    """True bila `target` milik `func`, bukan milik fungsi bersarang di dalamnya."""
+    for child in ast.iter_child_nodes(func):
+        if child is target:
+            return True
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if _owner_is(child, target):
+            return True
+    return False
+
+
+_BROAD_EXCEPTIONS = {"Exception", "BaseException"}
+
+
+def except_order_findings(tree: ast.Module) -> list[tuple[int, str]]:
+    """`except Exception` di atas handler yang lebih spesifik: handler di bawahnya mati."""
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        for i, handler in enumerate(node.handlers[:-1]):
+            names = _exception_names(handler.type)
+            if names & _BROAD_EXCEPTIONS:
+                out.append((node.handlers[i + 1].lineno, (
+                    f"{CERTAIN_MARK} handler ini tidak pernah jalan: `except Exception` di "
+                    f"baris {handler.lineno} sudah menangkap semuanya lebih dulu. Urutkan dari "
+                    f"yang paling spesifik ke yang paling umum."
+                )))
+                break
+    return out
+
+
+def _exception_names(node) -> set[str]:
+    if node is None:
+        return set()
+    items = node.elts if isinstance(node, ast.Tuple) else [node]
+    out = set()
+    for item in items:
+        if isinstance(item, ast.Name):
+            out.add(item.id)
+        elif isinstance(item, ast.Attribute):
+            out.add(item.attr)
+    return out
+
+
+def self_assign_findings(tree: ast.Module) -> list[tuple[int, str]]:
+    """`x = x` — biasanya sisa edit yang setengah jalan, dan menutupi nilai yang hilang."""
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target, value = node.targets[0], node.value
+        if isinstance(target, ast.Name) and isinstance(value, ast.Name) \
+                and target.id == value.id:
+            out.append((node.lineno, (
+                f"`{target.id} = {target.id}` tidak melakukan apa pun — biasanya sisa edit "
+                f"yang belum selesai. Periksa nilai apa yang seharusnya di sisi kanan."
+            )))
+    return out
+
+
+def certain_findings(findings: list[str]) -> list[str]:
+    """Bagian dari temuan yang hampir pasti bug, bukan sekadar catatan gaya."""
+    return [f for f in findings if CERTAIN_MARK in f]

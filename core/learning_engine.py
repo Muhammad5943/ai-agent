@@ -337,6 +337,6 @@ class IntelligentAssistant:
 
 
 # Convenience function to initialize learning system
-def init_learning_system(memory_dir: str = ".agent_memory") -> LearnityMemory:
+def init_learning_system(memory_dir: str = ".agent_memory") -> LearningMemory:
     """Initialize learning memory system"""
-    return LearnityMemory(memory_dir)
+    return LearningMemory(memory_dir)

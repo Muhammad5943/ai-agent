@@ -76,10 +76,9 @@ def test_verification_gate_blocks_unverified_claim():
         history = agent.run(messages=[{"role": "user", "content": "tambahkan komentar"}],
                             model="stub", workspace_path=ws, max_iterations=10)
 
-        nudges = [m for m in history if "belum ada verifikasi" in str(m.get("content", ""))]
         # Dorongan disisipkan ke prompt, bukan ke riwayat balasan — cek di sisi provider.
         prompt_texts = [str(m.get("content", "")) for call in provider.calls for m in call]
-        assert any("belum ada verifikasi" in t for t in prompt_texts), \
+        assert any("belum ada satu pun verifikasi yang lulus" in t for t in prompt_texts), \
             "gerbang verifikasi tidak menahan klaim selesai tanpa bukti"
         assert "code_check" in agent.last_stats["tools_used"], \
             "agent tidak melanjutkan ke verifikasi setelah didorong"

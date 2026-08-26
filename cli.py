@@ -1034,6 +1034,30 @@ def main():
             f"~2x lebih cepat menulis. Ketik [bold]/models[/bold] untuk melihat mana yang muat.[/dim]"
         )
 
+    def report_verification() -> None:
+        """
+        Memberi tahu user ketika kode berubah tanpa verifikasi yang lulus.
+
+        Ini disengaja tidak bergantung pada laporan model: kebiasaan paling merusak
+        kepercayaan pada coding agent adalah menutup giliran dengan "sudah diperbaiki"
+        padahal tidak ada satu pun pemeriksaan yang lulus. Statusnya diambil dari
+        catatan eksekusi tool, jadi tidak bisa dilebih-lebihkan oleh model.
+        """
+        stats = agent.last_stats or {}
+        if not stats.get("mutated") or stats.get("verified"):
+            return
+        fail = str(stats.get("verify_fail") or "")
+        if fail:
+            console.print(
+                f"[yellow]⚠ Kode diubah, dan verifikasi terakhir GAGAL — perubahan ini "
+                f"belum terbukti benar.[/yellow]\n[dim]  {escape(fail[:300])}[/dim]"
+            )
+        else:
+            console.print(
+                "[yellow]⚠ Kode diubah tanpa verifikasi yang lulus di giliran ini.[/yellow]\n"
+                "[dim]  Minta 'jalankan code_check dan test' sebelum memakai perubahan ini.[/dim]"
+            )
+
     def run_turn() -> bool:
         """Menjalankan satu giliran agent. Return False bila dibatalkan user."""
         turn_stats["tools"] = 0
@@ -1088,6 +1112,7 @@ def main():
                 budget_warned[0] = True
                 console.print(f"[yellow]⚠ {agent.budget_warning}[/yellow]")
             report_speed()
+            report_verification()
             return True
         except KeyboardInterrupt:
             console.print("\n[yellow]⏹ Dihentikan. Riwayat sampai titik ini tetap tersimpan.[/yellow]")
