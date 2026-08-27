@@ -241,6 +241,113 @@ def test_pairing_intact_in_real_prompts():
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def test_plan_mode_menahan_penulisan_tanpa_bertanya():
+    """
+    Penolakan lapisan izin (plan mode) harus BENAR-BENAR menahan tool, dan alasannya
+    harus sampai ke model.
+
+    Ini yang membedakan plan mode dari sekadar hiasan: kalau ToolDenied tidak tertangkap
+    _dispatch, file tetap tertulis dan user baru tahu setelah git status.
+    """
+    from core.agent import ToolDenied
+    from core.permissions import MODES, Decision, evaluate
+
+    ws = _workspace()
+    try:
+        registry = get_default_registry(include_extras=False, include_delegate=False)
+
+        def read_only(name):
+            tool = registry.get(name)
+            return bool(tool) and not tool.mutates
+
+        for mode_id, harus_terbuat in (("plan", False), ("auto", True)):
+            target = f"baru_{mode_id}.py"
+            provider = StubProvider([
+                {"tool_calls": [{"id": "c1", "name": "write_file",
+                                 "arguments": {"relative_path": target, "content": "x = 1\n"}}]},
+                {"content": "selesai."},
+            ])
+            ditanya = []
+
+            def on_tool_start(name, tool_args, _mode=mode_id):
+                v = evaluate(MODES[_mode], name, tool_args,
+                             is_read_only=read_only, always_allow=set())
+                if v.decision is Decision.DENY:
+                    raise ToolDenied(f"Mode {_mode} aktif — '{name}' TIDAK dijalankan.")
+                if v.decision is Decision.ASK:
+                    ditanya.append(name)
+                return True
+
+            history = CodingAgent(provider, registry).run(
+                messages=[{"role": "user", "content": "buat file baru"}],
+                model="stub", workspace_path=ws, max_iterations=3,
+                on_tool_start=on_tool_start,
+            )
+            terbuat = os.path.exists(os.path.join(ws, target))
+            assert terbuat is harus_terbuat, (
+                f"mode {mode_id}: file terbuat={terbuat}, harusnya {harus_terbuat}"
+            )
+            assert not ditanya, f"mode {mode_id} tidak boleh menanyai user: {ditanya}"
+
+            if mode_id == "plan":
+                pesan_tool = [str(m.get("content", "")) for m in history
+                              if m.get("role") == "tool"]
+                assert pesan_tool, "model tidak menerima balasan tool sama sekali"
+                assert "TIDAK dijalankan" in pesan_tool[0], (
+                    f"alasan penolakan tidak sampai ke model: {pesan_tool[0][:120]}"
+                )
+        print("  ✓ plan mode menahan write_file tanpa bertanya; auto menulis tanpa konfirmasi")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_instruksi_plan_mode_sampai_ke_prompt():
+    """
+    Instruksi mode dikirim lewat `turn_extra`, dan harus benar-benar muncul di prompt —
+    tepat SEKALI masing-masing.
+
+    Dua kegagalan yang diuji di sini sama-sama tak terlihat sebagai error:
+      - larangan tidak sampai  -> model tidak tahu ia sedang merencanakan, lalu menabrak
+        penolakan berulang sampai loop guard memutus giliran;
+      - larangan terkirim tiap giliran -> ~200 token duplikat menumpuk permanen di
+        riwayat, karena turn_extra ikut tersimpan sebagai riwayat.
+    """
+    from core.permissions import MODES, ModeSession, PLAN_BLOCK, PLAN_REMINDER
+
+    ws = _workspace()
+    try:
+        sesi = ModeSession(MODES["plan"])
+        provider = StubProvider([{"content": "Rencananya: 1. ubah modul.py:2"}])
+        agent = CodingAgent(provider, get_default_registry(include_extras=False))
+        messages = []
+
+        # tiga giliran merencanakan, disetujui (/auto), lalu dua giliran melaksanakan
+        for langkah, pindah in (("plan-1", None), ("plan-2", None), ("plan-3", None),
+                                ("auto-1", "auto"), ("auto-2", None)):
+            if pindah:
+                sesi.switch(MODES[pindah])
+            messages.append({"role": "user", "content": f"permintaan {langkah}"})
+            extra = sesi.begin_turn()
+            messages.extend(agent.run(
+                messages=messages, model="stub", workspace_path=ws,
+                max_iterations=2, turn_extra=extra,
+            ))
+            prompt = "\n".join(str(m.get("content", "")) for m in provider.calls[-1])
+            if langkah == "plan-1":
+                assert PLAN_BLOCK in prompt, "larangan plan mode tidak sampai ke prompt"
+            if langkah == "auto-1":
+                assert "MODE BERUBAH" in prompt, "pembatalan tidak sampai ke prompt"
+                assert "TIDAK BERLAKU" in prompt, "pembatalan tidak eksplisit"
+
+        akhir = "\n".join(str(m.get("content", "")) for m in provider.calls[-1])
+        assert akhir.count(PLAN_BLOCK.splitlines()[0]) == 1, "larangan terkirim >1x"
+        assert akhir.count(PLAN_REMINDER[:40]) == 2, "pengingat tidak sesuai jumlah giliran"
+        assert akhir.count("=== MODE BERUBAH") == 1, "pembatalan terkirim >1x"
+        print("  ✓ larangan 1x, pengingat 2x, pembatalan 1x — semuanya tiba di prompt")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
 TESTS = [
     test_verification_gate_blocks_unverified_claim,
     test_verification_gate_fires_only_once,
@@ -250,6 +357,8 @@ TESTS = [
     test_status_board_contains_goal_and_facts,
     test_history_never_exceeds_window,
     test_pairing_intact_in_real_prompts,
+    test_plan_mode_menahan_penulisan_tanpa_bertanya,
+    test_instruksi_plan_mode_sampai_ke_prompt,
 ]
 
 

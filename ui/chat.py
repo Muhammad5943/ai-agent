@@ -1,6 +1,15 @@
 import streamlit as st
 import base64
-from streamlit_paste_button import paste_image_button
+
+# streamlit-paste-button adalah komponen pihak ketiga dan hanya dipakai untuk SATU
+# kemudahan: menempel gambar dari clipboard. Sebelum ini ia diimpor di tingkat modul
+# tanpa penjaga, sehingga paket yang tidak terpasang menjatuhkan SELURUH aplikasi
+# dengan ModuleNotFoundError di app.py:8 — bukan hanya mematikan tombolnya.
+# File uploader di bawah tetap menerima gambar tanpa paket ini.
+try:
+    from streamlit_paste_button import paste_image_button
+except ImportError:
+    paste_image_button = None
 
 def render_file_uploader() -> tuple[list[dict], list[dict]]:
     """
@@ -49,23 +58,30 @@ def render_file_uploader() -> tuple[list[dict], list[dict]]:
                 except Exception:
                     st.warning(f"Tidak dapat membaca {uploaded_file.name}")
     
-    # Paste button for clipboard image
-    pasted_data = paste_image_button(label="📋 Tempel Gambar dari Clipboard", key="paste_button")
-    if pasted_data.image_data is not None:
-        # Convert PIL Image to bytes
-        import io
-        img_byte_arr = io.BytesIO()
-        pasted_data.image_data.save(img_byte_arr, format='PNG')
-        img_bytes = img_byte_arr.getvalue()
-        
-        base64_image = base64.b64encode(img_bytes).decode('utf-8')
-        attached_images.append({
-            "type": "image_url",
-            "image_url": {
-                "url": f"data:image/png;base64,{base64_image}"
-            }
-        })
-        st.image(pasted_data.image_data, caption="📷 Gambar dari Clipboard", width=200)
+    # Paste button for clipboard image — hanya bila komponennya terpasang.
+    if paste_image_button is None:
+        st.caption(
+            "📋 Tempel dari clipboard tidak tersedia — paket `streamlit-paste-button` "
+            "belum terpasang (`pip install streamlit-paste-button`). "
+            "Gambar tetap bisa dikirim lewat file uploader di atas."
+        )
+    else:
+        pasted_data = paste_image_button(label="📋 Tempel Gambar dari Clipboard", key="paste_button")
+        if pasted_data.image_data is not None:
+            # Convert PIL Image to bytes
+            import io
+            img_byte_arr = io.BytesIO()
+            pasted_data.image_data.save(img_byte_arr, format='PNG')
+            img_bytes = img_byte_arr.getvalue()
+
+            base64_image = base64.b64encode(img_bytes).decode('utf-8')
+            attached_images.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:image/png;base64,{base64_image}"
+                }
+            })
+            st.image(pasted_data.image_data, caption="📷 Gambar dari Clipboard", width=200)
     
     st.markdown("---")
     return attached_images, attached_text_files

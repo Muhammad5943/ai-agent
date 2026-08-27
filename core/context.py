@@ -244,8 +244,17 @@ class Unit:
 
 
 # Awalan pesan yang secara teknis berperan 'user' tetapi BUKAN permintaan asli user:
-# blok skill, dorongan sistem, dan hasil tool jalur fallback teks.
-_PSEUDO_USER_PREFIXES = ("## Skill aktif", "[SISTEM]", "[HASIL TOOL", "## Status Kerja")
+# blok skill, dorongan sistem, hasil tool jalur fallback teks, dan instruksi mode izin.
+#
+# "=== MODE" menutup seluruh blok dari core/permissions.py (PLAN_BLOCK, PLAN_REMINDER,
+# PLAN_EXIT_BLOCK). Ketiganya dikirim lewat turn_extra, dan turn_extra berperan 'user' —
+# tanpa awalan ini, larangan plan mode ikut terhitung sebagai "yang diminta user":
+# ia akan muncul di ringkasan /compact, di papan status, dan ikut di-pin saat riwayat
+# dipangkas. Pesan serah-terima "=== RENCANA DISETUJUI" SENGAJA tidak masuk daftar:
+# isinya memang kehendak user (rencana yang ia setujui), dan setelah riwayat plan mode
+# diringkas ia satu-satunya jangkar yang harus tetap di-pin dan tetap memicu skill.
+_PSEUDO_USER_PREFIXES = ("## Skill aktif", "[SISTEM]", "[HASIL TOOL", "## Status Kerja",
+                         "=== MODE", "=== Peta Repositori")
 
 
 def is_real_user_message(msg: dict) -> bool:

@@ -14,16 +14,33 @@ from dotenv import load_dotenv
 
 try:
     import readline  # noqa: F401  (mengaktifkan history & edit baris di input)
-except ImportError:
+
+    # Shift+Tab menyiklus mode, seperti Claude Code. Prompt.ask milik rich berujung ke
+    # input(), jadi ikatan readline berlaku. Ini SENGAJA best-effort: tidak semua
+    # terminal mengirim \e[Z untuk Shift+Tab, dan libedit (bawaan macOS) memakai
+    # sintaks lain. Jalan utamanya tetap /mode next dan /m next.
+    readline.parse_and_bind(r'"\e[Z": "/mode next\n"')
+except Exception:
     pass
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
+from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
+from core.permissions import (
+    DEFAULT_MODE,
+    MODES,
+    MUTATING_FILE_TOOLS,
+    Decision,
+    Mode,
+    ModeSession,
+    evaluate,
+    next_in_cycle,
+)
+from core.permissions import resolve as resolve_mode_name
 from core import vision
-from core.skills import SKILL_BLOCK_HEADER, load_skills, render_skills, select_skills
-from tools import get_default_registry, classify_command
+from core.skills import load_skills, render_skills, select_skills
+from tools import get_default_registry
 from tools import image_tools, delegate_tools
-from tools.database_tools import classify_db_call, is_destructive_sql
 from tools.todo_tools import state as todo_state
 from tools.file_state import tracker as file_tracker
 
@@ -46,8 +63,12 @@ console = Console()
 
 SESSION_DIR = os.path.join(SCRIPT_DIR, ".sessions")
 IMAGE_DIR = os.path.join(SCRIPT_DIR, ".images")
+# Daftar ekspektasi tool baca. Sejak lapisan izin pindah ke core/permissions.py,
+# keputusan sebenarnya diambil dari metadata tool sendiri (BaseTool.mutates) — daftar
+# ini tinggal menjadi jaring pengaman yang dipakai test_permissions.py untuk menangkap
+# drift antara keduanya. Jangan dipakai lagi sebagai sumber keputusan.
 READ_ONLY_TOOLS = {
-    "list_directory", "glob", "grep", "read_file", "search_code",
+    "list_directory", "glob", "grep", "read_file",
     "google_search", "stackoverflow_search", "semantic_search",
     "symbol_search", "todo_write", "view_image",
     "code_context", "analyze_traceback", "code_check",
@@ -59,6 +80,40 @@ READ_ONLY_TOOLS = {
     "repo_map", "impact_analysis", "design_review", "db_schema",
     "db_profile", "remember_fact", "delegate_task",
 }
+
+# Frasa bahasa manusia yang berarti "ganti mode". Hanya cocok bila SELURUH baris adalah
+# frasa itu — kalau dicocokkan sebagai substring, permintaan sah seperti "buatkan plan
+# mode untuk aplikasi absensi" akan dibajak menjadi perpindahan mode.
+MODE_PHRASES: dict[str, tuple[str, ...]] = {
+    "auto": ("auto mode on", "auto mode nyala", "mode auto", "auto on", "nyalakan auto",
+             "nyalakan auto mode", "aktifkan auto mode", "aktifkan auto", "tanpa konfirmasi",
+             "jangan tanya lagi", "jangan konfirmasi lagi"),
+    "plan": ("plan mode on", "plan mode", "mode plan", "nyalakan plan mode",
+             "aktifkan plan mode", "rencana dulu", "jangan diubah dulu"),
+    "accept-edits": ("auto accept on", "auto accept", "accept edits", "mode auto accept",
+                     "nyalakan auto accept", "aktifkan auto accept", "terima edit otomatis"),
+    "manual": ("manual mode", "manual mode on", "mode manual", "manual"),
+    "normal": ("normal mode", "mode normal", "auto mode off", "matikan auto mode",
+               "matikan auto", "plan mode off", "matikan plan mode", "auto accept off",
+               "matikan auto accept"),
+}
+
+# Jalan pintas slash. '/m' disediakan karena '/mode next' terlalu panjang untuk dipakai
+# berulang, dan karena Shift+Tab tidak bisa diandalkan di semua terminal.
+MODE_SHORTCUTS: dict[str, str] = {
+    "/auto": "auto", "/plan": "plan", "/accept": "accept-edits",
+    "/manual": "manual", "/normal": "normal", "/bypass": "bypass", "/yolo": "bypass",
+}
+
+
+def match_mode_phrase(line: str) -> str | None:
+    """Mode yang diminta baris ini, atau None. Cocok hanya untuk baris yang UTUH frasa."""
+    key = " ".join(line.lower().strip().strip(".!").split())
+    for mode_id, frasa in MODE_PHRASES.items():
+        if key in frasa:
+            return mode_id
+    return None
+
 
 _IMAGE_EXT_RE = "png|jpe?g|gif|bmp|webp"
 # Path gambar yang diketik/di-drag ke terminal: bisa dikutip, di-escape spasinya,
@@ -305,8 +360,9 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
                          reasoning panjang bisa membuat jawaban keluar kosong)
       --max-tokens N     Maksimum token output (default 4096)
       --max-iterations N Maksimum langkah agent per giliran (default 50)
-      --safe             Minta konfirmasi untuk SETIAP perubahan file & perintah
-      --yolo             Jalankan semuanya tanpa konfirmasi
+      --mode NAME        Mode izin (lihat bagian "Mode izin" di bawah)
+      --safe             Alias --mode manual      --yolo   Alias --mode bypass
+      --plan             Alias --mode plan
       --no-extras        Nonaktifkan tool tambahan (web search, semantic index)
   -c, --continue         Lanjutkan sesi terakhir
 
@@ -319,7 +375,35 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   /compact     Ringkas sesi panjang   /context  Pemakaian context window
   /paste       Tempel gambar clpboard /img <path>   Kirim file gambar
+  /mode        Mode izin & cara ganti /m next   Siklus mode berikutnya
   exit, quit   Keluar
+
+[bold]Mode izin[/bold]
+  Mode menentukan kapan AJ-Bot berhenti bertanya. Bisa diganti KAPAN SAJA di tengah
+  sesi — dengan slash command, atau dengan kalimat biasa seperti [dim]auto mode on[/dim].
+
+  [cyan]📋 Plan[/cyan]         /plan     Analisa logika + rencana ke file .md. Penulisan kode ditolak.
+  [yellow]🔒 Manual[/yellow]       /manual   Konfirmasi untuk SETIAP aksi yang mengubah state.
+  [green]⚖ Normal[/green]       /normal   Bawaan: tanya untuk perubahan file & perintah berisiko.
+  [blue]✏ Auto Accept[/blue]  /accept   Edit file langsung jalan; shell berisiko tetap ditanya.
+  [magenta]⚡ Auto[/magenta]         /auto     Tanpa konfirmasi, kecuali aksi yang tidak bisa dibatalkan.
+  [red]☠ Bypass[/red]       /bypass   Tanpa rem sama sekali. Setara --yolo lama.
+
+  Kalimat yang dikenali: [dim]auto mode on · plan mode on · auto accept on · manual mode
+  · auto mode off[/dim] (harus berdiri sendiri sebagai satu baris utuh).
+  [bold]/mode save[/bold] menyimpan mode ke [dim]<workspace>/.ajbot/settings.json[/dim]
+  supaya sesi berikutnya langsung memakainya. Mode bypass tidak bisa disimpan.
+
+  [bold]Plan mode[/bold] menganalisa logika kode yang ada (dengan bukti file:baris), lalu
+  menulis rencananya sebagai markdown biasa ke [dim]<workspace>/xplan/[/dim] bila ada, atau
+  [dim].ajbot/plans/[/dim] — atur sendiri lewat [dim]plan_dir[/dim] di .ajbot/settings.json.
+  Tidak ada tampilan rencana khusus: yang Anda dapat adalah file .md yang bisa dibaca,
+  di-commit, dan disunting seperti file lain. Setelah disetujui lewat /auto atau /accept,
+  rencananya diserahkan sebagai tugas dan riwayat perencanaan diringkas.
+
+  Yang TIDAK PERNAH dilewati mode apa pun: query database yang menghapus data.
+  Yang hanya dilewati bypass: perintah tanpa undo ([dim]rm -rf, mkfs, dd, git push
+  --force, git reset --hard, git clean -f, curl|sh, npm publish, shutdown, sudo[/dim]).
 
 [bold]Skill (playbook otomatis)[/bold]
   Skill adalah prosedur kerja dalam file markdown yang ikut dikirim ke model hanya
@@ -362,7 +446,8 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
     yang lulus
   • Fakta penting dikunci lewat [bold]remember_fact[/bold] (wajib bersumber file:baris)
     dan tetap ada meski hasil tool aslinya dipangkas
-  • Query database yang menghapus data selalu minta konfirmasi, bahkan di mode --yolo
+  • Query database yang menghapus data selalu minta konfirmasi, di mode APA PUN —
+    termasuk auto dan bypass
 """
 
 
@@ -392,6 +477,126 @@ def load_session() -> list[dict]:
         return data.get("messages", [])
     except Exception:
         return []
+
+
+def _permintaan_user(messages: list[dict], batas: int = 400) -> list[str]:
+    """Permintaan asli user dari riwayat — instruksi mode & blok skill tidak ikut."""
+    from core.context import is_real_user_message
+
+    hasil = []
+    for msg in messages:
+        if not is_real_user_message(msg):
+            continue
+        isi = msg.get("content", "")
+        if isinstance(isi, list):
+            isi = " ".join(str(p.get("text", "")) for p in isi if isinstance(p, dict))
+        teks = " ".join(str(isi).split())
+        if teks:
+            hasil.append(teks[:batas])
+    return hasil
+
+
+def _balasan_assistant_terakhir(messages: list[dict]) -> str:
+    for msg in reversed(messages):
+        if msg.get("role") == "assistant" and str(msg.get("content", "")).strip():
+            return str(msg["content"]).strip()
+    return ""
+
+
+def slugify(text: str, limit: int = 48) -> str:
+    """Nama file yang aman dari sepotong kalimat. Kosong -> 'rencana'."""
+    bersih = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
+    return (bersih[:limit].rstrip("-") or "rencana")
+
+
+def plan_dir(workspace_path: str) -> str:
+    """
+    Direktori tempat dokumen rencana ditulis.
+
+    Urutan: `plan_dir` di .ajbot/settings.json, lalu direktori `xplan/` bila proyek ini
+    sudah memakainya (repo AJ-Bot sendiri begitu), lalu .ajbot/plans/ sebagai bawaan.
+    Yang dicari bukan tempat "paling benar", tapi tempat yang sudah dipakai user —
+    dokumen rencana tidak ada gunanya kalau tercecer di direktori yang tak pernah dibuka.
+    """
+    dari_settings = load_settings(workspace_path).get("plan_dir")
+    if dari_settings:
+        return os.path.join(workspace_path, str(dari_settings))
+    if os.path.isdir(os.path.join(workspace_path, "xplan")):
+        return os.path.join(workspace_path, "xplan")
+    return os.path.join(workspace_path, ".ajbot", "plans")
+
+
+def render_plan_document(permintaan: list[str], rencana: str, *,
+                         model: str, tanggal: str) -> str:
+    """Isi dokumen rencana. Sengaja markdown biasa — bukan format khusus AJ-Bot."""
+    judul = permintaan[0] if permintaan else "Rencana"
+    bagian = [
+        f"# Rencana: {judul}",
+        "",
+        f"**Dibuat:** {tanggal}  ",
+        f"**Model:** {model}  ",
+        "**Mode:** plan (tidak ada file yang diubah saat rencana ini disusun)",
+        "",
+    ]
+    if len(permintaan) > 1:
+        bagian += ["## Permintaan", ""]
+        bagian += [f"{i}. {r}" for i, r in enumerate(permintaan, 1)]
+        bagian.append("")
+    bagian += ["---", "", rencana.strip(), ""]
+    return "\n".join(bagian)
+
+
+def build_plan_handoff(messages: list[dict], label: str,
+                       dokumen: str = "") -> str | None:
+    """
+    Menyusun satu pesan serah-terima "rencana disetujui", atau None bila belum ada
+    rencana untuk diserahkan.
+
+    KENAPA riwayat plan mode DIBUANG, bukan cuma dibantah — ini terukur, bukan selera:
+    satu blok pembatalan di ujung prompt KALAH melawan riwayat plan mode. Diuji hidup
+    pada qwen2.5-coder:14b — setelah /auto, model mengulang teks rencananya berkali-kali
+    dan tidak pernah menulis file; sesi bersih dengan model, hardware, dan permintaan
+    yang sama persis langsung menulis file dengan benar. Yang mengikat model bukan
+    kurangnya instruksi baru, melainkan banyaknya teks lama yang berkata "keluarkan
+    rencana": PLAN_BLOCK, pengingatnya, pesan penolakan tool, dan rencana yang ditulis
+    model sendiri.
+
+    Yang dipertahankan: permintaan asli user dan teks rencana terakhir — dua hal yang
+    tidak bisa ditemukan ulang tanpa biaya. Sisanya dibuang.
+    """
+    permintaan = _permintaan_user(messages)
+    rencana = _balasan_assistant_terakhir(messages)
+    if not rencana:
+        return None
+
+    bagian = [f"=== RENCANA DISETUJUI — MODE SEKARANG: {label} ==="]
+    if permintaan:
+        bagian.append("")
+        bagian.append("Permintaan asli saya:")
+        bagian.extend(f"  {i}. {r}" for i, r in enumerate(permintaan[:5], 1))
+    bagian += [
+        "",
+        "Rencana yang SUDAH SAYA SETUJUI (Anda yang menyusunnya):",
+        "",
+        rencana[:6000],
+        "",
+        "Sekarang LAKSANAKAN rencana itu. Mode perencanaan sudah berakhir dan tool "
+        "penulisan sudah aktif kembali.",
+        "  1. Baca ulang tiap file sebelum mengubahnya (read_file), lalu ubah dengan "
+        "edit_file atau write_file.",
+        "  2. Verifikasi hasilnya dengan code_check atau run_tests.",
+        "  3. Laporkan singkat apa yang berubah, sebagai file:baris.",
+        "",
+        "JANGAN menawarkan, menulis ulang, atau meringkas rencananya lagi — rencananya "
+        "sudah disetujui. Langkah berikutnya adalah mengubah file, bukan menulis teks.",
+    ]
+    if dokumen:
+        bagian += [
+            "",
+            f"Rencana ini juga tersimpan di {dokumen} — jangan menulis ulang isinya ke "
+            f"file lain, dan jangan menyunting dokumen itu kecuali saya meminta.",
+        ]
+    return "\n".join(bagian)
 
 
 def compact_history(messages: list[dict]) -> str:
@@ -457,6 +662,95 @@ def compact_history(messages: list[dict]) -> str:
     return "\n".join(parts)
 
 
+# ------------------------------------------------------------------ mode izin
+
+def settings_path(workspace_path: str) -> str:
+    return os.path.join(workspace_path, ".ajbot", "settings.json")
+
+
+def load_settings(workspace_path: str) -> dict:
+    try:
+        with open(settings_path(workspace_path), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_mode_setting(workspace_path: str, mode: Mode) -> bool:
+    """
+    Menyimpan mode ke <workspace>/.ajbot/settings.json.
+
+    `bypass` sengaja TIDAK boleh disimpan: mode tanpa rem tidak boleh menjadi keadaan
+    yang Anda lupa sedang aktif — ia harus diminta ulang tiap sesi.
+    """
+    if mode.id == "bypass":
+        console.print("[red]Mode 'bypass' tidak boleh disimpan.[/red] "
+                      "[dim]Minta ulang tiap sesi dengan --yolo atau /bypass.[/dim]")
+        return False
+    data = load_settings(workspace_path)
+    data["mode"] = mode.id
+    try:
+        os.makedirs(os.path.dirname(settings_path(workspace_path)), exist_ok=True)
+        with open(settings_path(workspace_path), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        console.print(f"[red]Gagal menyimpan: {e}[/red]")
+        return False
+    console.print(f"[dim]Mode {mode.label} disimpan ke {settings_path(workspace_path)}[/dim]")
+    return True
+
+
+def resolve_startup_mode(args, workspace_path: str) -> Mode:
+    """
+    Mode saat sesi dimulai.
+
+    Presedensi (yang paling menang di atas): flag CLI, env AJBOT_MODE,
+    <workspace>/.ajbot/settings.json, lalu DEFAULT_MODE.
+
+    Flag yang bertentangan dilaporkan, bukan dimenangkan diam-diam — perilaku lama
+    membuat `--safe --yolo` berjalan sebagai yolo tanpa sepatah kata pun.
+    """
+    dari_flag = [m for flag, m in (("safe", "manual"), ("yolo", "bypass"), ("plan", "plan"))
+                 if getattr(args, flag, False)]
+    if args.mode:
+        dari_flag.append(args.mode)
+    unik = sorted(set(dari_flag))
+    if len(unik) > 1:
+        console.print(f"[red]Mode bertentangan: {', '.join(unik)}. Pilih satu.[/red]")
+        sys.exit(2)
+    if unik:
+        return MODES[unik[0]]
+
+    for sumber, nilai in (("AJBOT_MODE", os.getenv("AJBOT_MODE")),
+                          ("settings.json", load_settings(workspace_path).get("mode"))):
+        if not nilai:
+            continue
+        mode = resolve_mode_name(str(nilai))
+        if mode:
+            return mode
+        console.print(f"[yellow]Mode '{nilai}' dari {sumber} tidak dikenal — diabaikan.[/yellow]")
+
+    return MODES[DEFAULT_MODE]
+
+
+def show_modes(active: Mode) -> None:
+    table = Table(title="Mode izin", show_lines=False)
+    table.add_column("", style="green", width=2)
+    table.add_column("Mode", style="cyan")
+    table.add_column("Perintah")
+    table.add_column("Artinya")
+    for mode in MODES.values():
+        table.add_row("→" if mode.id == active.id else "", mode.label,
+                      f"/mode {mode.id}", mode.hint)
+    console.print(table)
+    console.print(
+        "[dim]/mode next (atau /m next) untuk siklus normal → auto accept → auto → plan.\n"
+        "Frasa biasa juga dikenali: 'auto mode on', 'plan mode on', 'auto accept on', "
+        "'manual mode'.\n/mode save menyimpan mode ini ke .ajbot/settings.json.[/dim]"
+    )
+
+
 # ---------------------------------------------------------------------- args
 
 def parse_args():
@@ -475,8 +769,13 @@ def parse_args():
                              "karena reasoning panjang membuat jawaban/tool call keluar kosong).")
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--max-iterations", type=int, default=50)
-    parser.add_argument("--safe", action="store_true", help="Konfirmasi setiap aksi yang mengubah state")
-    parser.add_argument("--yolo", action="store_true", help="Tanpa konfirmasi sama sekali")
+    parser.add_argument("--mode", choices=list(MODES), default=None,
+                        help="Mode izin: " + " | ".join(MODES))
+    # Tiga alias di bawah dipertahankan, bukan di-deprecate: sudah dipakai di skrip
+    # dan kebiasaan. Perilakunya identik dengan mode padanannya.
+    parser.add_argument("--safe", action="store_true", help="Alias --mode manual")
+    parser.add_argument("--yolo", action="store_true", help="Alias --mode bypass")
+    parser.add_argument("--plan", action="store_true", help="Alias --mode plan")
     parser.add_argument("--no-extras", action="store_true")
     parser.add_argument("-c", "--continue", dest="resume", action="store_true")
     parser.add_argument("--quota", action="store_true",
@@ -652,7 +951,10 @@ def main():
 
     # --- state UI streaming ---
     active_status: list = [None]
-    approvals = {"always": set(), "denied_all": False}
+    approvals = {"always": set()}
+    # Mode izin hidup di state sesi, bukan di objek argparse — itulah yang membuatnya
+    # bisa diganti di tengah percakapan lewat /mode tanpa keluar dari CLI.
+    sesi_mode = ModeSession(resolve_startup_mode(args, workspace_path))
     turn_stats = {"tools": 0, "started": 0.0}
     speed_hint_shown = [False]
     budget_warned = [False]
@@ -685,37 +987,112 @@ def main():
     if router:
         router.on_event = router_event
 
-    def needs_approval(name: str, tool_args: dict) -> str | None:
-        """Mengembalikan alasan perlu konfirmasi, atau None jika boleh langsung jalan."""
-        # Query database yang tidak bisa dibatalkan diperiksa SEBELUM --yolo dan sebelum
-        # "selalu izinkan": sekali DROP/TRUNCATE/DELETE-tanpa-WHERE berjalan, tidak ada
-        # undo, tidak ada git yang bisa mengembalikannya. Satu-satunya perlindungan yang
-        # masuk akal di sini adalah bertanya, bahkan saat user sudah bilang jangan tanya.
-        if name == "db_query":
-            query = str(tool_args.get("query", ""))
-            if is_destructive_sql(query):
-                return f"query database TIDAK BISA DIBATALKAN — {classify_db_call(tool_args.get('db_type', ''), query)}"
+    def is_read_only(name: str) -> bool:
+        """
+        Apakah tool ini hanya membaca?
 
-        if args.yolo or name in approvals["always"]:
-            return None
-        if name in READ_ONLY_TOOLS:
-            return None
+        Sumber kebenarannya adalah metadata tool sendiri (BaseTool.mutates), bukan
+        daftar yang dirawat tangan: READ_ONLY_TOOLS pernah salah menandai tool baca
+        sebagai pengubah file, dan daftar semacam itu selalu tertinggal dari registry.
+        Tool yang tidak dikenal TIDAK PERNAH dianggap aman.
+        """
+        tool = tool_registry.get(name)
+        return bool(tool) and not tool.mutates
 
-        if name == "db_query":
-            reason = classify_db_call(tool_args.get("db_type", ""), tool_args.get("query", ""))
-            if reason:
-                return f"{reason} di database"
-            # Query baca murni tidak lebih berbahaya daripada read_file.
-            return "membaca database" if args.safe else None
+    def needs_approval(name: str, tool_args: dict):
+        """Putusan izin untuk satu pemanggilan tool, menurut mode yang sedang aktif."""
+        return evaluate(
+            sesi_mode.mode, name, tool_args,
+            is_read_only=is_read_only,
+            always_allow=approvals["always"],
+        )
 
-        if name in ("run_terminal_command", "run_tests"):
-            danger = classify_command(str(tool_args.get("command", "")))
-            if danger:
-                return f"perintah ini {danger}"
-            return "menjalankan perintah shell" if args.safe else None
-        if args.safe or name in ("write_file", "edit_file", "remember_project"):
-            return "mengubah file"
-        return None
+    # Path dokumen rencana untuk sesi plan yang sedang berjalan. Distabilkan supaya
+    # penyempurnaan rencana di giliran kedua memperbarui dokumen yang SAMA, bukan
+    # menaburkan file baru tiap giliran.
+    plan_doc = {"path": ""}
+
+    def simpan_dokumen_rencana() -> str:
+        """
+        Menulis rencana terakhir ke file markdown. Mengembalikan path, atau "" bila
+        belum ada rencana untuk disimpan.
+
+        Ditulis oleh CLI, bukan lewat tool: mode plan menolak semua tool penulisan, dan
+        memberi satu pengecualian di lapisan izin berarti melubangi jaminan "plan mode
+        tidak mengubah apa pun". Selain itu model lokal sering gagal memanggil tool
+        dengan benar — dokumen rencana tidak boleh bergantung pada itu.
+        """
+        rencana = _balasan_assistant_terakhir(messages)
+        if not rencana:
+            return ""
+        permintaan = _permintaan_user(messages)
+        direktori = plan_dir(workspace_path)
+
+        if not plan_doc["path"]:
+            tanggal = datetime.now().strftime("%Y-%m-%d")
+            dasar = f"{tanggal}-{slugify(permintaan[0] if permintaan else '')}"
+            calon = os.path.join(direktori, f"{dasar}.md")
+            # Sesi plan lain di hari yang sama dengan topik yang sama tidak boleh
+            # menimpa dokumen yang sudah ada di disk.
+            urut = 2
+            while os.path.exists(calon):
+                calon = os.path.join(direktori, f"{dasar}-{urut}.md")
+                urut += 1
+            plan_doc["path"] = calon
+
+        isi = render_plan_document(
+            permintaan, rencana,
+            model=active_model(), tanggal=datetime.now().strftime("%Y-%m-%d %H:%M"),
+        )
+        try:
+            os.makedirs(direktori, exist_ok=True)
+            with open(plan_doc["path"], "w", encoding="utf-8") as f:
+                f.write(isi)
+        except OSError as e:
+            console.print(f"[red]Gagal menulis dokumen rencana: {e}[/red]")
+            return ""
+        return plan_doc["path"]
+
+    def set_mode(mode: Mode) -> None:
+        """Berpindah mode di tengah sesi, dengan pemberitahuan yang tidak bisa dilewatkan."""
+        keluar_dari_plan = sesi_mode.refuses_writes
+        if not sesi_mode.switch(mode):
+            console.print(f"[dim]Mode tetap {mode.label}.[/dim]")
+            return
+
+        # Keluar dari plan mode = rencana disetujui. Riwayat plan mode diserahkan
+        # sebagai SATU pesan rencana-disetujui, dan teks yang mengikat model pada
+        # "keluarkan rencana" dibuang (lihat build_plan_handoff).
+        # Masuk plan mode = sesi rencana baru, jadi dokumennya juga baru.
+        if sesi_mode.refuses_writes:
+            plan_doc["path"] = ""
+
+        if keluar_dari_plan and not sesi_mode.refuses_writes:
+            serah = build_plan_handoff(messages, mode.label, plan_doc["path"])
+            if serah:
+                sebelumnya = len(messages)
+                messages.clear()
+                messages.append({"role": "user", "content": serah})
+                # Teks skill ikut terbuang bersama riwayat, jadi catatan "sudah
+                # terkirim" harus direset — kalau tidak, playbook-nya tidak akan
+                # pernah dikirim lagi di sesi ini.
+                skill_state["sent"] = set()
+                sesi_mode.clear_exit_notice()
+                console.print(
+                    f"[dim]📋 Rencana diserahkan sebagai tugas. {sebelumnya} pesan riwayat "
+                    f"plan mode diringkas jadi 1 — instruksi & penolakan mode plan dibuang "
+                    f"supaya tidak lagi mengikat model. Fakta terkunci tetap utuh.[/dim]"
+                )
+        console.print(
+            f"Mode → [{mode.style}]{mode.label}[/{mode.style}] [dim]— {mode.hint}[/dim]"
+        )
+        if mode.id in ("auto", "bypass"):
+            console.print("[dim]Ctrl+C menghentikan giliran yang sedang berjalan.[/dim]")
+        if mode.id == "bypass":
+            console.print(
+                "[red]⚠ Bypass: `rm -rf`, `git push --force`, dan `curl | sh` berjalan "
+                "TANPA konfirmasi.[/red]"
+            )
 
     def _emit(text: str):
         sys.stdout.write(text)
@@ -752,18 +1129,41 @@ def main():
         summary = tool.preview(workspace_path, **tool_args) if tool else json.dumps(tool_args)[:120]
         console.print(f"[bold yellow]⏺ {name}[/bold yellow] [dim]{summary}[/dim]")
 
-        reason = needs_approval(name, tool_args)
-        if reason:
+        verdict = needs_approval(name, tool_args)
+        mode = sesi_mode.mode
+
+        if verdict.decision is Decision.DENY:
+            # Penolakan tidak melibatkan user sama sekali: mode ini SUDAH menyatakan
+            # jawabannya. Pesannya dilempar sebagai ToolDenied supaya model menerima
+            # alasan yang spesifik (core/agent.py:892) — bukan penolakan generik yang
+            # membuatnya mencoba jalan lain lalu ditolak lagi.
+            console.print(
+                f"[{mode.style}]⊘ {name} ditahan mode {mode.label}[/{mode.style}] "
+                f"[dim]({verdict.reason})[/dim]"
+            )
+            raise ToolDenied(
+                f"Mode {mode.label} aktif — '{name}' TIDAK dijalankan ({verdict.reason}). "
+                f"Anda sedang menyusun rencana, bukan mengeksekusinya. Lanjutkan dengan "
+                f"tool BACA (read_file, grep, code_context, repo_map, impact_analysis) "
+                f"untuk mengumpulkan fakta, lalu tulis rencana akhir sebagai teks: file "
+                f"mana yang akan diubah, perubahan apa, dan cara memverifikasinya. "
+                f"JANGAN memanggil tool penulisan lagi selama mode ini aktif."
+            )
+
+        if verdict.decision is Decision.ASK:
             console.print(Panel(
                 f"[bold]{name}[/bold]\n{json.dumps(tool_args, ensure_ascii=False, indent=2)[:900]}\n\n"
-                f"[yellow]Perlu konfirmasi: {reason}.[/yellow]",
+                f"[yellow]Perlu konfirmasi: {verdict.reason}.[/yellow]",
                 title="🔐 Izin diperlukan", border_style="yellow",
             ))
+            # "selalu izinkan" tidak ditawarkan untuk putusan non-sticky (SQL destruktif,
+            # perintah tanpa undo): persetujuan permanen di sana berarti melepas satu-
+            # satunya perlindungan yang kita punya.
+            opsi = ["y", "t"] + (["s"] if verdict.sticky else [])
+            teks = "[bold]Jalankan?[/bold] [y]a / [t]idak" + (
+                " / [s]elalu untuk tool ini" if verdict.sticky else "")
             try:
-                choice = Prompt.ask(
-                    "[bold]Jalankan?[/bold] [y]a / [t]idak / [s]elalu untuk tool ini",
-                    choices=["y", "t", "s"], default="y",
-                )
+                choice = Prompt.ask(teks, choices=opsi, default="y")
             except (KeyboardInterrupt, EOFError):
                 choice = "t"
             if choice == "t":
@@ -790,6 +1190,20 @@ def main():
         sub_registry = get_default_registry(
             include_extras=not args.no_extras, include_delegate=False
         )
+        # Sub-agent tidak boleh jadi pintu belakang. Lapisan izin memang sudah menolak
+        # penulisannya lewat sub_tool_start, tetapi model kecil yang MELIHAT write_file
+        # di daftar tool akan mencobanya, ditolak, lalu mencoba lagi sampai loop guard
+        # memutus giliran — belasan iterasi terbuang. Membuang tool-nya dari registry
+        # lebih murah, lebih jelas, dan sekaligus memotong token skema tool.
+        tanpa_tulis = sesi_mode.refuses_writes
+        if tanpa_tulis:
+            dibuang = [n for n in sorted(MUTATING_FILE_TOOLS)
+                       if sub_registry.unregister(n) is not None]
+            if dibuang:
+                console.print(
+                    f"[dim]  ↳ mode {sesi_mode.mode.label}: sub-agent dijalankan "
+                    f"tanpa {', '.join(dibuang)}[/dim]"
+                )
         # Sub-agent penalaran (planner/reviewer) berhak atas model terkuat yang masih
         # punya kuota, sementara researcher yang memanggil API belasan kali sebaiknya
         # jatuh ke yang tercepat. Di luar mode auto, providernya sama dengan agent utama.
@@ -800,6 +1214,12 @@ def main():
         prompt = task
         if hint:
             prompt += f"\n\nFakta yang sudah diketahui agent utama:\n{hint}"
+        if tanpa_tulis:
+            prompt += (
+                "\n\nMODE PLAN aktif: Anda TIDAK boleh mengubah apa pun — tool penulisan "
+                "sudah dilepas dari daftar tool Anda. Kumpulkan fakta dan laporkan temuan "
+                "beserta rekomendasi; jangan mencoba mengeksekusi perbaikannya."
+            )
         prompt += (
             "\n\nJawab dengan laporan akhir yang padat dan berdiri sendiri. Sebutkan lokasi "
             "sebagai file:baris. Jangan menyertakan proses pencarian Anda — hanya kesimpulannya."
@@ -811,8 +1231,8 @@ def main():
         def sub_tool_start(name: str, tool_args: dict):
             # Izin tetap ditegakkan: peran reviewer boleh menjalankan `git diff`, dan
             # jalur itu memakai run_terminal_command yang sama dengan agent utama.
-            reason = needs_approval(name, tool_args)
-            if reason:
+            # Sub-agent tidak boleh menjadi pintu belakang bagi mode yang menolak.
+            if not needs_approval(name, tool_args).allowed:
                 return on_tool_start(name, tool_args)
             console.print(f"[dim]    · {role}: {name}[/dim]")
             return True
@@ -912,19 +1332,24 @@ def main():
         )
 
     def recent_user_text(limit: int = 2) -> str:
-        """Teks permintaan user terakhir — dasar pemilihan skill."""
+        """
+        Teks permintaan user terakhir — dasar pemilihan skill.
+
+        Memakai is_real_user_message, bukan filter sendiri. Banyak hal tersimpan sebagai
+        pesan berperan 'user' tanpa pernah diminta user: blok skill, peta repositori di
+        awal sesi, instruksi mode, dorongan [SISTEM], dan papan status. Semuanya penuh
+        kata kunci — sebelum ini, peta repositori sendiri sudah cukup untuk menyalakan
+        skill yang tidak relevan di giliran pertama, tiap sesi.
+        """
+        from core.context import is_real_user_message
+
         texts = []
         for msg in reversed(messages):
-            if msg.get("role") != "user":
+            if not is_real_user_message(msg):
                 continue
             content = msg.get("content", "")
             if isinstance(content, list):
                 content = " ".join(str(part) for part in content)
-            # Blok skill juga tersimpan sebagai pesan user (lihat CodingAgent.run).
-            # Isinya penuh kata kunci dan akan menyalakan skill lain terus-menerus
-            # kalau ikut dihitung — jadi dilewati.
-            if str(content).lstrip().startswith(SKILL_BLOCK_HEADER):
-                continue
             texts.append(str(content))
             if len(texts) >= limit:
                 break
@@ -1058,8 +1483,13 @@ def main():
                 "[dim]  Minta 'jalankan code_check dan test' sebelum memakai perubahan ini.[/dim]"
             )
 
-    def run_turn() -> bool:
-        """Menjalankan satu giliran agent. Return False bila dibatalkan user."""
+    def run_turn(interaktif: bool = True) -> bool:
+        """
+        Menjalankan satu giliran agent. Return False bila dibatalkan user.
+
+        interaktif=False untuk jalur one-shot: di sana tawaran "/auto untuk menyetujui"
+        tidak ada gunanya karena prosesnya langsung berakhir.
+        """
         turn_stats["tools"] = 0
         turn_stats["started"] = time.time()
         stream_filter.reset()
@@ -1100,7 +1530,12 @@ def main():
                 on_tool_start=on_tool_start,
                 on_tool_end=on_tool_end,
                 on_thinking=on_thinking,
-                turn_extra=render_skills(fresh),
+                # Instruksi mode ditaruh SEBELUM skill: kalau keduanya bertabrakan
+                # (skill solid-design menyuruh menulis kode, plan mode melarang), yang
+                # dibaca lebih dulu adalah batas mode.
+                turn_extra="\n\n".join(
+                    blok for blok in (sesi_mode.begin_turn(), render_skills(fresh)) if blok
+                ),
             )
             messages.extend(new_messages)
             stream_filter.flush()
@@ -1113,6 +1548,29 @@ def main():
                 console.print(f"[yellow]⚠ {agent.budget_warning}[/yellow]")
             report_speed()
             report_verification()
+            if sesi_mode.refuses_writes:
+                berkas = simpan_dokumen_rencana()
+                if berkas:
+                    console.print(
+                        f"[cyan]📄 Rencana ditulis ke[/cyan] "
+                        f"[bold]{os.path.relpath(berkas, workspace_path)}[/bold]"
+                    )
+                # Inilah yang mengubah plan mode dari "mode yang melarang" menjadi
+                # gerbang persetujuan: rencana selesai, dan jalan keluarnya disebutkan
+                # di tempat user pasti melihatnya.
+                if interaktif:
+                    console.print(
+                        "[dim]Rencana selesai. Setujui dengan[/dim] [magenta]/auto[/magenta] "
+                        "[dim](laksanakan tanpa konfirmasi),[/dim] [blue]/accept[/blue] "
+                        "[dim](edit otomatis, shell berisiko tetap ditanya), atau[/dim] "
+                        "[green]/normal[/green] [dim](konfirmasi tiap perubahan file). "
+                        "Masih ingin merencanakan: lanjutkan mengetik saja.[/dim]"
+                    )
+                else:
+                    console.print(
+                        "[dim]Rencana selesai — tidak ada file yang diubah. Laksanakan "
+                        "dengan:[/dim] [magenta]aj-bot --mode auto \"...\"[/magenta]"
+                    )
             return True
         except KeyboardInterrupt:
             console.print("\n[yellow]⏹ Dihentikan. Riwayat sampai titik ini tetap tersimpan.[/yellow]")
@@ -1247,7 +1705,7 @@ def main():
         inject_repo_map()
         if not queue_user_message(prompt_text):
             sys.exit(1)
-        run_turn()
+        run_turn(interaktif=False)
         return
 
     # ---------------------------------------------------------- interaktif
@@ -1276,18 +1734,31 @@ def main():
         f"Workspace : [bold green]{workspace_path}[/bold green]\n"
         f"{provider_line}"
         f"{model_line}"
-        f"Tools     : [bold]{len(tool_registry.get_all())}[/bold] aktif"
-        f"{'  [red](YOLO: tanpa konfirmasi)[/red]' if args.yolo else ''}"
-        f"{'  [yellow](SAFE: konfirmasi tiap aksi)[/yellow]' if args.safe else ''}\n"
+        f"Tools     : [bold]{len(tool_registry.get_all())}[/bold] aktif\n"
+        f"Mode      : [{sesi_mode.mode.style}]{sesi_mode.mode.label}"
+        f"[/{sesi_mode.mode.style}] [dim]— {sesi_mode.mode.hint}[/dim]\n"
         f"Ketik [bold cyan]/help[/bold cyan] untuk bantuan, [bold red]exit[/bold red] untuk keluar.",
         title="🤖 AJ-Bot Coding Agent", border_style="green",
     ))
+
+    if sesi_mode.mode.id == "bypass":
+        console.print(
+            "[red]⚠ Mode bypass: tidak ada konfirmasi untuk apa pun kecuali SQL "
+            "destruktif — termasuk `rm -rf` dan `git push --force`.[/red] "
+            "[dim]Ctrl+C menghentikan giliran yang sedang berjalan.[/dim]"
+        )
 
     inject_repo_map()
 
     while True:
         try:
-            user_input = Prompt.ask("\n[bold blue]You[/bold blue]").strip()
+            # Mode ikut di prompt: di mode auto tidak ada lagi panel konfirmasi yang
+            # mengingatkan Anda sedang berjalan tanpa rem, jadi penanda itu pindah ke
+            # tempat yang pasti Anda lihat sebelum mengetik permintaan berikutnya.
+            aktif = sesi_mode.mode
+            user_input = Prompt.ask(
+                f"\n[bold blue]You[/bold blue] [{aktif.style}]{aktif.label}[/{aktif.style}]"
+            ).strip()
         except (KeyboardInterrupt, EOFError):
             console.print("\n[yellow]Sampai jumpa![/yellow]")
             break
@@ -1395,6 +1866,37 @@ def main():
                 current_role = agent.role.display_name if agent.role else "Coder Agent (Default)"
                 console.print(f"[bold cyan]Peran Aktif:[/bold cyan] {current_role}")
                 console.print("[dim]Penggunaan: /role <planner | researcher | coder | reviewer>[/dim]")
+            continue
+
+        if low in ("/mode", "/m") or low.startswith(("/mode ", "/m ")):
+            arg = user_input.split(maxsplit=1)[1].strip().lower() if " " in user_input else ""
+            if not arg:
+                show_modes(sesi_mode.mode)
+            elif arg == "next":
+                set_mode(next_in_cycle(sesi_mode.mode))
+            elif arg == "save":
+                save_mode_setting(workspace_path, sesi_mode.mode)
+            else:
+                target = resolve_mode_name(arg)
+                if target:
+                    set_mode(target)
+                else:
+                    console.print(
+                        f"[red]Mode '{escape(arg)}' tidak ada.[/red] "
+                        f"[dim]Pilihan: {', '.join(MODES)}[/dim]"
+                    )
+            continue
+
+        if low in MODE_SHORTCUTS:
+            set_mode(MODES[MODE_SHORTCUTS[low]])
+            continue
+
+        # Frasa bahasa manusia ("auto mode on") diperiksa SETELAH semua slash command
+        # dan SEBELUM pesan dikirim ke model: kalimatnya tidak pernah menghabiskan token
+        # dan tidak mengotori riwayat percakapan.
+        frasa = match_mode_phrase(user_input)
+        if frasa:
+            set_mode(MODES[frasa])
             continue
 
         if low == "/compact":

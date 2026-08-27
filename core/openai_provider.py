@@ -110,7 +110,12 @@ MODEL_CONTEXT_WINDOWS: list[tuple[str, int]] = [
     ("step-3", 64_000),
     ("qwen3", 256_000),
     ("qwen", 128_000),
-    ("north-mini-code", 128_000),
+    # Diukur dari katalog OpenRouter 26 Agustus 2026, bukan ditebak: laguna 262.144,
+    # north-mini-code 256.000. Angka ini menentukan anggaran riwayat agent — menebak
+    # terlalu kecil berarti membuang window yang sudah dibayar, menebak terlalu besar
+    # berarti prompt melewati batas dan model memotong token tertua diam-diam.
+    ("laguna", 262_144),
+    ("north-mini-code", 256_000),
     ("gemma-4", 128_000),
     ("gemma", 8_000),
     ("llama-3.3", 128_000),

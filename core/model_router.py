@@ -588,15 +588,62 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     )
 
     or_key = os.getenv("OPENROUTER_API_KEY")
+    OR_URL = "https://openrouter.ai/api/v1"
+
+    # --- tiga tingkat OpenRouter, semuanya model yang KUAT DI KODING ---
+    #
+    # Diukur 26 Agustus 2026 dengan prompt uji yang sama (system "wajib pakai tool" +
+    # satu permintaan yang memaksa read_file), memakai key user sendiri. Yang dicatat
+    # bukan reputasi model, melainkan tiga fakta yang menentukan apakah ia bisa dipakai
+    # agent: gratis, benar tool calling-nya, dan berapa lama menjawabnya.
+    #
+    #   poolside/laguna-xs-2.1:free    1,1 detik   tool call BENAR   262k
+    #   poolside/laguna-s-2.1:free     2,6 detik   tool call BENAR   262k
+    #   cohere/north-mini-code:free    3,5 detik   tool call BENAR   256k
+    #   nvidia/nemotron-3-super:free   7,0 detik   tool call BENAR   262k
+    #   z-ai/glm-5.2:free              429 (rate limit sementara)    256k
+    #   google/gemma-4-31b-it:free     429 (rate limit sementara)    262k
+    #   google/gemma-2-9b-it:free      404 "No endpoints found"  <-- default LAMA, MATI
+    #
+    # Default lama menunjuk model yang sudah tidak punya endpoint sama sekali, jadi
+    # tingkat OpenRouter membuang satu request tiap giliran hanya untuk menemukan
+    # bahwa ia mati. Itu diperbaiki di sini.
+    #
+    # north-mini-code ditaruh paling depan meski bukan yang tercepat: ia satu-satunya
+    # di daftar yang memang model KODE, dan selisih 0,9 detik tidak sebanding dengan
+    # selisih kualitas patch pada tugas edit-file.
+    specs["openrouter_code"] = lambda: or_key and _openai_candidate(
+        "openrouter_code", "OpenRouter north-mini-code",
+        OR_URL, or_key,
+        os.getenv("AJBOT_OPENROUTER_CODE_MODEL", "cohere/north-mini-code:free"),
+        "OpenRouter",
+        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
+        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=2,
+    )
+
     specs["openrouter"] = lambda: or_key and _openai_candidate(
-        "openrouter", "OpenRouter",
-        "https://openrouter.ai/api/v1", or_key,
-        # Diverifikasi gratis + mendukung tool calling + konteks 262k (agent coding
-        # rutin mengirim prompt puluhan ribu token karena isi file ikut terbawa).
+        "openrouter", "OpenRouter laguna-s",
+        OR_URL, or_key,
         # Katalog free tier OpenRouter berubah tanpa pengumuman — kalau model ini
         # ditarik, router menandainya lewat 404 dan pindah sendiri; ganti dengan
-        # AJBOT_OPENROUTER_MODEL setelah mengecek daftar :free yang masih berlaku.
-        os.getenv("AJBOT_OPENROUTER_MODEL", "google/gemma-2-9b-it:free"),
+        # AJBOT_OPENROUTER_MODEL setelah mengecek GET /v1/models untuk daftar :free
+        # yang masih punya endpoint. Cek juga `supported_parameters` memuat "tools":
+        # model :free tanpa tool calling tidak bisa dipakai agent ini.
+        os.getenv("AJBOT_OPENROUTER_MODEL", "poolside/laguna-s-2.1:free"),
+        "OpenRouter",
+        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
+        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=2,
+    )
+
+    # Tingkat tercepat yang ada di seluruh rantai (1,1 detik). Diberi reasoning=1 supaya
+    # `for_role` mengarahkan sub-agent researcher ke sini — peran yang memanggil API
+    # belasan kali dan tidak butuh penalaran, hanya kecepatan.
+    specs["openrouter_fast"] = lambda: or_key and _openai_candidate(
+        "openrouter_fast", "OpenRouter laguna-xs",
+        OR_URL, or_key,
+        os.getenv("AJBOT_OPENROUTER_FAST_MODEL", "poolside/laguna-xs-2.1:free"),
         "OpenRouter",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
@@ -618,6 +665,26 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     nv_key = os.getenv("NVIDIA_API_KEY")
     NIM_URL = "https://integrate.api.nvidia.com/v1"
 
+    # --- KENAPA TIDAK ADA MODEL "CODER" KHUSUS DI RANTAI NIM ---
+    #
+    # Diuji 26 Agustus 2026 dengan key user sendiri. Seluruh model kode di katalog NIM
+    # TERDAFTAR di GET /v1/models tetapi membalas 404 saat benar-benar dipanggil:
+    #
+    #   deepseek-ai/deepseek-coder-6.7b-instruct   404 "Not found for account"
+    #   mistralai/codestral-22b-instruct-v0.1      404 "Not found for account"
+    #   ibm/granite-34b-code-instruct              404 "Not found for account"
+    #   meta/codellama-70b                         404 "Not found for account"
+    #   bigcode/starcoder2-15b                     404 page not found
+    #
+    # Ini jebakan baru yang berbeda dari "id model salah": id-nya BENAR dan ada di
+    # katalog, tetapi butuh entitlement akun yang lain (jalur NVCF/NGC). Jadi jangan
+    # menambahkannya ke rantai hanya karena terlihat di /v1/models — panggil dulu.
+    #
+    # Catatan terpisah soal deepseek-coder-6.7b seandainya nanti bisa diakses: window-nya
+    # 16k. Satu giliran agent ini terukur mengirim prompt ~14k token karena isi file dan
+    # repo map ikut terbawa, jadi ia akan penuh sejak langkah pertama — model kode kecil
+    # ber-window 16k bukan pengganti yang setara untuk model 256k di atas.
+
     # Nama model NIM tidak bisa ditebak dari nama dagangnya: 'z-ai/glm4.7' membalas 404
     # karena tidak ada di katalog — id yang benar 'z-ai/glm-5.2'. Bila tingkat ini mati,
     # cocokkan dulu dengan GET /v1/models sebelum menduga kuota yang habis.
@@ -635,6 +702,29 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_GLM_RPM", 20), _int_env("AJBOT_NVIDIA_GLM_RPD", 0),
         "UTC", reasoning=3,
+    )
+
+    # Pengganti tingkat tercepat NIM setelah deepseek-v4-flash-0731 mati (lihat catatan
+    # di spec "deepseek" di bawah). Terukur 1,7 detik dengan tool calling yang benar —
+    # satu-satunya kandidat NIM yang mendekati kecepatan tingkat OpenRouter.
+    specs["nvidia_lightning"] = lambda: nv_key and _openai_candidate(
+        "nvidia_lightning", "NVIDIA NIM Nemotron-3.5 Lightning",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_LIGHTNING_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_LIGHTNING_RPM", 20), _int_env("AJBOT_NVIDIA_LIGHTNING_RPD", 0),
+        "UTC", reasoning=2,
+    )
+
+    # Terukur 16,2 detik dengan tool calling yang benar. Bukan tingkat cepat, tetapi
+    # jauh di atas glm-5.2 (258 detik) sebagai jaring cloud terakhir sebelum Ollama.
+    specs["nvidia_gptoss"] = lambda: nv_key and _openai_candidate(
+        "nvidia_gptoss", "NVIDIA NIM gpt-oss-120b",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_GPTOSS_MODEL", "openai/gpt-oss-120b"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_GPTOSS_RPM", 20), _int_env("AJBOT_NVIDIA_GPTOSS_RPD", 0),
+        "UTC", reasoning=2,
     )
 
     # Terukur 4 detik pada satu percobaan dan 73 detik pada percobaan berikutnya dengan
@@ -673,21 +763,24 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
             _int_env("AJBOT_DEEPSEEK_RPM", 0), _int_env("AJBOT_DEEPSEEK_RPD", 0),
             os.getenv("AJBOT_DEEPSEEK_TZ", "UTC"), reasoning=2,
         ) if ds_key else (
+            # Jalur NIM sekarang HARUS diminta eksplisit lewat AJBOT_DEEPSEEK_NIM_MODEL,
+            # dan tidak punya default lagi. Sebabnya: 'deepseek-ai/deepseek-v4-flash-0731'
+            # — snapshot bertanggal yang dulu jadi tingkat NIM tercepat — membalas 404 per
+            # 26 Agustus 2026, menyusul alias tanpa tanggal dan varian pro yang lebih dulu
+            # 410 Gone. Seluruh keluarga DeepSeek di NIM praktis tidak bisa dipanggil dengan
+            # key gratis (deepseek-coder-6.7b: 404 "Not found for account").
+            #
+            # Membiarkan default yang mati bukan netral: tingkat itu tetap ikut rantai,
+            # membakar satu request tiap giliran, lalu gagal. Tugas "tingkat NIM tercepat"
+            # sekarang dipegang spec "nvidia_lightning" (1,7 detik, terukur).
             _openai_candidate(
                 "deepseek", "DeepSeek (via NIM)",
                 NIM_URL, nv_key,
-                # Wajib memakai id bertanggal. Alias tanpa tanggal
-                # ('deepseek-ai/deepseek-v4-flash') DAN varian pro
-                # ('deepseek-ai/deepseek-v4-pro') dua-duanya sudah membalas 410 Gone
-                # dengan "reached its end of life on 2026-08-07" — bukan gangguan sesaat,
-                # jadi tidak ada gunanya menunggu. Snapshot bertanggal inilah yang masih
-                # dilayani, dan terukur 1-10 detik: tingkat NIM tercepat yang ada.
-                # Saat snapshot ini menyusul pensiun, cari penggantinya di GET /v1/models.
-                os.getenv("AJBOT_DEEPSEEK_NIM_MODEL", "deepseek-ai/deepseek-v4-flash-0731"),
+                os.getenv("AJBOT_DEEPSEEK_NIM_MODEL"),
                 "NVIDIA NIM",
                 _int_env("AJBOT_DEEPSEEK_RPM", 20), _int_env("AJBOT_DEEPSEEK_RPD", 0),
                 "UTC", reasoning=2,
-            ) if nv_key else None
+            ) if (nv_key and os.getenv("AJBOT_DEEPSEEK_NIM_MODEL")) else None
         )
     )
 
@@ -723,19 +816,41 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # OpenRouter, GitHub) di atas kredit NVIDIA NIM yang jumlahnya tetap dan tidak
     # pulih sendiri. Membakar kredit NIM lebih dulu berarti kehilangan tingkat cerdas
     # itu selamanya, sementara kuota harian yang tidak terpakai hangus percuma.
-    # Di dalam kelompok NIM sendiri, urutannya menurut LATENSI TERUKUR pada prompt uji
-    # yang sama, bukan menurut ukuran atau reputasi model — semuanya benar tool calling-nya,
-    # yang membedakan hanya waktu tunggu, dan satu giliran agent mengalikannya 5-10 kali:
-    #   deepseek-v4-flash-0731  1-10 detik
-    #   nemotron-3-super        2-7 detik
-    #   step-3.7-flash          4-73 detik  (ragamnya lebar)
-    #   minimax-m3              16-17 detik
-    #   glm-5.2                 258-276 detik
-    order = [n.strip() for n in os.getenv(
-        "AJBOT_CHAIN",
-        "gemini,openrouter,github,nvidia,deepseek,"
-        "nvidia_stepfun,nvidia_minimax,nvidia_glm,ollama"
-    ).split(",") if n.strip()]
+    # Di dalam tiap kelompok, urutannya menurut LATENSI TERUKUR pada prompt uji yang
+    # sama — bukan menurut ukuran atau reputasi model. Semuanya sudah diverifikasi benar
+    # tool calling-nya; yang membedakan hanya waktu tunggu, dan satu giliran agent
+    # mengalikannya 5-10 kali. Pengukuran 26 Agustus 2026:
+    #
+    #   OpenRouter (kuota harian, semuanya model kuat di koding):
+    #     north-mini-code:free      3,5 detik   256k   <- model KODE, ditaruh paling depan
+    #     laguna-s-2.1:free         2,6 detik   262k
+    #     laguna-xs-2.1:free        1,1 detik   262k   <- tercepat di seluruh rantai
+    #   NVIDIA NIM (kredit tetap, tidak pulih sendiri):
+    #     nemotron-3.5-lightning    1,7 detik
+    #     nemotron-3-super          1,3-7 detik
+    #     step-3.7-flash            4-73 detik  (ragamnya lebar)
+    #     gpt-oss-120b              16,2 detik
+    #     minimax-m3                16-17 detik
+    #     glm-5.2                   258-276 detik
+    #
+    # 'deepseek' tetap ada di urutan supaya key DeepSeek resmi (berbayar) langsung
+    # terpakai begitu dipasang; tanpa key itu spec-nya mengembalikan None dan dilewati.
+    DEFAULT_CHAIN = (
+        "gemini,openrouter_code,openrouter,openrouter_fast,github,"
+        "nvidia_lightning,nvidia,deepseek,"
+        "nvidia_stepfun,nvidia_gptoss,nvidia_minimax,nvidia_glm,ollama"
+    )
+    # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
+    # baik kosong ('AJBOT_CHAIN='), berisi spasi, atau hanya pemisah (',,'). os.getenv
+    # mengembalikan nilai itu apa adanya, bukan default-nya, sehingga satu baris salah
+    # tulis di .env akan diam-diam memangkas seluruh rantai menjadi Ollama saja — agent
+    # jatuh ke model lokal tanpa satu pun pesan yang menjelaskan kenapa. Karena itu yang
+    # diperiksa adalah HASIL parsing-nya, bukan sekadar apakah string-nya kosong.
+    # Prinsip yang sama sudah dipakai _int_env untuk batas kuota.
+    def _urutan(teks: str) -> list[str]:
+        return [n.strip() for n in teks.split(",") if n.strip()]
+
+    order = _urutan(os.getenv("AJBOT_CHAIN") or "") or _urutan(DEFAULT_CHAIN)
 
     chain: list[Candidate] = []
     for name in order:

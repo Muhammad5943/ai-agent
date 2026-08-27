@@ -1,3 +1,18 @@
 #!/bin/bash
-# Wrapper script to run the AI Agent CLI directly using its virtual environment python binary
-/home/muhammad/apps/ai-agent/venv/bin/python /home/muhammad/apps/ai-agent/cli.py "$@"
+# Wrapper perintah `aj-bot`. Dipanggil lewat symlink ~/.local/bin/aj-bot.
+#
+# Memakai .venv (BUKAN venv/). Keduanya ada di repo ini, dan sebelumnya wrapper ini
+# menunjuk venv/ yang tertinggal: tanpa tree_sitter, pymysql, pymongo, redis, dan
+# psycopg2. Akibatnya tool tree-sitter dan seluruh tool database mati diam-diam —
+# tidak sebagai error, hanya sebagai tool yang "tidak tersedia".
+AJBOT_HOME="/home/muhammad/apps/ai-agent"
+PY="$AJBOT_HOME/.venv/bin/python"
+
+if [ ! -x "$PY" ]; then
+    echo "aj-bot: interpreter tidak ada di $PY" >&2
+    echo "  Buat ulang: python3 -m venv $AJBOT_HOME/.venv" >&2
+    echo "  lalu       $AJBOT_HOME/.venv/bin/pip install -r $AJBOT_HOME/requirements.txt" >&2
+    exit 1
+fi
+
+exec "$PY" "$AJBOT_HOME/cli.py" "$@"

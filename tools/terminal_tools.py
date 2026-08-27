@@ -40,6 +40,42 @@ def classify_command(command: str) -> str | None:
     return None
 
 
+# Alasan (kolom kedua DANGEROUS_PATTERNS) yang efeknya TIDAK BISA DIBATALKAN, atau yang
+# menyentuh dunia di luar workspace ini. Mode `auto` tetap berhenti dan bertanya di sini;
+# hanya mode `bypass` (alias --yolo) yang melewatinya.
+#
+# Dua pola SENGAJA tidak masuk daftar karena masih bisa diperbaiki setelah terjadi:
+# "membuka izin file sepenuhnya" (chmod 777) dan "membunuh proses secara paksa" (kill -9).
+HARD_STOP_REASONS: set[str] = {
+    "menghapus file/direktori secara rekursif atau paksa",
+    "menjalankan perintah sebagai root",
+    "memformat filesystem",
+    "menulis langsung ke device/disk",
+    "menulis langsung ke disk",
+    "force push ke remote",
+    "membuang perubahan lokal permanen",
+    "menghapus file untracked",
+    "mematikan/merestart sistem",
+    "fork bomb",
+    "mengeksekusi script dari internet langsung",
+    "mempublikasikan package",
+    "menghapus resource docker",
+    "menghapus tabel/database",
+}
+
+
+def classify_hard_stop(command: str) -> str | None:
+    """
+    Alasan bahaya yang TIDAK BISA DIBATALKAN, atau None.
+
+    Dipakai lapisan izin untuk membedakan "berisiko" dari "tidak ada jalan pulang".
+    Terikat pada teks alasan di DANGEROUS_PATTERNS, jadi mengubah teks itu akan
+    diam-diam melepas rem — test_permissions.py menjaganya (test_hard_stop_reasons_valid).
+    """
+    reason = classify_command(command)
+    return reason if reason in HARD_STOP_REASONS else None
+
+
 class RunTerminalCommandTool(BaseTool):
     @property
     def name(self) -> str:
@@ -165,6 +201,16 @@ class ToolRegistry:
             )
         self._tools[tool.name] = tool
         return tool
+
+    def unregister(self, name: str) -> BaseTool | None:
+        """
+        Membuang satu tool dari registry, mengembalikan yang dibuang (None bila tak ada).
+
+        Dipakai saat sebuah mode izin melarang seluruh kategori tool: menghilangkan
+        tool-nya dari daftar lebih murah daripada membiarkan model memanggilnya lalu
+        ditolak berulang kali — sekaligus menghemat token skema tool.
+        """
+        return self._tools.pop(name, None)
 
     def get(self, name: str) -> BaseTool | None:
         return self._tools.get(name)

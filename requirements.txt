@@ -15,3 +15,6 @@ pymongo
 redis
 psycopg2-binary
 pymysql
+# Opsional: tombol tempel gambar dari clipboard di Streamlit UI.
+# ui/chat.py tetap jalan tanpa paket ini — tombolnya saja yang tidak muncul.
+streamlit-paste-button

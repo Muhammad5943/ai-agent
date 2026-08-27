@@ -890,7 +890,11 @@ class CodingAgent:
             try:
                 decision = on_tool_start(tool_name, tool_args)
             except ToolDenied as e:
-                return f"Ditolak oleh user: {e}"
+                # Bukan "ditolak oleh user": ToolDenied juga dilempar oleh lapisan izin
+                # saat MODE yang menolak (plan mode), bukan orangnya. Pesannya sendiri
+                # yang menjelaskan siapa yang menolak dan kenapa. Awalan "Ditolak"
+                # dipertahankan karena dipakai untuk menandai kegagalan (baris 58, 907).
+                return f"Ditolak: {e}"
             if decision is False:
                 result = (
                     f"Ditolak oleh user: eksekusi '{tool_name}' tidak diizinkan. "
