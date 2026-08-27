@@ -16,6 +16,11 @@ from .code_analysis import (
     register_code_analysis_skill
 )
 
+from .memories import (
+    MemoriesSkill,
+    register_memories_skill
+)
+
 __all__ = [
     # File Operations
     'FileOperationsSkill',
@@ -29,6 +34,10 @@ __all__ = [
     # Code Analysis
     'CodeAnalysisSkill',
     'register_code_analysis_skill',
+    
+    # Memories
+    'MemoriesSkill',
+    'register_memories_skill',
 ]
 
 
@@ -53,5 +62,8 @@ def register_all_skills(registry):
     
     # Register code analysis
     skills['code_analysis'] = register_code_analysis_skill(registry)
+    
+    # Register memories
+    skills['memories'] = register_memories_skill(registry)
     
     return skills
