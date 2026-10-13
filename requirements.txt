@@ -18,3 +18,8 @@ pymysql
 # Opsional: tombol tempel gambar dari clipboard di Streamlit UI.
 # ui/chat.py tetap jalan tanpa paket ini — tombolnya saja yang tidak muncul.
 streamlit-paste-button
+
+# Tool `run_tests` agent memanggil pytest lewat interpreter venv ini. Tanpa paketnya,
+# setiap permintaan "jalankan test" membalas "No module named pytest" dan agent
+# kehilangan satu-satunya cara membuktikan perbaikannya benar.
+pytest>=8.0

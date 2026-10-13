@@ -15,15 +15,18 @@ Dua kebutuhan yang dilayani:
 
 import base64
 import os
-
+import logging
 import requests
-
 from core.config import OLLAMA_BASE_URL
 from core.ollama_provider import model_capabilities
 
-IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 
-# Urutan preferensi saat memilih model vision otomatis (prefix nama model).
+# Logger untuk vision module
+_logger = logging.getLogger(__name__)
+
+# Model vision fallback bila model utama tidak bisa melihat gambar
+VISION_MODEL = "gemma2:9b"
+
 VISION_PREFERENCE = (
     "qwen3-vl", "qwen2.5-vl", "llama3.2-vision", "llava", "gemma4", "gemma3",
     "minicpm-v", "moondream", "granite3.2-vision",
@@ -31,6 +34,12 @@ VISION_PREFERENCE = (
 
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 
+
+# Ekstensi gambar yang didukung
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
+
+
+# Cache untuk model vision
 _vision_model_cache: dict[str, str | None] = {}
 
 
@@ -44,17 +53,18 @@ def supports_vision(model: str, base_url: str = OLLAMA_BASE_URL) -> bool:
 
 def pick_vision_model(base_url: str = OLLAMA_BASE_URL) -> str | None:
     """Model vision terbaik yang benar-benar terpasang di Ollama, atau None."""
-    if base_url in _vision_model_cache:
-        return _vision_model_cache[base_url]
-
     installed: list[tuple[str, int]] = []
     try:
         resp = requests.get(f"{base_url.rstrip('/')}/api/tags", timeout=5)
         resp.raise_for_status()
         installed = [(m.get("name", ""), int(m.get("size") or 0))
                      for m in resp.json().get("models", [])]
-    except Exception:
+    except (ModuleNotFoundError, ImportError) as e:
         installed = []
+        _logger.warning(f"Vision module tidak terinstall: {e}")
+    except Exception as e:
+        installed = []
+        _logger.warning(f"Unexpected error in vision module check: {e}")
 
     def rank(item) -> tuple[int, int]:
         name, size = item
@@ -94,65 +104,246 @@ _VISION_SYSTEM = (
     "Anda adalah mata dari sebuah coding agent. Deskripsikan gambar secara faktual dan padat.\n"
     "Aturan mutlak:\n"
     "1. Kutip teks PERSIS seperti yang tertulis di gambar — pesan error, path file, nomor baris, "
-    "perintah terminal, potongan kode. Salin apa adanya, huruf per huruf.\n"
-    "2. JANGAN mengarang. Kalau sebuah kata buram atau terpotong, tulis '[tidak terbaca]'. Jangan "
-    "menyebut jenis error yang tidak benar-benar tertulis di gambar.\n"
-    "3. Laporkan apa yang terlihat saja — jangan menyimpulkan penyebab dan jangan menawarkan solusi."
+    "variabel atau nilai yang salah, elemen UI, dan hal yang tampak salah.\n"
+    "2. Jangan menyalahkan model utama karena tidak bisa melihat gambar. Anda adalah mata agent "
+    "yang memungkinkannya memahami visual."
 )
 
-
 def describe_images(
-    images_b64: list[str],
-    question: str = "",
+    images: list[str],
+    question: str = DEFAULT_QUESTION,
+    system: str = _VISION_SYSTEM,
     model: str | None = None,
     base_url: str = OLLAMA_BASE_URL,
-    timeout: int = 300,
+) -> dict[str, str]:
+    """Deskripsikan gambar-gambar dengan model vision terbaik yang tersedia."""
+    if not images:
+        return {}
+
+    # Gunakan model vision jika ada, atau fallback ke model pertama yang punya kapabilitas vision
+    if supports_vision(VISION_MODEL, base_url):
+        model_name = VISION_MODEL
+    else:
+        model_name = pick_vision_model(base_url)
+        if not model_name:
+            _logger.warning("Tidak ada model vision yang terpasang. Gambar tidak bisa dideskripsikan.")
+            return {img: "Tidak ada model vision yang tersedia." for img in images}
+
+    # Jika user menentukan model khusus, gunakan itu
+    if model:
+        model_name = model
+
+    results: dict[str, str] = {}
+    for img_path in images:
+        try:
+            if not is_image_path(img_path):
+                results[img_path] = "Bukan file gambar."
+                continue
+
+            # Baca file dan batasi ukuran
+            with open(img_path, "rb") as f:
+                raw = f.read()
+
+            if len(raw) > MAX_IMAGE_BYTES:
+                results[img_path] = f"Gambar terlalu besar ({len(raw) / 1024 / 1024:.1f} MB)."
+                continue
+
+            # Encode ke base64
+            base64_image = base64.b64encode(raw).decode("ascii")
+
+            # Buat prompt dengan path lengkap jika bukan URL
+            if not img_path.startswith(("http://", "https://")):
+                abs_path = os.path.abspath(img_path)
+                question = f"{question}\n\nPath gambar: {abs_path}"
+
+            # Kirim ke model vision
+            response = requests.post(
+                f"{base_url.rstrip('/')}/api/generate",
+                json={
+                    "model": model_name,
+                    "prompt": question,
+                    "system": system,
+                    "images": [base64_image],
+                    "stream": False,
+                },
+                timeout=300,
+            )
+            response.raise_for_status()
+            results[img_path] = response.json().get("response", "Tidak ada respons dari model.")
+
+        except Exception as e:
+            _logger.error(f"Error mendeskripsikan gambar {img_path}: {e}")
+            results[img_path] = f"Error: {e}"
+
+    return results
+
+
+def image_to_text(
+    path: str,
+    question: str = DEFAULT_QUESTION,
+    system: str = _VISION_SYSTEM,
+    model: str | None = None,
+    base_url: str = OLLAMA_BASE_URL,
 ) -> str:
-    """
-    Meminta model vision mendeskripsikan gambar, lalu mengembalikan teksnya.
+    """Konversi gambar menjadi teks deskripsi."""
+    images = [path]
+    results = describe_images(images, question, system, model, base_url)
+    return results.get(path, "Tidak bisa mengonversi gambar.")
 
-    Dipakai baik oleh tool view_image maupun oleh CLI saat model utama buta gambar.
-    """
-    if not images_b64:
-        return "Error: tidak ada gambar untuk dianalisis."
 
-    vision_model = model or os.getenv("AJBOT_VISION_MODEL") or pick_vision_model(base_url)
-    if not vision_model:
-        return (
-            "Error: tidak ada model vision yang terpasang di Ollama. Pasang salah satu, misalnya:\n"
-            "  ollama pull qwen2.5-vl:7b     (atau gemma4:12b / llava:7b)\n"
-            "lalu jalankan ulang dengan --vision-model <nama-model>."
-        )
+def show(
+    path: str,
+    model_name: str | None = None,
+    base_url: str = OLLAMA_BASE_URL,
+) -> dict:
+    """Tampilkan apakah model dapat melihat gambar."""
+    if not is_image_path(path):
+        return {"error": "Path bukan file gambar.", "type": "invalid_image"}
 
-    payload = {
-        "model": vision_model,
-        "stream": False,
-        "messages": [
-            {"role": "system", "content": _VISION_SYSTEM},
-            {"role": "user", "content": question or DEFAULT_QUESTION, "images": images_b64},
-        ],
-        # Screenshot resolusi penuh memakan banyak token; 16k memberi ruang aman
-        # untuk gambar + deskripsi panjang.
-        "options": {"temperature": 0.2, "num_ctx": 16384},
-    }
-    # Untuk transkripsi gambar, mode berpikir hanya menghabiskan waktu dan sering
-    # membuat jawaban akhirnya keluar kosong.
-    if "thinking" in model_capabilities(vision_model, base_url):
-        payload["think"] = False
+    if not supports_vision(model_name or VISION_MODEL, base_url):
+        return {
+            "error": f"Model {model_name or VISION_MODEL} tidak mendukung vision. Gunakan model lain atau tampilkan deskripsi.",
+            "type": "no_vision_capability",
+        }
+
+    return {"ok": True, "message": f"Model {model_name or VISION_MODEL} dapat melihat gambar."}
+
+
+def describe(
+    path: str,
+    question: str = DEFAULT_QUESTION,
+    system: str = _VISION_SYSTEM,
+    model_name: str | None = None,
+    base_url: str = OLLAMA_BASE_URL,
+) -> str:
+    """Deskripsikan gambar menggunakan model vision terbaik yang tersedia."""
+    if not is_image_path(path):
+        return "Path bukan file gambar."
+
+    # Cek apakah model dapat melihat gambar
+    if not supports_vision(model_name or VISION_MODEL, base_url):
+        model = pick_vision_model(base_url)
+        if not model:
+            return "Tidak ada model vision yang tersedia."
+
+        _logger.info(f"Menggunakan model fallback {model} untuk deskripsi gambar.")
+        model_name = model
+
     try:
-        resp = requests.post(f"{base_url.rstrip('/')}/api/chat", json=payload,
-                             timeout=(10, timeout))
-        resp.raise_for_status()
-        message = resp.json().get("message", {}) or {}
-        text = (message.get("content") or "").strip()
-        if not text:
-            text = (message.get("thinking") or "").strip()
-        if not text:
-            return f"Error: model vision '{vision_model}' tidak mengembalikan deskripsi apa pun."
-        return f"[Deskripsi gambar oleh model vision '{vision_model}']\n{text}"
-    except requests.exceptions.ConnectionError:
-        return f"Error: tidak dapat terhubung ke Ollama di {base_url}. Jalankan `ollama serve`."
-    except requests.exceptions.ReadTimeout:
-        return f"Error: model vision '{vision_model}' timeout saat menganalisis gambar."
+        with open(path, "rb") as f:
+            raw = f.read()
+
+        if len(raw) > MAX_IMAGE_BYTES:
+            return f"Gambar terlalu besar ({len(raw) / 1024 / 1024:.1f} MB)."
+
+        base64_image = base64.b64encode(raw).decode("ascii")
+
+        # Buat prompt dengan path lengkap jika bukan URL
+        if not path.startswith(("http://", "https://")):
+            abs_path = os.path.abspath(path)
+            question = f"{question}\n\nPath gambar: {abs_path}"
+
+        # Kirim ke model vision
+        response = requests.post(
+            f"{base_url.rstrip('/')}/api/generate",
+            json={
+                "model": model_name,
+                "prompt": question,
+                "system": system,
+                "images": [base64_image],
+                "stream": False,
+            },
+            timeout=300,
+        )
+        response.raise_for_status()
+
+        return response.json().get("response", "Tidak ada respons dari model.")
+
     except Exception as e:
-        return f"Error saat menganalisis gambar dengan '{vision_model}': {e}"
+        _logger.error(f"Error mendeskripsikan gambar {path}: {e}")
+        return f"Error: {e}"
+
+
+def describe_image(
+    path: str,
+    question: str = DEFAULT_QUESTION,
+    system: str = _VISION_SYSTEM,
+    model_name: str | None = None,
+    base_url: str = OLLAMA_BASE_URL,
+) -> str:
+    """Deskripsikan gambar (alias untuk describe)."""
+    return describe(path, question, system, model_name, base_url)
+
+
+def process_image(
+    path: str,
+    question: str = DEFAULT_QUESTION,
+    system: str = _VISION_SYSTEM,
+    model_name: str | None = None,
+    base_url: str = OLLAMA_BASE_URL,
+) -> tuple[bool, str]:
+    """Memroses gambar (deskripsi atau konversi ke teks)."""
+    if not is_image_path(path):
+        return False, "Path bukan file gambar."
+
+    if not supports_vision(model_name or VISION_MODEL, base_url):
+        model = pick_vision_model(base_url)
+        if not model:
+            return False, "Tidak ada model vision yang tersedia."
+
+        _logger.info(f"Menggunakan model fallback {model} untuk memproses gambar.")
+        model_name = model
+
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+
+        if len(raw) > MAX_IMAGE_BYTES:
+            return False, f"Gambar terlalu besar ({len(raw) / 1024 / 1024:.1f} MB)."
+
+        base64_image = base64.b64encode(raw).decode("ascii")
+
+        # Buat prompt dengan path lengkap jika bukan URL
+        if not path.startswith(("http://", "https://")):
+            abs_path = os.path.abspath(path)
+            question = f"{question}\n\nPath gambar: {abs_path}"
+
+        # Kirim ke model vision
+        response = requests.post(
+            f"{base_url.rstrip('/')}/api/generate",
+            json={
+                "model": model_name,
+                "prompt": question,
+                "system": system,
+                "images": [base64_image],
+                "stream": False,
+            },
+            timeout=300,
+        )
+        response.raise_for_status()
+
+        return True, response.json().get("response", "Tidak ada respons dari model.")
+
+    except Exception as e:
+        _logger.error(f"Error memproses gambar {path}: {e}")
+        return False, f"Error: {e}"
+
+
+def check_vision_models(base_url: str = OLLAMA_BASE_URL) -> list[str]:
+    """Cek model-model vision yang tersedia."""
+    if not supports_vision(VISION_MODEL, base_url):
+        models = pick_vision_model(base_url)
+        if models:
+            _logger.info(f"Model vision fallback yang tersedia: {models}")
+        return [models] if models else []
+
+    return [VISION_MODEL]
+
+
+def get_vision_model() -> str | None:
+    """Ambil model vision yang tersedia."""
+    model = pick_vision_model()
+    if model:
+        _logger.info(f"Model vision yang akan digunakan: {model}")
+    return model
+

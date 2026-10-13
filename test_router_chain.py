@@ -64,14 +64,61 @@ def test_ollama_selalu_jadi_jaring_terakhir():
 def test_tingkat_tanpa_key_dilewati():
     """Menaruh satu key baru di .env harus cukup untuk menyalakan tingkatnya."""
     assert chain_with(OPENROUTER_API_KEY="x") == [
-        "openrouter_code", "openrouter", "openrouter_fast", "ollama"]
+        "openrouter_minimax", "openrouter_code", "openrouter", "openrouter_fast",
+        "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
-        "nvidia_lightning", "nvidia", "nvidia_stepfun", "nvidia_gptoss",
-        "nvidia_minimax", "nvidia_glm", "ollama"]
+        "nvidia_gptoss", "nvidia_ultra", "nvidia_lightning", "nvidia",
+        "nvidia_stepfun", "nvidia_minimax", "ollama"]
     assert chain_with(GEMINI_API_KEY="x") == ["gemini", "ollama"]
     assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "ollama"], "alias GOOGLE_API_KEY"
-    assert chain_with(GITHUB_TOKEN="x") == ["github", "ollama"], "alias GITHUB_TOKEN"
-    print("  ✓ 5 kombinasi key menghasilkan tingkat yang tepat")
+    # GitHub Models dan nvidia_glm sama-sama membalas 410 dan sudah dikeluarkan dari
+    # urutan bawaan, tetapi spec-nya harus tetap bisa dipanggil lewat AJBOT_CHAIN —
+    # itu jalur pemulihannya kalau salah satu hidup lagi.
+    assert chain_with(GITHUB_TOKEN="x") == ["ollama"], "tingkat 410 tidak ikut bawaan"
+    assert chain_with(GITHUB_TOKEN="x", AJBOT_CHAIN="github") == ["github", "ollama"]
+    assert chain_with(NVIDIA_API_KEY="x", AJBOT_CHAIN="nvidia_glm") == [
+        "nvidia_glm", "ollama"]
+    print("  ✓ 7 kombinasi key menghasilkan tingkat yang tepat")
+
+
+def test_tingkat_lokal_tidak_pernah_mendahului_cloud():
+    """
+    Model lokal adalah yang paling lemah di rantai; tempatnya di akhir, untuk SEMUA
+    peran. Revisi sebelumnya melanggar ini dua kali sekaligus: satu spec duplikat
+    menaruh Ollama di posisi kedua rantai utama, dan `for_role` mengurutkan peran
+    non-penalaran menurut `reasoning` MENAIK sehingga Ollama (reasoning 0) selalu
+    menang. Akibatnya model 9B lokal mengerjakan hampir semua giliran coder dan
+    researcher, padahal tingkat cloud masih penuh kuota.
+    """
+    from core.model_router import build_router
+
+    for k in _KEYS:
+        os.environ[k] = ""
+    os.environ["OPENROUTER_API_KEY"] = "x"
+    os.environ["NVIDIA_API_KEY"] = "x"
+    os.environ.pop("AJBOT_CHAIN", None)
+
+    router = build_router()
+    nama = [c.name for c in router.candidates]
+    assert nama.count("ollama") == 1, f"kandidat 'ollama' duplikat: {nama}"
+    assert nama[-1] == "ollama", f"Ollama bukan yang terakhir: {nama}"
+
+    for peran in ("planner", "reviewer", "coder", "researcher"):
+        urutan = [c.name for c in router.for_role(peran).candidates]
+        assert urutan[-1] == "ollama", f"peran {peran} menaruh lokal di {urutan[:3]}"
+
+    # Peran yang menilai atau menulis kode harus dapat penalaran tertinggi yang ada.
+    for peran in ("planner", "reviewer", "coder"):
+        depan = router.for_role(peran).candidates[0]
+        assert depan.reasoning == max(c.reasoning for c in router.candidates), (
+            f"peran {peran} dipimpin {depan.name} (reasoning {depan.reasoning})"
+        )
+    # Researcher memanggil API belasan kali untuk membaca file: yang menentukan
+    # kecepatan, bukan penalaran.
+    depan = router.for_role("researcher").candidates[0]
+    tercepat = min(c.latency_s for c in router.candidates if not c.local and c.latency_s)
+    assert depan.latency_s == tercepat, f"researcher dipimpin {depan.name}"
+    print("  ✓ lokal selalu di akhir; coder/planner/reviewer dapat model terkuat")
 
 
 def test_kuota_harian_sebelum_kredit_tetap():
@@ -82,7 +129,7 @@ def test_kuota_harian_sebelum_kredit_tetap():
     terpakai hangus percuma.
     """
     rantai = chain_with(GEMINI_API_KEY="x", OPENROUTER_API_KEY="x",
-                        GITHUB_MODELS_TOKEN="x", NVIDIA_API_KEY="x")
+                        NVIDIA_API_KEY="x")
     harian = [i for i, n in enumerate(rantai)
               if n.startswith(("gemini", "openrouter", "github"))]
     kredit = [i for i, n in enumerate(rantai) if n.startswith(("nvidia", "deepseek"))]
@@ -92,6 +139,12 @@ def test_kuota_harian_sebelum_kredit_tetap():
         "model KODE harus di depan model tercepat — selisih 2,4 detik tidak sebanding "
         "dengan selisih kualitas patch"
     )
+    # Aturan yang sama, satu tingkat lebih tegas: yang MENYELESAIKAN analisis kode di
+    # depan yang sekadar cepat. openrouter_minimax dan nvidia_gptoss lulus uji analisis
+    # 30 Agustus 2026; laguna-xs dan nemotron-lightning bocor penalaran lalu terpotong.
+    assert rantai.index("openrouter_minimax") < rantai.index("openrouter_fast")
+    assert rantai.index("nvidia_gptoss") < rantai.index("nvidia_lightning")
+    assert rantai.index("nvidia_gptoss") < rantai.index("nvidia")
     print(f"  ✓ {len(harian)} tingkat kuota harian mendahului {len(kredit)} tingkat kredit")
 
 
@@ -167,6 +220,7 @@ def test_override_env_dihormati():
 TESTS = [
     test_ollama_selalu_jadi_jaring_terakhir,
     test_tingkat_tanpa_key_dilewati,
+    test_tingkat_lokal_tidak_pernah_mendahului_cloud,
     test_kuota_harian_sebelum_kredit_tetap,
     test_deepseek_tanpa_default_yang_mati,
     test_ajbot_chain_kosong_tidak_memangkas_rantai,

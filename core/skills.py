@@ -87,14 +87,16 @@ def _parse_front_matter(raw: str) -> tuple[dict[str, str], str]:
     if end is None:
         return {}, raw
 
-    meta: dict[str, str] = {}
+    meta: dict[str, str] | None = None
     for line in lines[1:end]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         key, sep, value = line.partition(":")
         if sep:
+            if meta is None:
+                meta = {}
             meta[key.strip().lower()] = value.strip()
-    return meta, "\n".join(lines[end + 1:]).strip()
+    return meta or {}, "\n".join(lines[end + 1:]).strip()
 
 
 def _load_dir(directory: str) -> dict[str, Skill]:

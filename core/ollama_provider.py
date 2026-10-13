@@ -1,6 +1,6 @@
 import os
 import json
-
+import logging
 import requests
 
 from core.llm_provider import LLMProvider
@@ -14,6 +14,10 @@ REQUEST_TIMEOUT = (10, 600)  # (connect, read) — read panjang karena model lok
 # itu terukur 7-20 detik (gemma4:26b 19 GB) sebelum token pertama keluar — jeda yang
 # muncul justru saat user baru selesai mengetik. 30 menit menutup kasus itu.
 DEFAULT_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
+REQUEST_TIMEOUT = (10, 600)  # (connect, read) — read panjang karena model lokal bisa lambat
+
+# Logger untuk Ollama provider
+_logger = logging.getLogger(__name__)
 
 _capabilities_cache: dict[tuple[str, str], set[str]] = {}
 
@@ -33,8 +37,18 @@ def model_capabilities(model: str, base_url: str = "http://localhost:11434") -> 
         resp = requests.post(f"{key[0]}/api/show", json={"model": model}, timeout=10)
         resp.raise_for_status()
         caps = {str(c).lower() for c in (resp.json().get("capabilities") or [])}
-    except Exception:
+    except ConnectionError as e:
         caps = set()
+        _logger.warning(f"Connection failed for {key}: {e}")
+    except TimeoutError as e:
+        caps = set()
+        _logger.warning(f"Timeout for {key}: {e}")
+    except requests.HTTPError as e:
+        caps = set()
+        _logger.warning(f"HTTP error for {key}: {e}")
+    except Exception as e:
+        caps = set()
+        _logger.warning(f"Unexpected error for {key}: {e}")
     _capabilities_cache[key] = caps
     return caps
 

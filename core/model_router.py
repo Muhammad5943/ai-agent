@@ -213,10 +213,20 @@ class Candidate:
     local: bool = False                # True = tidak menembak internet
     key_tail: str = ""                 # 6 karakter terakhir API key, untuk sidik jari
     context_window: int = 32_000       # token prompt maksimum model ini
-    # Kekuatan penalaran relatif (0-3). Bukan tolok ukur resmi — hanya urutan yang
-    # dipakai memilih model untuk sub-agent yang tugasnya menuntut penalaran
-    # (planner, reviewer) versus yang cuma butuh cepat (researcher).
+    # Kekuatan penalaran relatif (0-3), diisi dari hasil uji analisis kode bertanggal
+    # di build_chain — BUKAN dari ukuran atau reputasi model. Yang diukur: apakah
+    # model menemukan bug yang sengaja ditanam, dan apakah ia SELESAI menjawab
+    # (banyak model reasoning gratis menghabiskan anggaran token di penalaran lalu
+    # mengembalikan jawaban kosong — tidak berguna di dalam loop ReAct).
+    #   3 = menemukan bug halus dan menutup jawabannya
+    #   2 = menemukan bug yang jelas saja
+    #   1 = jawabannya sering bocor penalaran atau tidak selesai
+    #   0 = tidak bisa diandalkan untuk analisis; hanya jaring pengaman
     reasoning: int = 1
+    # Detik untuk satu panggilan tool-calling pada prompt uji yang sama. Dipakai
+    # `for_role` mengurutkan peran yang memanggil API belasan kali (researcher).
+    # 0 = belum diukur.
+    latency_s: float = 0.0
     _provider: LLMProvider | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -276,24 +286,43 @@ class RouterProvider(LLMProvider):
         """Dipanggil sebelum tiap giliran agent — melepas ikatan sticky."""
         self._sticky = None
 
+    # Peran yang pekerjaannya MENILAI atau MENULIS kode. Semuanya butuh model
+    # terkuat, bukan tercepat: satu jawaban dangkal dari 'coder' menghasilkan patch
+    # yang harus diulang, dan itu jauh lebih mahal daripada menunggu 20 detik.
+    # 'coder' dulu tidak ada di daftar ini — akibatnya sub-agent yang MENULIS kode
+    # justru diarahkan ke tingkat berpenalaran paling rendah di rantai.
+    THINKING_ROLES = ("planner", "reviewer", "coder")
+
     def for_role(self, role: str) -> "RouterProvider":
         """
         Router turunan dengan urutan kandidat disesuaikan jenis tugas sub-agent.
 
         Ledger-nya SAMA (kuota dihitung sekali untuk seluruh proses), yang berbeda
-        hanya urutan preferensi. Alasannya: model lemah tidak boleh kebagian bagian
-        yang menuntut penalaran (merencanakan, mengkritik hasil), sementara pekerjaan
-        eksplorasi yang panjang justru harus jatuh ke model tercepat karena ia
-        dipanggil berkali-kali.
+        hanya urutan preferensi:
+
+        - planner/reviewer/coder → penalaran tertinggi lebih dulu. Merencanakan,
+          mengkritik, dan menulis kode sama-sama gagal diam-diam kalau modelnya
+          dangkal: hasilnya tetap keluar, hanya salah.
+        - researcher → tercepat lebih dulu, karena peran ini memanggil API belasan
+          kali untuk membaca file dan tidak menyimpulkan apa pun.
+
+        Yang TIDAK boleh terjadi pada dua-duanya: tingkat lokal naik ke depan.
+        Urutan lama memakai `reasoning` menaik untuk peran non-penalaran, dan karena
+        Ollama bernilai 0 ia selalu menang — model 9B lokal mengerjakan SEMUA tugas
+        coder dan researcher selama tingkat cloud masih penuh kuota. Sekarang tingkat
+        lokal dipaksa ke belakang untuk kedua peran; ia tetap dipakai, tetapi sebagai
+        jaring pengaman seperti di rantai utama, bukan sebagai pilihan pertama.
         """
-        want_reasoning = role in ("planner", "reviewer")
-        ordered = sorted(
-            self.candidates,
-            key=lambda c: (
-                -c.reasoning if want_reasoning else c.reasoning,
-                self.candidates.index(c),
-            ),
-        )
+        if role in self.THINKING_ROLES:
+            def urutan(c: Candidate) -> tuple:
+                return (c.local, -c.reasoning, self.candidates.index(c))
+        else:
+            def urutan(c: Candidate) -> tuple:
+                # latency_s 0 berarti belum diukur — ditaruh setelah yang terukur
+                # supaya tebakan tidak mengalahkan angka.
+                return (c.local, c.latency_s or 1e6, self.candidates.index(c))
+
+        ordered = sorted(self.candidates, key=urutan)
         sub = RouterProvider(ordered, ledger=self.ledger, on_event=self.on_event)
         sub.active = self.active if self.active in ordered else ordered[0]
         return sub
@@ -414,6 +443,15 @@ class RouterProvider(LLMProvider):
                 )
                 self._record_success(cand)
                 return content, calls
+            # Satu handler saja, dan sengaja selebar mungkin: `classify` yang menilai
+            # arti kegagalannya, jadi memisahkan tipe exception di sini tidak mengubah
+            # apa pun. Versi sebelumnya punya tiga cabang identik, dan cabang tengahnya
+            # menyebut `requests.HTTPError` padahal modul `requests` tidak pernah
+            # di-import di berkas ini — Python mengevaluasi tuple pada klausa except
+            # saat exception TERJADI, sehingga kegagalan provider apa pun yang bukan
+            # ConnectionError/TimeoutError berubah menjadi NameError yang lolos keluar
+            # dari `chat()`. Persis pada saat fallback paling dibutuhkan, fallback-nya
+            # justru tidak pernah berjalan.
             except Exception as e:
                 kind = self._record_failure(cand, e)
                 last_err = f"{cand.label}: {kind} — {e}"
@@ -522,7 +560,8 @@ def _fmt_eta(seconds: float) -> str:
 # ------------------------------------------------------- rantai bawaan
 
 def _openai_candidate(name, label, base_url, key, model, provider_name,
-                      rpm, rpd, tz, reasoning: int = 1) -> Candidate:
+                      rpm, rpd, tz, reasoning: int = 1,
+                      latency_s: float = 0.0) -> Candidate:
     from core.openai_provider import OpenAIProvider, window_for_model
 
     window = window_for_model(model)
@@ -532,7 +571,7 @@ def _openai_candidate(name, label, base_url, key, model, provider_name,
                                      provider_name=provider_name, strict=True,
                                      context_window=window),
         rpm=rpm, rpd=rpd, tz=tz, key_tail=str(key)[-6:],
-        context_window=window, reasoning=reasoning,
+        context_window=window, reasoning=reasoning, latency_s=latency_s,
     )
 
 
@@ -561,10 +600,17 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     """
     Menyusun rantai fallback dari env yang tersedia.
 
-    Urutan bawaan: Gemini → OpenRouter (model :free) → GitHub Models → lima tingkat
-    NVIDIA NIM (nemotron → deepseek → step → minimax → glm, diurutkan menurut latensi
-    terukur) → Ollama lokal. Provider tanpa API key otomatis dilewati, jadi menaruh satu
-    key baru di .env sudah cukup untuk mengaktifkan tingkat tersebut.
+    Urutan bawaan: Gemini → OpenRouter (model :free) → NVIDIA NIM → Ollama lokal.
+    Provider tanpa API key otomatis dilewati, jadi menaruh satu key baru di .env sudah
+    cukup untuk mengaktifkan tingkat tersebut.
+
+    Yang berubah pada revisi 30 Agustus 2026: urutannya tidak lagi disusun menurut
+    LATENSI saja. Latensi hanya mengukur seberapa cepat model membalas, bukan apakah
+    balasannya bisa dipakai — dan uji analisis kode (lihat tabel di bawah) menunjukkan
+    tiga tingkat teratas lama justru gagal MENYELESAIKAN jawaban pada tugas mencari
+    bug. Untuk agent yang tugasnya membaca kode, mencari bug, dan menulis patch, model
+    yang menjawab dalam 2 detik tanpa kesimpulan lebih buruk daripada model yang butuh
+    6 detik lalu menunjuk barisnya.
     """
     from core.ollama_provider import OllamaProvider
 
@@ -584,34 +630,67 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "Gemini",
         _int_env("AJBOT_GEMINI_RPM", 10), _int_env("AJBOT_GEMINI_RPD", 200),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
-        reasoning=3,
+        reasoning=3, latency_s=2.0,
     )
+
+    # CATATAN: dulu ada spec "rafw007" di sini yang menaruh Ollama lokal di posisi
+    # KEDUA rantai, di atas seluruh tingkat cloud. Dibuang, karena tiga hal sekaligus:
+    #
+    #   1. Ia memakai `name="ollama"`, sama persis dengan tingkat Ollama di akhir
+    #      rantai. Dua kandidat bernama sama berbagi satu entri ledger, dan sticky
+    #      per-giliran (`_sticky`) mencocokkan keduanya sekaligus.
+    #   2. Kedua lambda menutup variabel `model` YANG SAMA, dan variabel itu ditimpa
+    #      lagi di bawah sebelum lambda-nya dipanggil. Late binding: tingkat "rafw007"
+    #      justru berjalan dengan model milik tingkat "ollama", bukan miliknya.
+    #   3. Yang terpenting: menaruh model lokal 9B di atas semua tingkat cloud berarti
+    #      model paling lemah di rantai yang mengerjakan hampir semua giliran. Pada uji
+    #      analisis kode 30 Agustus 2026, rafw007/qwen35-claude-coder:9b MENGARANG bug
+    #      yang tidak ada ("operator `or` salah") dan melewatkan bug yang sebenarnya.
+    #
+    # Model lokal mana pun tetap bisa dipilih lewat AJBOT_OLLAMA_MODEL — bedanya
+    # sekarang ia dipakai sebagai jaring pengaman di akhir, bukan sebagai pilihan
+    # pertama.
 
     or_key = os.getenv("OPENROUTER_API_KEY")
     OR_URL = "https://openrouter.ai/api/v1"
 
-    # --- tiga tingkat OpenRouter, semuanya model yang KUAT DI KODING ---
+    # --- tingkat OpenRouter, semuanya model yang KUAT DI KODING ---
     #
-    # Diukur 26 Agustus 2026 dengan prompt uji yang sama (system "wajib pakai tool" +
-    # satu permintaan yang memaksa read_file), memakai key user sendiri. Yang dicatat
-    # bukan reputasi model, melainkan tiga fakta yang menentukan apakah ia bisa dipakai
-    # agent: gratis, benar tool calling-nya, dan berapa lama menjawabnya.
+    # PENTING soal kuota OpenRouter: batas ':free' berlaku untuk SELURUH akun, bukan
+    # per model — 'Rate limit exceeded: free-models-per-day'. Jadi begitu jatah harian
+    # habis, KETIGA tingkat laguna/north-mini-code mati bersamaan (terbukti 30 Agustus
+    # 2026: ketiganya 429 dalam pengukuran yang sama). Menaruh banyak tingkat
+    # OpenRouter berurutan TIDAK menambah ketahanan; yang menolong justru punya tingkat
+    # NIM yang sehat di bawahnya.
     #
-    #   poolside/laguna-xs-2.1:free    1,1 detik   tool call BENAR   262k
-    #   poolside/laguna-s-2.1:free     2,6 detik   tool call BENAR   262k
-    #   cohere/north-mini-code:free    3,5 detik   tool call BENAR   256k
-    #   nvidia/nemotron-3-super:free   7,0 detik   tool call BENAR   262k
-    #   z-ai/glm-5.2:free              429 (rate limit sementara)    256k
-    #   google/gemma-4-31b-it:free     429 (rate limit sementara)    262k
-    #   google/gemma-2-9b-it:free      404 "No endpoints found"  <-- default LAMA, MATI
+    # Diukur ulang 30 Agustus 2026 dengan dua prompt: (a) tool calling — system "wajib
+    # pakai tool" + permintaan yang memaksa read_file; (b) analisis kode — satu fungsi
+    # dengan bug late-binding closure yang sengaja ditanam.
     #
-    # Default lama menunjuk model yang sudah tidak punya endpoint sama sekali, jadi
-    # tingkat OpenRouter membuang satu request tiap giliran hanya untuk menemukan
-    # bahwa ia mati. Itu diperbaiki di sini.
+    #   minimax/minimax-m3:free        2,0 detik  tool OK  1M    analisis: TERBAIK
+    #   cohere/north-mini-code:free    429 (jatah harian akun habis)   256k
+    #   poolside/laguna-s-2.1:free     429 (jatah harian akun habis)   262k
+    #   poolside/laguna-xs-2.1:free    429 (jatah harian akun habis)   262k
+    #   thinkingmachines/inkling:free  403 "only available on agentic harnesses"
     #
-    # north-mini-code ditaruh paling depan meski bukan yang tercepat: ia satu-satunya
-    # di daftar yang memang model KODE, dan selisih 0,9 detik tidak sebanding dengan
-    # selisih kualitas patch pada tugas edit-file.
+    # minimax-m3 ditaruh PALING DEPAN di kelompok ini, dan ini pembalikan dari revisi
+    # sebelumnya yang mengurutkan menurut latensi. Alasannya: pada uji analisis kode ia
+    # SATU-SATUNYA model di seluruh rantai — cloud maupun lokal — yang menemukan bug
+    # late-binding closure lengkap dengan akibatnya yang benar ("spec rafw007 justru
+    # dapat model qwen2.5-coder:14b-instruct"). Itu persis jenis bug yang dicari user
+    # dari agent ini, dan tidak ada gunanya dijawab 0,9 detik lebih cepat oleh model
+    # yang melewatkannya. Ia juga satu-satunya tingkat OpenRouter yang masih hidup saat
+    # jatah ':free' akun habis, sehingga sekaligus jadi tingkat paling tahan kuota.
+    specs["openrouter_minimax"] = lambda: or_key and _openai_candidate(
+        "openrouter_minimax", "OpenRouter MiniMax-M3",
+        OR_URL, or_key,
+        os.getenv("AJBOT_OPENROUTER_MINIMAX_MODEL", "minimax/minimax-m3:free"),
+        "OpenRouter",
+        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
+        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=3, latency_s=2.0,
+    )
+
     specs["openrouter_code"] = lambda: or_key and _openai_candidate(
         "openrouter_code", "OpenRouter north-mini-code",
         OR_URL, or_key,
@@ -619,7 +698,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "OpenRouter",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
-        reasoning=2,
+        reasoning=2, latency_s=3.5,
     )
 
     specs["openrouter"] = lambda: or_key and _openai_candidate(
@@ -634,12 +713,15 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "OpenRouter",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
-        reasoning=2,
+        reasoning=2, latency_s=2.6,
     )
 
-    # Tingkat tercepat yang ada di seluruh rantai (1,1 detik). Diberi reasoning=1 supaya
-    # `for_role` mengarahkan sub-agent researcher ke sini — peran yang memanggil API
-    # belasan kali dan tidak butuh penalaran, hanya kecepatan.
+    # Tingkat tercepat yang ada di seluruh rantai (1,1 detik) — itulah gunanya, dan
+    # `latency_s` di bawah yang membuat `for_role("researcher")` mengarah ke sini:
+    # peran yang memanggil API belasan kali untuk membaca file dan tidak menyimpulkan
+    # apa pun. Jangan menaikkannya untuk peran lain: pada uji analisis kode 30 Agustus
+    # 2026, varian laguna-xs di NIM butuh 191 detik dan mengulang blok </think> yang
+    # sama berkali-kali tanpa pernah menutup jawaban.
     specs["openrouter_fast"] = lambda: or_key and _openai_candidate(
         "openrouter_fast", "OpenRouter laguna-xs",
         OR_URL, or_key,
@@ -647,7 +729,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "OpenRouter",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
-        reasoning=1,
+        reasoning=1, latency_s=1.1,
     )
 
     gh_key = os.getenv("GITHUB_MODELS_TOKEN") or os.getenv("GITHUB_TOKEN")
@@ -685,46 +767,65 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # repo map ikut terbawa, jadi ia akan penuh sejak langkah pertama — model kode kecil
     # ber-window 16k bukan pengganti yang setara untuk model 256k di atas.
 
-    # Nama model NIM tidak bisa ditebak dari nama dagangnya: 'z-ai/glm4.7' membalas 404
-    # karena tidak ada di katalog — id yang benar 'z-ai/glm-5.2'. Bila tingkat ini mati,
-    # cocokkan dulu dengan GET /v1/models sebelum menduga kuota yang habis.
-    #
-    # Tool calling-nya benar, tetapi lambat luar biasa: terukur 258 dan 276 detik untuk
-    # satu panggilan pada prompt uji yang sama, tanpa token penalaran sama sekali. Satu
-    # giliran agent memanggil API 5-10 kali, jadi menaruhnya di atas rantai berarti satu
-    # perintah bisa setengah jam. Karena itu ia jadi tingkat cloud terakhir — masih dipakai
-    # saat semua yang lebih cepat habis, dan bisa dinaikkan lewat AJBOT_CHAIN bila memang
-    # kepintarannya yang dibutuhkan.
+    # 'z-ai/glm-5.2' membalas 410 Gone per 30 Agustus 2026 ("The model 'z-ai/glm-5.2'
+    # has been deprecated"). Spec-nya ditinggalkan supaya AJBOT_NVIDIA_GLM_MODEL bisa
+    # diarahkan ke penggantinya tanpa menyentuh kode, tetapi ia DIKELUARKAN dari
+    # DEFAULT_CHAIN: tingkat mati bukan tingkat netral — router tetap menembaknya sekali
+    # tiap hari untuk menemukan bahwa ia mati, dan itu satu giliran agent yang tertahan.
+    # (Sebelumnya ia juga tercatat 258-276 detik per panggilan, jadi tidak ada yang
+    # hilang dengan menurunkannya.)
     specs["nvidia_glm"] = lambda: nv_key and _openai_candidate(
         "nvidia_glm", "NVIDIA NIM GLM-5.2",
         NIM_URL, nv_key,
         os.getenv("AJBOT_NVIDIA_GLM_MODEL", "z-ai/glm-5.2"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_GLM_RPM", 20), _int_env("AJBOT_NVIDIA_GLM_RPD", 0),
-        "UTC", reasoning=3,
+        "UTC", reasoning=1, latency_s=258.0,
     )
 
-    # Pengganti tingkat tercepat NIM setelah deepseek-v4-flash-0731 mati (lihat catatan
-    # di spec "deepseek" di bawah). Terukur 1,7 detik dengan tool calling yang benar —
-    # satu-satunya kandidat NIM yang mendekati kecepatan tingkat OpenRouter.
-    specs["nvidia_lightning"] = lambda: nv_key and _openai_candidate(
-        "nvidia_lightning", "NVIDIA NIM Nemotron-3.5 Lightning",
-        NIM_URL, nv_key,
-        os.getenv("AJBOT_NVIDIA_LIGHTNING_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
-        "NVIDIA NIM",
-        _int_env("AJBOT_NVIDIA_LIGHTNING_RPM", 20), _int_env("AJBOT_NVIDIA_LIGHTNING_RPD", 0),
-        "UTC", reasoning=2,
-    )
-
-    # Terukur 16,2 detik dengan tool calling yang benar. Bukan tingkat cepat, tetapi
-    # jauh di atas glm-5.2 (258 detik) sebagai jaring cloud terakhir sebelum Ollama.
+    # TINGKAT NIM UTAMA. Terukur 0,7-0,8 detik untuk tool calling — tercepat di SELURUH
+    # rantai, cloud maupun lokal — dan 5,8 detik pada uji analisis kode dengan jawaban
+    # rapi yang menunjuk empat bug benar. Kombinasi itu tidak dimiliki tingkat lain.
+    #
+    # Angka 16,2 detik di catatan revisi sebelumnya sudah tidak berlaku; itulah alasan
+    # ia dulu ditaruh di urutan ke-10. Pelajarannya: latensi NIM berubah jauh antar
+    # pengukuran, jadi urutan rantai perlu diuji ulang, bukan diwarisi.
     specs["nvidia_gptoss"] = lambda: nv_key and _openai_candidate(
         "nvidia_gptoss", "NVIDIA NIM gpt-oss-120b",
         NIM_URL, nv_key,
         os.getenv("AJBOT_NVIDIA_GPTOSS_MODEL", "openai/gpt-oss-120b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_GPTOSS_RPM", 20), _int_env("AJBOT_NVIDIA_GPTOSS_RPD", 0),
-        "UTC", reasoning=2,
+        "UTC", reasoning=3, latency_s=0.8,
+    )
+
+    # Model terbesar yang bisa dipanggil key ini (550B). Terukur 1,3-2,8 detik untuk tool
+    # calling dan 28 detik pada uji analisis kode — lambat untuk analisis, tetapi ia
+    # menemukan bug duplikat nama dan default yang tidak konsisten, dan yang terpenting
+    # ia MENUTUP jawabannya. Ditaruh sesudah gpt-oss karena selisih 22 detik per
+    # panggilan analisis, dan dikali 5-10 panggilan per giliran agent.
+    specs["nvidia_ultra"] = lambda: nv_key and _openai_candidate(
+        "nvidia_ultra", "NVIDIA NIM Nemotron-3-Ultra 550B",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_ULTRA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_ULTRA_RPM", 20), _int_env("AJBOT_NVIDIA_ULTRA_RPD", 0),
+        "UTC", reasoning=3, latency_s=2.0,
+    )
+
+    # Terukur 2,4 detik untuk tool calling — cepat, dan itu tetap berguna untuk peran
+    # researcher. Tetapi pada uji analisis kode 30 Agustus 2026 ia menghabiskan 22 detik
+    # menulis "Here's a thinking process:" beserta seluruh penalarannya ke kanal CONTENT
+    # (bukan kanal 'reasoning' yang sudah dipisah OpenAIProvider), lalu terpotong sebelum
+    # kesimpulan. Karena itu reasoning-nya diturunkan ke 1: ia boleh membaca file, tidak
+    # boleh menyimpulkan.
+    specs["nvidia_lightning"] = lambda: nv_key and _openai_candidate(
+        "nvidia_lightning", "NVIDIA NIM Nemotron-3.5 Lightning",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_LIGHTNING_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_LIGHTNING_RPM", 20), _int_env("AJBOT_NVIDIA_LIGHTNING_RPD", 0),
+        "UTC", reasoning=1, latency_s=2.4,
     )
 
     # Terukur 4 detik pada satu percobaan dan 73 detik pada percobaan berikutnya dengan
@@ -736,17 +837,20 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         os.getenv("AJBOT_NVIDIA_STEPFUN_MODEL", "stepfun-ai/step-3.7-flash"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_STEPFUN_RPM", 20), _int_env("AJBOT_NVIDIA_STEPFUN_RPD", 0),
-        "UTC", reasoning=2,
+        "UTC", reasoning=2, latency_s=38.0,
     )
 
-    # Terukur 16 dan 17 detik — konsisten, dan tool calling-nya benar.
+    # Model yang SAMA dengan tingkat "openrouter_minimax", lewat jalur berbeda: kalau
+    # jatah ':free' OpenRouter habis, kepintaran yang sama masih bisa diambil dari kredit
+    # NIM. Bedanya harga waktu — terukur 16-31 detik di NIM versus 2 detik di OpenRouter,
+    # jadi ia tetap di bawah, bukan menggantikan.
     specs["nvidia_minimax"] = lambda: nv_key and _openai_candidate(
         "nvidia_minimax", "NVIDIA NIM MiniMax-M3",
         NIM_URL, nv_key,
         os.getenv("AJBOT_NVIDIA_MINIMAX_MODEL", "minimaxai/minimax-m3"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_MINIMAX_RPM", 20), _int_env("AJBOT_NVIDIA_MINIMAX_RPD", 0),
-        "UTC", reasoning=2,
+        "UTC", reasoning=3, latency_s=31.0,
     )
 
     # DeepSeek tidak punya free tier di API resminya, dan per Agustus 2026 tidak ada
@@ -793,52 +897,81 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "nvidia", "NVIDIA NIM",
         NIM_URL, nv_key,
         # llama-3.1-nemotron-70b sudah ditarik dari NIM (404). Pengganti ini terukur
-        # 2,7 detik pada prompt uji dan tool calling-nya benar — bandingkan
-        # meta/llama-3.3-70b-instruct yang butuh 366 detik untuk prompt yang sama.
+        # 2,3-2,7 detik untuk tool calling dan tool call-nya benar.
+        #
+        # Tetapi reasoning-nya diturunkan ke 1: pada uji analisis kode 30 Agustus 2026 ia
+        # menulis 52 detik penuh berisi penalaran mentah berbahasa Inggris ("We need to
+        # find bugs. The function defines specs dict, then...") langsung ke kanal content,
+        # dan habis anggaran token sebelum sampai ke kesimpulan. Di dalam loop ReAct itu
+        # terlihat sebagai giliran yang menggantung. Ia tetap berguna sebagai tingkat
+        # pembaca file yang cepat, bukan sebagai tingkat yang menyimpulkan.
         os.getenv("AJBOT_NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_RPM", 20), _int_env("AJBOT_NVIDIA_RPD", 0),
-        "UTC", reasoning=2,
+        "UTC", reasoning=1, latency_s=2.3,
     )
 
-    model = ollama_model or os.getenv("AJBOT_OLLAMA_MODEL", "qwen2.5-coder:14b-instruct")
+    # .strip() bukan hiasan: nilai di .env gampang menyisakan spasi di ujung
+    # ("...:9b " pernah benar-benar ada di sana), dan nama model dengan spasi akan
+    # dikirim apa adanya ke Ollama.
+    model = (ollama_model or os.getenv("AJBOT_OLLAMA_MODEL")
+             or "qwen2.5-coder:14b-instruct").strip()
     # Window Ollama ditentukan num_ctx yang KITA kirim, bukan spesifikasi model — jadi
     # angkanya dibaca dari provider yang sama, bukan ditebak dari nama model.
     _ollama_provider = OllamaProvider(ollama_base_url, think=think)
+    # reasoning=0 dan latency_s tinggi bukan penghinaan pada modelnya, melainkan cara
+    # `for_role` menjaganya tetap di belakang untuk SEMUA peran. Uji 30 Agustus 2026 pada
+    # perangkat ini: qwen2.5-coder:32b 90 detik (menemukan bug late-binding — terbaik di
+    # antara model lokal), qwen2.5-coder:14b-instruct 18 detik (menemukan akibatnya),
+    # devstral:24b 31 detik (satu bug), rafw007/qwen35-claude-coder:9b 9,6 detik tapi
+    # MENGARANG bug, deepseek-r1:14b 109 detik dan jawabannya KOSONG.
     specs["ollama"] = lambda: Candidate(
         name="ollama", label="Ollama (lokal)", model=model,
         build=lambda: _ollama_provider,
         rpm=None, rpd=None, local=True,
-        context_window=_ollama_provider.num_ctx, reasoning=0,
+        context_window=_ollama_provider.num_ctx, reasoning=0, latency_s=18.0,
     )
 
-    # Urutan bawaan mendahulukan kuota yang TERISI ULANG SETIAP HARI (Gemini,
-    # OpenRouter, GitHub) di atas kredit NVIDIA NIM yang jumlahnya tetap dan tidak
-    # pulih sendiri. Membakar kredit NIM lebih dulu berarti kehilangan tingkat cerdas
-    # itu selamanya, sementara kuota harian yang tidak terpakai hangus percuma.
-    # Di dalam tiap kelompok, urutannya menurut LATENSI TERUKUR pada prompt uji yang
-    # sama — bukan menurut ukuran atau reputasi model. Semuanya sudah diverifikasi benar
-    # tool calling-nya; yang membedakan hanya waktu tunggu, dan satu giliran agent
-    # mengalikannya 5-10 kali. Pengukuran 26 Agustus 2026:
+    # --- URUTAN BAWAAN ---
     #
-    #   OpenRouter (kuota harian, semuanya model kuat di koding):
-    #     north-mini-code:free      3,5 detik   256k   <- model KODE, ditaruh paling depan
-    #     laguna-s-2.1:free         2,6 detik   262k
-    #     laguna-xs-2.1:free        1,1 detik   262k   <- tercepat di seluruh rantai
-    #   NVIDIA NIM (kredit tetap, tidak pulih sendiri):
-    #     nemotron-3.5-lightning    1,7 detik
-    #     nemotron-3-super          1,3-7 detik
-    #     step-3.7-flash            4-73 detik  (ragamnya lebar)
-    #     gpt-oss-120b              16,2 detik
-    #     minimax-m3                16-17 detik
-    #     glm-5.2                   258-276 detik
+    # Dua aturan menyusunnya, dengan prioritas jelas:
+    #
+    # 1. Model yang MENYELESAIKAN jawaban di atas model yang cepat. Ini pembalikan dari
+    #    revisi 26 Agustus yang mengurutkan murni menurut latensi. Uji analisis kode 30
+    #    Agustus 2026 (satu fungsi dengan bug late-binding closure yang ditanam) memberi
+    #    hasil yang tidak terduga dari angka latensi saja — tiga tingkat teratas lama
+    #    justru yang paling buruk:
+    #
+    #      minimax/minimax-m3:free    10,6 dtk  ★ satu-satunya yang menemukan bug
+    #                                             late-binding beserta akibatnya
+    #      openai/gpt-oss-120b (NIM)   5,8 dtk  ★ 4 bug benar, jawaban rapi & selesai
+    #      nemotron-3-ultra-550b      28,4 dtk  ★ 5 bug, bahasa Indonesia, selesai
+    #      nemotron-3.5-lightning     22,3 dtk  ✗ bocor "Here's a thinking process",
+    #                                             terpotong sebelum kesimpulan
+    #      nemotron-3-super-120b      52,1 dtk  ✗ 52 detik penalaran mentah, tak selesai
+    #      poolside/laguna-xs (NIM)  191,0 dtk  ✗ mengulang blok </think> tanpa henti
+    #
+    #    Yang bertanda ✗ tidak dibuang — mereka cepat dan tool calling-nya benar, jadi
+    #    tetap berguna untuk membaca file. Mereka hanya diturunkan reasoning-nya supaya
+    #    `for_role` tidak pernah menyerahkan tugas menyimpulkan kepada mereka.
+    #
+    # 2. Kuota yang TERISI ULANG SETIAP HARI (Gemini, OpenRouter) di atas kredit NVIDIA
+    #    NIM yang jumlahnya tetap. Membakar kredit NIM lebih dulu berarti kehilangannya
+    #    selamanya, sementara kuota harian yang tidak terpakai hangus percuma.
+    #
+    # Yang DIKELUARKAN dari urutan bawaan, dan alasannya (spec-nya tetap ada supaya bisa
+    # dipanggil lagi lewat AJBOT_CHAIN begitu hidup kembali):
+    #   github      — GitHub Models sedang dipensiunkan, membalas 410 sejak Agustus 2026
+    #   nvidia_glm  — z-ai/glm-5.2 membalas 410 Gone per 30 Agustus 2026
+    # Tingkat mati bukan tingkat netral: router tetap menembaknya sekali per hari untuk
+    # menemukan bahwa ia mati, dan itu satu giliran agent yang tertahan sia-sia.
     #
     # 'deepseek' tetap ada di urutan supaya key DeepSeek resmi (berbayar) langsung
     # terpakai begitu dipasang; tanpa key itu spec-nya mengembalikan None dan dilewati.
     DEFAULT_CHAIN = (
-        "gemini,openrouter_code,openrouter,openrouter_fast,github,"
-        "nvidia_lightning,nvidia,deepseek,"
-        "nvidia_stepfun,nvidia_gptoss,nvidia_minimax,nvidia_glm,ollama"
+        "gemini,openrouter_minimax,openrouter_code,openrouter,openrouter_fast,"
+        "nvidia_gptoss,nvidia_ultra,deepseek,nvidia_lightning,nvidia,"
+        "nvidia_stepfun,nvidia_minimax,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
     # baik kosong ('AJBOT_CHAIN='), berisi spasi, atau hanya pemisah (',,'). os.getenv

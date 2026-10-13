@@ -23,11 +23,16 @@ Dua aturan yang tidak boleh dilanggar modul ini:
 
 from __future__ import annotations
 
+import logging
+
 # Perkiraan karakter per token untuk teks campuran kode + bahasa Indonesia. Angka 4
 # yang lazim dipakai untuk prosa Inggris terlalu optimistis di sini: kode penuh simbol
 # dan bahasa Indonesia banyak dipecah jadi sub-word, jadi memakai 4 membuat kita
 # mengira prompt muat padahal tidak.
 CHARS_PER_TOKEN = 3.2
+
+# Logger untuk context management
+_logger = logging.getLogger(__name__)
 
 _encoder = None
 _encoder_ready = False
@@ -43,8 +48,9 @@ def _get_encoder():
         import tiktoken
 
         _encoder = tiktoken.get_encoding("cl100k_base")
-    except Exception:
+    except (ImportError, ModuleNotFoundError) as e:
         _encoder = None
+        _logger.warning(f"TikToken tidak tersedia: {e}")
     return _encoder
 
 

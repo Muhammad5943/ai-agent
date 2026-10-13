@@ -222,8 +222,12 @@ class EnhancedCodingAgent:
                             result = tool_fn(**tool_args)
                         else:
                             result = {"error": f"Tool not found: {tool_name}"}
+                    except (KeyError, TypeError, ValueError) as e:
+                        result = {"error": f"Invalid tool arguments: {str(e)}", "type": "invalid_arguments"}
+                    except (ConnectionError, TimeoutError) as e:
+                        result = {"error": f"Connection failed: {str(e)}", "type": "connection_error"}
                     except Exception as e:
-                        result = {"error": str(e)}
+                        result = {"error": f"Tool execution failed: {str(e)}", "type": "execution_error"}
                     
                     # Log tools results untuk learning
                     if tool_name == "analyze_error" and result.get("type"):

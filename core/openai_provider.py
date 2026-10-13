@@ -106,6 +106,12 @@ MODEL_CONTEXT_WINDOWS: list[tuple[str, int]] = [
     ("deepseek", 64_000),
     ("glm-5", 128_000),
     ("glm", 128_000),
+    # Needle-nya sengaja memuat nama vendor. Katalog OpenRouter 30 Agustus 2026
+    # menyebut 1.048.576 token untuk 'minimax/minimax-m3:free', tetapi model yang
+    # sama di NVIDIA NIM ber-id 'minimaxai/minimax-m3' dan window deployment-nya
+    # tidak diumumkan — jadi hanya yang angkanya benar-benar terbaca yang dinaikkan,
+    # sisanya tetap jatuh ke 128k yang konservatif di baris bawah.
+    ("minimax/minimax-m3", 1_000_000),
     ("minimax", 128_000),
     ("step-3", 64_000),
     ("qwen3", 256_000),

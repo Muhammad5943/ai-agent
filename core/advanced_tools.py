@@ -188,8 +188,10 @@ class CodeAnalysisTools:
             metrics["complexity_score"] = max([f["complexity"] for f in metrics["functions"]], default=0)
             
             return metrics
+        except (KeyError, ValueError, TypeError) as e:
+            return {"error": f"Metric calculation failed: {str(e)}", "type": "metric_error"}
         except Exception as e:
-            return {"error": str(e)}
+            return {"error": f"Unexpected error in metric calculation: {str(e)}", "type": "unexpected_error"}
     
     def find_code_issues(self, file_path: str) -> List[Dict]:
         """Find common code smells & potential issues"""
@@ -238,10 +240,15 @@ class CodeAnalysisTools:
                         "message": "Commented-out code detected"
                     })
         
+        except (FileNotFoundError, PermissionError) as e:
+            issues.append({
+                "type": "file_access_error",
+                "message": f"Cannot access file {file_path}: {str(e)}"
+            })
         except Exception as e:
             issues.append({
                 "type": "analysis_error",
-                "message": str(e)
+                "message": f"Unexpected error during analysis: {str(e)}"
             })
         
         return issues
@@ -271,8 +278,10 @@ class CodeAnalysisTools:
                     seen_patterns[stripped] = i
             
             return duplicates
+        except (FileNotFoundError, PermissionError) as e:
+            return [{"error": f"Cannot access file {file_path}: {str(e)}", "type": "file_access_error"}]
         except Exception as e:
-            return [{"error": str(e)}]
+            return [{"error": f"Unexpected error during duplicate detection: {str(e)}", "type": "unexpected_error"}]
 
 
 class TestingTools:
