@@ -12,13 +12,45 @@ dengan yang dipakai `analyze_traceback`, dan menyatukannya di sini berarti debug
 tidak perlu langkah manual sama sekali.
 """
 
+import functools
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
 from typing import List, Optional
 
 from tools.base import BaseTool, truncate_output
+
+
+@functools.lru_cache(maxsize=8)
+def _has_pytest(interpreter: str) -> bool:
+    try:
+        return subprocess.run([interpreter, "-c", "import pytest"], capture_output=True,
+                              timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def python_bin(workspace: str) -> str:
+    """
+    Interpreter untuk menjalankan pytest di workspace.
+
+    Virtualenv proyek didahulukan karena python sistem sering gagal mengimpor dependensi
+    proyek. Tanpa venv, `python3` di PATH belum tentu punya pytest: venv lain yang masih
+    aktif di shell user (mis. venv/ lama milik AJ-Bot) ikut menentukan `python3`. Dalam
+    kasus itu interpreter AJ-Bot sendiri dipakai — pytest pasti terpasang di sana.
+    """
+    for candidate in (".venv/bin/python", "venv/bin/python",
+                      ".venv/Scripts/python.exe", "venv/Scripts/python.exe"):
+        full = os.path.join(workspace, candidate)
+        if os.path.isfile(full):
+            return full
+    system = shutil.which("python3")
+    if system and _has_pytest(system):
+        return "python3"
+    return sys.executable or "python3"
 
 DEFAULT_TIMEOUT = 300
 
@@ -182,16 +214,6 @@ class RunTestsTool(BaseTool):
 
     # ------------------------------------------------------------ runner
 
-    @staticmethod
-    def _python_bin(workspace: str) -> str:
-        """Interpreter virtualenv proyek bila ada — memakai python sistem sering gagal impor."""
-        for candidate in (".venv/bin/python", "venv/bin/python",
-                          ".venv/Scripts/python.exe", "venv/Scripts/python.exe"):
-            full = os.path.join(workspace, candidate)
-            if os.path.isfile(full):
-                return full
-        return "python3"
-
     def _build_command(self, workspace: str, scope: str, custom: str) -> Optional[List[str]]:
         if custom:
             return ["bash", "-lc", custom]
@@ -199,7 +221,7 @@ class RunTestsTool(BaseTool):
             os.path.exists(os.path.join(workspace, name))
             for name in ("pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini", "tests", "test")
         )
-        py = self._python_bin(workspace)
+        py = python_bin(workspace)
         if has_pytest or scope.endswith(".py") or "::" in scope:
             cmd = [py, "-m", "pytest", "-q", "--no-header", "--tb=short"]
             if scope:

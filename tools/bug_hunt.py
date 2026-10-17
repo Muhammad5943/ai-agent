@@ -32,6 +32,7 @@ import time
 from tools.base import BaseTool, truncate_output
 from tools.file_state import tracker
 from tools.file_tools import resolve_path
+from tools.test_runner import python_bin
 from tools.todo_tools import state as todo_state
 
 DEFAULT_TIMEOUT = 120
@@ -89,18 +90,9 @@ def _remember(fact: str, source: str) -> None:
     todo_state.add_fact(fact, source)
 
 
-def _python_bin(workspace: str) -> str:
-    for candidate in (".venv/bin/python", "venv/bin/python",
-                      ".venv/Scripts/python.exe", "venv/Scripts/python.exe"):
-        full = os.path.join(workspace, candidate)
-        if os.path.isfile(full):
-            return full
-    return "python3"
-
-
 def _default_command(workspace: str, test_rel: str) -> str | None:
     if test_rel.endswith(".py"):
-        return f"{_python_bin(workspace)} -m pytest -q --no-header --tb=short -p no:cacheprovider {test_rel}"
+        return f"{python_bin(workspace)} -m pytest -q --no-header --tb=short -p no:cacheprovider {test_rel}"
     if re.search(r"\.[cm]?tsx?$", test_rel):
         return f"bun test {test_rel}"
     if re.search(r"\.[cm]?jsx?$", test_rel):

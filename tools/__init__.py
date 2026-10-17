@@ -72,6 +72,13 @@ def get_default_registry(include_extras: bool = True,
         pass
 
     try:
+        from tools.debug_knowledge import RecallBugLessonsTool, RecordBugLessonTool
+        registry.register(RecallBugLessonsTool())
+        registry.register(RecordBugLessonTool())
+    except Exception:
+        pass
+
+    try:
         from tools.tree_sitter_tools import GetCodebaseOutlineTool, FindSymbolsTool
         registry.register(GetCodebaseOutlineTool())
         registry.register(FindSymbolsTool())
@@ -100,10 +107,17 @@ def get_default_registry(include_extras: bool = True,
 
     # --- Tool opsional: gagal impor tidak boleh menjatuhkan agent ---
     try:
-        from tools.web_search_tools import GoogleSearchTool, StackOverflowSearchTool
+        from tools.web_search_tools import (
+            FetchUrlTool,
+            GitHubIssueSearchTool,
+            GoogleSearchTool,
+            StackOverflowSearchTool,
+        )
 
         registry.register(GoogleSearchTool())
         registry.register(StackOverflowSearchTool())
+        registry.register(GitHubIssueSearchTool())
+        registry.register(FetchUrlTool())
     except Exception:
         pass
 

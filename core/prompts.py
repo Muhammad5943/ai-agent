@@ -202,6 +202,25 @@ def build_system_prompt(workspace_path: str, extra: str = "") -> str:
             f"{remembered[:4000]}"
         )
 
+    # Log aktivitas yang ditulis CLI di setiap giliran (core/activity_log.py). Yang
+    # disuntikkan hanya ringkasannya: kesalahan unik dan beberapa entri terakhir.
+    try:
+        from core.activity_log import log_path, render_for_prompt
+
+        activity = render_for_prompt(workspace_abs)
+    except Exception:
+        activity = ""
+    if activity:
+        rel = os.path.relpath(log_path(workspace_abs), workspace_abs)
+        prompt += (
+            f"\n\n## Log aktivitas AJ-Bot (dari {rel})\n\n"
+            "Ringkasan pekerjaan Anda di sesi-sesi sebelumnya. Wajib dipakai sebagai acuan: "
+            "jangan ulangi langkah yang tercatat gagal — cari pendekatan lain atau perbaiki "
+            "akar masalahnya. Bila permintaan yang sama sudah pernah dikerjakan, periksa "
+            "hasilnya di kode lebih dulu alih-alih mengerjakan ulang dari awal. Untuk detail "
+            f"lengkap, baca file {rel}.\n\n{activity}"
+        )
+
     # Muat instruksi khusus proyek bila ada (mirip CLAUDE.md / AGENTS.md).
     for fname in ("AGENTS.md", "AJBOT.md", "CLAUDE.md"):
         fpath = os.path.join(workspace_abs, fname)

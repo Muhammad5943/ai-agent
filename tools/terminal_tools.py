@@ -4,6 +4,7 @@ import shutil
 import subprocess
 
 from tools.base import BaseTool, truncate_output
+from tools.diagnostics import summarize
 
 # Pola perintah yang berpotensi merusak / tidak bisa dibatalkan.
 # Dipakai oleh layer permission di CLI untuk minta konfirmasi user.
@@ -157,14 +158,23 @@ class RunTerminalCommandTool(BaseTool):
         stdout = (result.stdout or "").strip()
         stderr = (result.stderr or "").strip()
 
+        # Ringkasan dihitung dari output UTUH, sebelum truncate_output membuang bagian
+        # tengahnya — error yang jatuh di bagian terpotong tetap tercantum di sini.
+        summary = summarize(f"{stdout}\n{stderr}", workspace_abs) if result.returncode != 0 else ""
+        # Dengan ringkasan di depan, output mentah tinggal rujukan detail; memotongnya
+        # lebih pendek menghemat context tanpa kehilangan daftar error.
+        out_limit, err_limit = (6000, 6000) if summary else (20000, 10000)
+
         parts = [f"Exit Code: {result.returncode}"]
+        if summary:
+            parts.append(f"\n{summary}")
         if stdout:
-            parts.append(f"\n--- stdout ---\n{truncate_output(stdout, limit=20000)}")
+            parts.append(f"\n--- stdout ---\n{truncate_output(stdout, limit=out_limit)}")
         if stderr:
-            parts.append(f"\n--- stderr ---\n{truncate_output(stderr, limit=10000)}")
+            parts.append(f"\n--- stderr ---\n{truncate_output(stderr, limit=err_limit)}")
         if not stdout and not stderr:
             parts.append("\n(tidak ada output)")
-        if result.returncode != 0:
+        if result.returncode != 0 and not summary:
             parts.append(
                 "\n\n[Perintah gagal. Analisis pesan error di atas, perbaiki penyebabnya, lalu jalankan ulang.]"
             )

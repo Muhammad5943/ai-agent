@@ -41,6 +41,7 @@ from core.permissions import (
 from core.permissions import resolve as resolve_mode_name
 from core import vision
 from core.skills import load_skills, render_skills, select_skills
+from core.activity_log import TurnRecorder, ensure_log
 from tools import get_default_registry
 from tools import image_tools, delegate_tools
 from tools.todo_tools import state as todo_state
@@ -109,9 +110,10 @@ IMAGE_DIR = os.path.join(SCRIPT_DIR, ".images")
 # drift antara keduanya. Jangan dipakai lagi sebagai sumber keputusan.
 READ_ONLY_TOOLS = {
     "list_directory", "glob", "grep", "read_file",
-    "google_search", "stackoverflow_search", "semantic_search",
+    "google_search", "stackoverflow_search", "github_issue_search", "fetch_url",
+    "semantic_search",
     "symbol_search", "todo_write", "view_image",
-    "code_context", "analyze_traceback", "code_check", "fix_plan",
+    "code_context", "analyze_traceback", "code_check", "fix_plan", "recall_bug_lessons",
     # Semuanya hanya MEMBACA: memetakan struktur, menilai desain, mengunci fakta.
     # Sebelumnya tool seperti ini jatuh ke cabang terakhir needs_approval dan diberi
     # label "mengubah file" di mode --safe — keliru, dan membuat user menyetujui
@@ -440,6 +442,11 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   Tidak ada tampilan rencana khusus: yang Anda dapat adalah file .md yang bisa dibaca,
   di-commit, dan disunting seperti file lain. Setelah disetujui lewat /auto atau /accept,
   rencananya diserahkan sebagai tugas dan riwayat perencanaan diringkas.
+
+  [bold]Log aktivitas[/bold] dibuat otomatis di [dim]<workspace>/.ajbot/activity-log.md[/dim]
+  setiap aj-bot dijalankan. Tiap giliran mencatat permintaan, tool, file yang diubah,
+  dan kesalahan. Sesi berikutnya membaca ringkasannya supaya kesalahan yang sama tidak
+  diulang dan pekerjaan yang sudah selesai tidak dikerjakan ulang. Boleh diedit manual.
 
   Yang TIDAK PERNAH dilewati mode apa pun (batas kerja agent):
   [dim]• database hanya DIBACA (SELECT), hanya database di .env proyek — query tulis
@@ -986,6 +993,15 @@ def main():
     tool_registry = get_default_registry(include_extras=not args.no_extras)
     agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=args.role)
 
+    # --- log aktivitas: dibuat saat inisialisasi, ditambah satu entri tiap giliran ---
+    # Dibuat SEBELUM giliran pertama karena system prompt membacanya untuk mengingatkan
+    # model akan kesalahan dari sesi sebelumnya (core/activity_log.py).
+    activity_file = ensure_log(workspace_path)
+    if not activity_file:
+        console.print("[yellow]⚠ Log aktivitas tidak bisa dibuat di .ajbot/ — "
+                      "giliran sesi ini tidak akan tercatat.[/yellow]")
+    turn_log = TurnRecorder()
+
     # --- skill: playbook yang hanya dikirim ke model saat relevan ---
     available_skills = load_skills(workspace_path)
     skill_state: dict = {"forced": set()}
@@ -1186,6 +1202,7 @@ def main():
         console.print(f"[bold yellow]⏺ {name}[/bold yellow] [dim]{summary}[/dim]")
         emit_event("tool_start", name=name, args=_event_args(tool_args), summary=summary)
 
+        turn_log.tool_start(name, tool_args)
         verdict = needs_approval(name, tool_args)
         mode = sesi_mode.mode
 
@@ -1195,6 +1212,7 @@ def main():
             # bawah akan menyuruh model "menyusun rencana" — salah alamat di sini.
             emit_event("tool_denied", name=name, reason=protected)
             console.print(f"[red]⊘ {name} ditolak[/red] [dim]({protected})[/dim]")
+            turn_log.tool_denied(name, protected)
             raise ToolDenied(boundary_instruction(name, protected))
 
         if verdict.decision is Decision.DENY:
@@ -1207,6 +1225,7 @@ def main():
                 f"[{mode.style}]⊘ {name} ditahan mode {mode.label}[/{mode.style}] "
                 f"[dim]({verdict.reason})[/dim]"
             )
+            turn_log.tool_denied(name, f"mode {mode.label}: {verdict.reason}")
             raise ToolDenied(
                 f"Mode {mode.label} aktif — '{name}' TIDAK dijalankan ({verdict.reason}). "
                 f"Anda sedang menyusun rencana, bukan mengeksekusinya. Lanjutkan dengan "
@@ -1245,6 +1264,7 @@ def main():
 
     def on_tool_end(name: str, result: str):
         stop_status()
+        turn_log.tool_end(name, result)
         emit_event("tool_end", name=name, result=str(result)[:12000])
         render_tool_result(name, result)
         start_status()
@@ -1563,6 +1583,8 @@ def main():
         """
         turn_stats["tools"] = 0
         turn_stats["started"] = time.time()
+        turn_log.reset(recent_user_text(limit=1))
+        status = "error"
         stream_filter.reset()
         thinking_shown[0] = False
         if router:
@@ -1649,16 +1671,21 @@ def main():
                         "[dim]Rencana selesai — tidak ada file yang diubah. Laksanakan "
                         "dengan:[/dim] [magenta]aj-bot --mode auto \"...\"[/magenta]"
                     )
+            status = "selesai"
             return True
         except KeyboardInterrupt:
             console.print("\n[yellow]⏹ Dihentikan. Riwayat sampai titik ini tetap tersimpan.[/yellow]")
+            status = "dibatalkan"
             return False
         except Exception as e:
             console.print(f"\n[red]Error: {type(e).__name__}: {e}[/red]")
+            turn_log.add_error(f"giliran gagal → {type(e).__name__}: {e}")
             return False
         finally:
             stop_status()
             save_session(messages, workspace_path, model_name)
+            ringkasan = _balasan_assistant_terakhir(messages) if status == "selesai" else ""
+            turn_log.write(workspace_path, status, active_model(), ringkasan)
 
     def attach_images(paths: list[str], prompt: str) -> bool:
         """
@@ -1813,6 +1840,7 @@ def main():
         f"{provider_line}"
         f"{model_line}"
         f"Tools     : [bold]{len(tool_registry.get_all())}[/bold] aktif\n"
+        f"Log       : [dim]{escape(os.path.relpath(activity_file, workspace_path)) if activity_file else '(tidak aktif)'}[/dim]\n"
         f"Mode      : [{sesi_mode.mode.style}]{sesi_mode.mode.label}"
         f"[/{sesi_mode.mode.style}] [dim]— {sesi_mode.mode.hint}[/dim]\n"
         f"Ketik [bold cyan]/help[/bold cyan] untuk bantuan, [bold red]exit[/bold red] untuk keluar.",

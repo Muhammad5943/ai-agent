@@ -178,3 +178,21 @@ def test_terdaftar_dan_tunduk_pada_izin_shell():
     registry = get_default_registry(include_extras=False)
     assert registry.get("reproduce_bug").mutates
     assert not registry.get("fix_plan").mutates
+
+
+# ------------------------------------------------------------------ interpreter
+
+def test_python3_tanpa_pytest_diganti_interpreter_ajbot(ws, monkeypatch):
+    import sys
+    from tools import test_runner
+
+    monkeypatch.setattr(test_runner.shutil, "which", lambda name: "/venv-lama/bin/python3")
+    monkeypatch.setattr(test_runner, "_has_pytest", lambda interpreter: False)
+    assert test_runner.python_bin(ws) == sys.executable
+
+    monkeypatch.setattr(test_runner, "_has_pytest", lambda interpreter: True)
+    assert test_runner.python_bin(ws) == "python3"
+
+    os.makedirs(os.path.join(ws, ".venv", "bin"))
+    open(os.path.join(ws, ".venv", "bin", "python"), "w").close()
+    assert test_runner.python_bin(ws) == os.path.join(ws, ".venv/bin/python")

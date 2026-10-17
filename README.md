@@ -96,12 +96,12 @@ ollama pull llava:latest          # Vision/multimodal
 **Jalankan Agent:**
 ```bash
 cd ~/apps/ai-agent
-./venv/bin/streamlit run app.py
+./.venv/bin/streamlit run app.py
 ```
 
 **Test Ollama:**
 ```bash
-./venv/bin/python test_ollama.py
+./.venv/bin/python test_ollama.py
 ```
 
 ---

@@ -110,6 +110,11 @@ FUZZY_FULL_SCAN_MAX_LINES = 3000
 # dan menuliskannya akan menimpa kode yang bukan sasaran.
 LINE_RANGE_MIN_RATIO = 0.5
 
+# Laporan old_string yang tidak cocok sama sekali: file sekecil ini dikirim utuh,
+# yang lebih besar hanya jendela di sekitar identifier dari old_string.
+SMALL_FILE_LINES = 150
+ANCHOR_CONTEXT = 15
+
 
 def strip_line_numbers(text: str) -> str | None:
     """
@@ -994,6 +999,64 @@ class EditFileTool(BaseTool):
         return ", ".join(str(s) for s in starts) or "?"
 
     @staticmethod
+    def _no_match_report(head: str, content_lines: list[str], needle_lines: list[str]) -> str:
+        """
+        Laporan saat tidak ada blok yang mirip: tetap tunjukkan isi file TERKINI.
+
+        Penyebab tersering adalah old_string yang disalin dari versi file sebelum edit
+        sebelumnya. Menyuruh "baca ulang" saja memakan satu putaran model, dan bisa buntu
+        bila read_file dengan argumen yang sama sudah dibatasi loop guard. Jadi isi file
+        di sekitar identifier dari old_string langsung disertakan di sini.
+        """
+        total = len(content_lines)
+        if total <= SMALL_FILE_LINES:
+            start, end, where = 0, total, f"seluruh file ({total} baris)"
+        else:
+            start, end = EditFileTool._anchor_window(content_lines, needle_lines)
+            where = (
+                f"baris {start + 1}-{end}, di sekitar identifier dari old_string Anda"
+                if end else ""
+            )
+        if not end:
+            return (
+                head + " Tidak ada bagian file yang mirip, dan identifier di old_string pun "
+                "tidak ditemukan — kemungkinan Anda salah file, atau teks itu memang belum "
+                "ada. Pakai grep untuk menemukan lokasi yang benar."
+            )
+        return truncate_output(
+            f"{head} Tidak ada blok yang mirip — kemungkinan besar old_string disalin dari "
+            f"versi file SEBELUM edit sebelumnya. ISI FILE TERKINI ({where}):\n"
+            f"{_numbered(content_lines, start, end)}\n\n"
+            f"Pakai isi di atas, JANGAN ingatan Anda tentang file ini: panggil edit_file "
+            f"dengan start_line & end_line dari nomor baris di atas dan new_string berisi "
+            f"penggantinya — tidak perlu read_file lagi.",
+            limit=6000,
+        )
+
+    @staticmethod
+    def _anchor_window(content_lines: list[str], needle_lines: list[str]) -> tuple[int, int]:
+        """Rentang [start, end) di sekitar baris yang memuat identifier old_string terbanyak."""
+        words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]{3,}", "\n".join(needle_lines)))
+        if not words:
+            return 0, 0
+        # Identifier yang muncul di hampir semua baris (self, return, String) tidak
+        # menunjuk lokasi apa pun; yang langka di file justru penunjuknya.
+        freq = {w: sum(1 for ln in content_lines if w in ln) for w in words}
+        anchors = {w for w, n in freq.items() if 0 < n <= max(3, len(content_lines) // 20)}
+        if not anchors:
+            return 0, 0
+        best, best_score = -1, 0
+        for i, ln in enumerate(content_lines):
+            score = sum(1 for w in anchors if w in ln)
+            if score > best_score:
+                best, best_score = i, score
+        if best < 0:
+            return 0, 0
+        start = max(0, best - ANCHOR_CONTEXT)
+        end = min(len(content_lines), best + max(len(needle_lines), 10) + ANCHOR_CONTEXT)
+        return start, end
+
+    @staticmethod
     def _mismatch_report(content: str, old_string: str) -> str:
         """
         Laporan kegagalan yang bisa langsung dipakai model untuk memperbaiki diri.
@@ -1027,11 +1090,7 @@ class EditFileTool(BaseTool):
                 best_ratio, best_start = ratio, i
 
         if best_start < 0 or best_ratio < 0.35:
-            return (
-                head + " Tidak ada bagian file yang mirip — kemungkinan Anda salah file, "
-                "atau teks itu memang belum ada. Baca ulang file dengan read_file, "
-                "atau pakai grep untuk menemukan lokasi yang benar."
-            )
+            return EditFileTool._no_match_report(head, content_lines, needle_lines)
 
         actual = _numbered(content_lines, best_start, best_start + window)
         sent = "\n".join(needle_lines[:window])

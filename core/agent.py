@@ -118,6 +118,19 @@ DETERMINISTIC_TOOLS = {"edit_file", "write_file"}
 # itu bertabrakan langsung dengan gerbang verifikasi yang menuntut bukti.
 REPEATABLE_TOOLS = {"run_terminal_command", "run_tests", "code_check", "db_query", "reproduce_bug"}
 
+
+def _signature_path(signature: str) -> str:
+    """Path file yang dituju sebuah signature tool ('' bila tidak ada / bukan JSON)."""
+    _, _, raw = signature.partition(":")
+    try:
+        args = json.loads(raw)
+    except ValueError:
+        return ""
+    if not isinstance(args, dict):
+        return ""
+    path = args.get("relative_path") or args.get("path") or ""
+    return os.path.normpath(path) if isinstance(path, str) and path else ""
+
 MAX_SAME_FAILURE = 2
 MAX_FAILURE_STREAK = 3
 # Batas berapa kali pemanggilan yang sudah diblokir masih diulang sebelum giliran
@@ -978,6 +991,7 @@ class CodingAgent:
             # membaca ulang file itu belasan kali dengan offset yang sedikit berbeda — penjaga
             # signature identik tidak pernah kena — sampai user menghentikannya.
             path = tool_args.get("relative_path") or ""
+            self._release_mutated(guard, path, signature)
             if isinstance(result, str) and "TIDAK BISA di-parse" in result:
                 guard["broken"] = {"path": path, "calls": 0}
             elif guard.get("broken", {}).get("path") == path:
@@ -1002,6 +1016,29 @@ class CodingAgent:
     # Model lokal cenderung mengulang pemanggilan tool yang gagal apa adanya
     # sampai batas iterasi habis. Penjaga di bawah memutus pola itu lebih awal
     # dan mengganti pesan error yang sama dengan instruksi pemulihan konkret.
+
+    @staticmethod
+    def _release_mutated(guard: dict, path: str, own_signature: str) -> None:
+        """
+        Mengizinkan lagi pembacaan dan edit pada file yang baru saja berubah.
+
+        Hasil read_file sebelum edit menggambarkan isi file versi LAMA. Membacanya ulang
+        setelah edit bukan perulangan sia-sia — itu satu-satunya cara mendapat old_string
+        yang benar. Kejadian nyata (18 Okt 2026, todo_rust): setelah beberapa edit pada
+        repository.rs, edit_file gagal dan pesannya menyuruh "baca ulang file", tetapi
+        read_file diblokir karena sudah dipanggil 2 kali di giliran itu. Model terpaksa
+        mengedit berdasarkan isi basi, gagal lagi, dan _give_up menghentikan giliran.
+        Begitu juga edit yang gagal pada versi lama: hasilnya belum tentu sama di versi baru.
+        """
+        target = os.path.normpath(path) if path else ""
+        if not target:
+            return
+        guard["recent"] = [
+            s for s in guard["recent"]
+            if s == own_signature or _signature_path(s) != target
+        ]
+        for sig in [s for s in guard["failed"] if _signature_path(s) == target]:
+            guard["failed"].pop(sig)
 
     @staticmethod
     def _loop_block(tool_name, tool_args, signature, guard) -> str | None:
@@ -1043,18 +1080,18 @@ class CodingAgent:
                 f"Error: pemanggilan '{tool_name}' ini SUDAH gagal {MAX_SAME_FAILURE} kali dengan argumen "
                 f"yang sama, jadi tidak dijalankan lagi — hasilnya pasti sama. Ganti pendekatan sekarang:\n"
                 f"{extra}"
-                f"2. Panggil read_file('{path}') dengan offset di sekitar bagian yang mau diubah, lalu "
-                f"salin teksnya PERSIS dari output itu (tanpa nomor baris) sebagai old_string.\n"
+                f"2. Salin teksnya PERSIS (tanpa nomor baris) dari isi file terkini yang sudah ada di "
+                f"percakapan — pesan error edit sebelumnya menampilkannya — atau panggil "
+                f"read_file('{path}') dengan offset di sekitar bagian yang mau diubah.\n"
                 f"3. Atau perkecil old_string menjadi satu baris unik saja.\n"
                 f"4. Kalau tetap tidak bisa, jelaskan ke user apa yang menghalangi — jangan mencoba lagi "
                 f"dengan argumen yang sama."
             )
 
         if recent[-2:].count(signature) == 2:
-            return (
-                f"Error: pemanggilan '{tool_name}' dengan argumen yang sama persis diulang 3 kali "
-                f"tanpa hasil berbeda. Hentikan pengulangan — ubah pendekatan Anda, atau laporkan "
-                f"ke user apa yang menghalangi."
+            return CodingAgent._repeat_message(
+                tool_name, tool_args,
+                "dengan argumen yang sama persis diulang 3 kali berturut-turut",
             )
 
         # Pemanggilan identik yang berulang TIDAK berurutan: model lokal sering
@@ -1065,14 +1102,33 @@ class CodingAgent:
         # Tool di REPEATABLE_TOOLS dikecualikan: menjalankan test/pemeriksaan yang sama
         # setelah kode diperbaiki justru cara memverifikasi.
         if tool_name not in REPEATABLE_TOOLS and recent.count(signature) >= 2:
-            return (
-                f"Error: '{tool_name}' dengan argumen yang sama sudah dipanggil 2 kali di giliran "
-                f"ini, jadi tidak dijalankan lagi — hasilnya sudah ada di percakapan di atas. "
-                f"Pakai hasil itu. Kalau butuh informasi lain, ubah argumennya (file/rentang/target "
-                f"yang berbeda); kalau informasinya sudah cukup, kerjakan perubahannya atau tulis "
-                f"jawaban akhir sekarang."
+            return CodingAgent._repeat_message(
+                tool_name, tool_args, "dengan argumen yang sama sudah dipanggil 2 kali di giliran ini",
             )
         return None
+
+    @staticmethod
+    def _repeat_message(tool_name: str, tool_args: dict, what: str) -> str:
+        """Pesan blokir pengulangan yang menawarkan jalan yang MASIH terbuka."""
+        # Menyuruh "baca ulang" di sini sama dengan mengulang tool yang baru saja diblokir.
+        path = tool_args.get("relative_path") or tool_args.get("path") or ""
+        if path:
+            return (
+                f"Error: '{tool_name}' pada '{path}' {what}, jadi tidak dijalankan lagi. "
+                f"'{path}' TIDAK berubah sejak itu (setiap edit yang berhasil membuka izin baca "
+                f"lagi), jadi isi yang ada di percakapan di atas masih akurat. Pilih salah satu:\n"
+                f"1. Untuk mengubah file: panggil edit_file dengan start_line & end_line yang "
+                f"diambil dari output baca terakhir — tidak perlu menyalin old_string.\n"
+                f"2. Untuk melihat bagian lain: ubah argumennya (offset/rentang berbeda), atau "
+                f"cari dengan grep.\n"
+                f"3. Kalau informasinya sudah cukup, tulis jawaban akhir sekarang."
+            )
+        return (
+            f"Error: '{tool_name}' {what}, jadi tidak dijalankan lagi — hasilnya sudah ada di "
+            f"percakapan di atas. Pakai hasil itu. Kalau butuh informasi lain, ubah argumennya "
+            f"(file/rentang/target yang berbeda); kalau informasinya sudah cukup, kerjakan "
+            f"perubahannya atau tulis jawaban akhir sekarang."
+        )
 
     @staticmethod
     def _give_up(guard, new_history, on_chunk) -> bool:
