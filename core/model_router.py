@@ -58,6 +58,11 @@ _DAILY_MARKERS = (
     "insufficient", "free-models-per-day", "exhausted", "daily limit",
     "resource_exhausted", "billing",
 )
+# Gemini membalas SEMUA 429 dengan "RESOURCE_EXHAUSTED ... Quota exceeded", termasuk
+# limit per-menit (RPM / token input per menit). Yang membedakan hanya quotaId-nya,
+# mis. 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'. Tanpa ini satu ledakan
+# request menutup tingkat Gemini sampai tengah malam padahal cukup menunggu 60 detik.
+_MINUTE_MARKERS = ("perminute", "per minute", "per_minute", "per-minute")
 
 
 class EmptyResponse(Exception):
@@ -103,6 +108,8 @@ def classify(exc: Exception) -> str:
     if status == 402:
         return EXHAUSTED
     if status == 429:
+        if any(m in text for m in _MINUTE_MARKERS):
+            return RATE_LIMIT
         return EXHAUSTED if any(m in text for m in _DAILY_MARKERS) else RATE_LIMIT
     if any(m in text for m in _DAILY_MARKERS):
         return EXHAUSTED
@@ -170,7 +177,8 @@ class QuotaLedger:
             logging.warning(f"Failed to save quota ledger: {e}")
             pass  # ledger hilang hanya berarti kita lupa pemakaian, bukan alasan gagal
 
-    def entry(self, name: str, tz_name: str, sig: str = "") -> dict:
+    def entry(self, name: str, tz_name: str, sig: str = "",
+              quota_per_model: bool = False) -> dict:
         e = self.data.setdefault(name, {})
         today = day_key(tz_name)
         if e.get("day") != today:
@@ -184,9 +192,12 @@ class QuotaLedger:
         if sig and e.get("sig") != sig:
             # Model atau API key-nya berganti: alasan kandidat ini dimatikan sudah
             # tidak berlaku lagi. Tanpa ini, memperbaiki .env tidak berefek apa pun
-            # sampai besok. Kuota harian TIDAK ikut direset — batasnya per akun,
-            # bukan per model.
+            # sampai besok. Kuota harian umumnya per AKUN (OpenRouter: 50/hari untuk
+            # semua model :free), jadi tidak ikut direset — kecuali provider yang
+            # kuotanya per MODEL (Gemini), di mana model baru berarti jatah baru.
             e.update({"sig": sig, "disabled": False, "note": "", "cooldown_until": 0.0})
+            if quota_per_model:
+                e.update({"requests": 0, "exhausted_until": 0.0, "rate_limit_hits": 0})
         e.setdefault("requests", 0)
         e.setdefault("exhausted_until", 0.0)
         e.setdefault("cooldown_until", 0.0)
@@ -227,6 +238,8 @@ class Candidate:
     # `for_role` mengurutkan peran yang memanggil API belasan kali (researcher).
     # 0 = belum diukur.
     latency_s: float = 0.0
+    # True bila provider menghitung kuota harian per model, bukan per akun (Gemini).
+    quota_per_model: bool = False
     _provider: LLMProvider | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -343,7 +356,7 @@ class RouterProvider(LLMProvider):
             self.on_event(level, msg)
 
     def _entry(self, cand: Candidate) -> dict:
-        return self.ledger.entry(cand.name, cand.tz, cand.sig)
+        return self.ledger.entry(cand.name, cand.tz, cand.sig, cand.quota_per_model)
 
     # -------------------------------------------------------------- seleksi
 
@@ -572,7 +585,7 @@ def _fmt_eta(seconds: float) -> str:
 
 def _openai_candidate(name, label, base_url, key, model, provider_name,
                       rpm, rpd, tz, reasoning: int = 1,
-                      latency_s: float = 0.0) -> Candidate:
+                      latency_s: float = 0.0, quota_per_model: bool = False) -> Candidate:
     from core.openai_provider import OpenAIProvider, window_for_model
 
     window = window_for_model(model)
@@ -583,6 +596,7 @@ def _openai_candidate(name, label, base_url, key, model, provider_name,
                                      context_window=window),
         rpm=rpm, rpd=rpd, tz=tz, key_tail=str(key)[-6:],
         context_window=window, reasoning=reasoning, latency_s=latency_s,
+        quota_per_model=quota_per_model,
     )
 
 
@@ -637,11 +651,54 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         # Google memensiunkan model lama untuk akun baru: 'gemini-2.5-flash' sudah
         # membalas 404 "no longer available to new users". Cek daftar yang berlaku
         # untuk key Anda lewat GET /v1beta/openai/models bila tingkat ini mati.
-        os.getenv("AJBOT_GEMINI_MODEL", "gemini-3.6-flash"),
+        os.getenv("AJBOT_GEMINI_MODEL", "gemini-3.8-flash"),
         "Gemini",
         _int_env("AJBOT_GEMINI_RPM", 10), _int_env("AJBOT_GEMINI_RPD", 200),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
-        reasoning=3, latency_s=2.0,
+        reasoning=3, latency_s=2.0, quota_per_model=True,
+    )
+
+    # Kuota free tier Gemini dihitung PER MODEL, bukan per key: 17 Oktober 2026
+    # gemini-3.6-flash membalas 429 harian sementara 3.8 dan 3.7 dengan key yang sama
+    # tetap melayani. Tingkat kedua dengan model lain menggandakan jatah gratis harian.
+    # Pada uji parser ekspresi + TTL cache (dinilai otomatis) keduanya satu-satunya
+    # model gratis yang lulus dua-duanya; 3.7 sedikit lebih lambat (156 vs 122 detik).
+    # Gemini Pro TIDAK bisa dipakai di sini: free tier-nya 'limit: 0'.
+    specs["gemini_alt"] = lambda: gemini_key and _openai_candidate(
+        "gemini_alt", "Gemini (cadangan)",
+        os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+        gemini_key,
+        os.getenv("AJBOT_GEMINI_ALT_MODEL", "gemini-3.7-flash"),
+        "Gemini",
+        _int_env("AJBOT_GEMINI_ALT_RPM", 10), _int_env("AJBOT_GEMINI_ALT_RPD", 200),
+        os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
+        reasoning=3, latency_s=2.0, quota_per_model=True,
+    )
+
+    # Tingkat ketiga: jatah harian 3.6-flash terpisah lagi dari 3.8 dan 3.7. Ditaruh
+    # paling bawah karena dialah yang pertama habis pada 17 Oktober 2026.
+    specs["gemini_alt2"] = lambda: gemini_key and _openai_candidate(
+        "gemini_alt2", "Gemini (cadangan 2)",
+        os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+        gemini_key,
+        os.getenv("AJBOT_GEMINI_ALT2_MODEL", "gemini-3.6-flash"),
+        "Gemini",
+        _int_env("AJBOT_GEMINI_ALT2_RPM", 10), _int_env("AJBOT_GEMINI_ALT2_RPD", 200),
+        os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
+        reasoning=3, latency_s=2.0, quota_per_model=True,
+    )
+
+    # Tingkat keempat: 3.5-flash punya jatah harian sendiri lagi. Model tertua di
+    # antara keempatnya, jadi ditaruh paling bawah.
+    specs["gemini_alt3"] = lambda: gemini_key and _openai_candidate(
+        "gemini_alt3", "Gemini (cadangan 3)",
+        os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
+        gemini_key,
+        os.getenv("AJBOT_GEMINI_ALT3_MODEL", "gemini-3.5-flash"),
+        "Gemini",
+        _int_env("AJBOT_GEMINI_ALT3_RPM", 10), _int_env("AJBOT_GEMINI_ALT3_RPD", 200),
+        os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
+        reasoning=3, latency_s=2.0, quota_per_model=True,
     )
 
     # CATATAN: dulu ada spec "rafw007" di sini yang menaruh Ollama lokal di posisi
@@ -999,7 +1056,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # 'nvidia' (nemotron-3-super) di depan karena jawabannya lengkap dan 3-4x lebih cepat
     # daripada nemotron-3-ultra (20-37 detik lawan 30-134 detik) dengan skor yang sama.
     DEFAULT_CHAIN = (
-        "gemini,openrouter_code,openrouter,openrouter_fast,"
+        "gemini,gemini_alt,gemini_alt2,gemini_alt3,openrouter_code,openrouter,openrouter_fast,"
         "nvidia,nvidia_ultra,deepseek,nvidia_lightning,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —

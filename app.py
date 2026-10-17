@@ -2,6 +2,7 @@ import streamlit as st
 import os
 import json
 from core import OLLAMA_BASE_URL
+from core.permissions import classify_protected_config
 from core import OllamaProvider, OpenAIProvider
 from core.enhanced_agent import EnhancedCodingAgent
 from tools import get_default_registry
@@ -124,6 +125,12 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
             response_container[0].markdown(current_text[0])
             
         def on_tool_start(name, args):
+            # UI ini tidak punya lapisan izin, tetapi konfigurasi Claude, startup shell,
+            # dan sistem tetap terlarang.
+            blocked = classify_protected_config(name, args, workspace_path)
+            if blocked:
+                st.error(f"⊘ {name} ditolak: {blocked}")
+                return False
             active_status[0] = st.status(f"🔧 Menjalankan: {name}")
             active_status[0].write(f"Args: `{json.dumps(args)}`")
             

@@ -31,6 +31,8 @@ from core.permissions import (
     MODES,
     MUTATING_FILE_TOOLS,
     Decision,
+    boundary_instruction,
+    classify_protected_config,
     Mode,
     ModeSession,
     evaluate,
@@ -425,7 +427,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   [green]⚖ Normal[/green]       /normal   Bawaan: tanya untuk perubahan file & perintah berisiko.
   [blue]✏ Auto Accept[/blue]  /accept   Edit file langsung jalan; shell berisiko tetap ditanya.
   [magenta]⚡ Auto[/magenta]         /auto     Tanpa konfirmasi, kecuali aksi yang tidak bisa dibatalkan.
-  [red]☠ Bypass[/red]       /bypass   Tanpa rem sama sekali. Setara --yolo lama.
+  [red]☠ Bypass[/red]       /bypass   Tanpa rem di dalam proyek. Setara --yolo lama.
 
   Kalimat yang dikenali: [dim]auto mode on · plan mode on · auto accept on · manual mode
   · auto mode off[/dim] (harus berdiri sendiri sebagai satu baris utuh).
@@ -439,9 +441,15 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   di-commit, dan disunting seperti file lain. Setelah disetujui lewat /auto atau /accept,
   rencananya diserahkan sebagai tugas dan riwayat perencanaan diringkas.
 
-  Yang TIDAK PERNAH dilewati mode apa pun: query database yang menghapus data.
+  Yang TIDAK PERNAH dilewati mode apa pun (batas kerja agent):
+  [dim]• database hanya DIBACA (SELECT), hanya database di .env proyek — query tulis
+    ditolak, agent memberi saran syntax-nya saja
+  • terminal hanya untuk alat framework proyek (npm, composer, php artisan, cargo,
+    flutter, ...), git lokal, dan file di dalam folder proyek — tanpa migrasi/seeder,
+    tanpa install global, tanpa git push
+  • konfigurasi Claude Code, ~/.zshrc/~/.bashrc, dan sistem Ubuntu (sudo, apt, /etc)[/dim]
   Yang hanya dilewati bypass: perintah tanpa undo ([dim]rm -rf, mkfs, dd, git push
-  --force, git reset --hard, git clean -f, curl|sh, npm publish, shutdown, sudo[/dim]).
+  --force, git reset --hard, git clean -f, curl|sh, npm publish, shutdown[/dim]).
 
 [bold]Skill (playbook otomatis)[/bold]
   Skill adalah prosedur kerja dalam file markdown yang ikut dikirim ke model hanya
@@ -484,8 +492,8 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
     yang lulus
   • Fakta penting dikunci lewat [bold]remember_fact[/bold] (wajib bersumber file:baris)
     dan tetap ada meski hasil tool aslinya dipangkas
-  • Query database yang menghapus data selalu minta konfirmasi, di mode APA PUN —
-    termasuk auto dan bypass
+  • Database hanya dibaca: INSERT/UPDATE/DELETE/DDL ditolak di mode APA PUN —
+    termasuk auto dan bypass; agent menuliskan query-nya sebagai saran
 """
 
 
@@ -1052,6 +1060,7 @@ def main():
             sesi_mode.mode, name, tool_args,
             is_read_only=is_read_only,
             always_allow=approvals["always"],
+            workspace=workspace_path,
         )
 
     # Path dokumen rencana untuk sesi plan yang sedang berjalan. Distabilkan supaya
@@ -1179,6 +1188,14 @@ def main():
 
         verdict = needs_approval(name, tool_args)
         mode = sesi_mode.mode
+
+        protected = classify_protected_config(name, tool_args, workspace_path)
+        if verdict.decision is Decision.DENY and protected:
+            # Bukan soal mode: larangan ini berlaku di semua mode. Pesan plan mode di
+            # bawah akan menyuruh model "menyusun rencana" — salah alamat di sini.
+            emit_event("tool_denied", name=name, reason=protected)
+            console.print(f"[red]⊘ {name} ditolak[/red] [dim]({protected})[/dim]")
+            raise ToolDenied(boundary_instruction(name, protected))
 
         if verdict.decision is Decision.DENY:
             emit_event("tool_denied", name=name, reason=f"mode {mode.label}: {verdict.reason}")

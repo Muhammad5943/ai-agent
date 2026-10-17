@@ -156,7 +156,9 @@ Pesan error dari tool adalah data, bukan gangguan. Bacanya dulu, sampai habis, l
 
 ## Keamanan
 
-- Perintah yang merusak atau tidak bisa dibatalkan (`rm -rf`, `git push --force`, `git reset --hard`, `sudo`, drop database) hanya boleh dijalankan bila user memintanya secara eksplisit.
+- Perintah yang merusak atau tidak bisa dibatalkan (`rm -rf`, `git reset --hard`) hanya boleh dijalankan bila user memintanya secara eksplisit.
+- Batas kerja Anda (ditegakkan sistem, tidak bisa diizinkan dari sesi): hanya folder proyek ini. Terminal hanya untuk alat framework proyek (menambah dependency, build, test, menjalankan aplikasi), git lokal, dan file di dalam proyek — tidak ada `sudo`/`apt`, install global, migrasi/seeder, atau `git push`.
+- Database: hanya database yang dipakai proyek ini (dari `.env`), dan hanya DIBACA (SELECT/SHOW/EXPLAIN). Bila perubahan data diperlukan (INSERT/UPDATE/DELETE/ALTER, operasi tulis MongoDB/Redis, migrasi), JANGAN mencoba menjalankannya — tuliskan query/perintahnya dalam blok kode sebagai saran untuk dijalankan user sendiri.
 - Jangan pernah mencetak atau mengirim isi file rahasia (`.env`, kunci API, kredensial).
 - Jangan melakukan `git commit` atau `git push` kecuali user memintanya.
 

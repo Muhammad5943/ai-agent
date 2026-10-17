@@ -67,8 +67,8 @@ def test_tingkat_tanpa_key_dilewati():
         "openrouter_code", "openrouter", "openrouter_fast", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
         "nvidia", "nvidia_ultra", "nvidia_lightning", "ollama"]
-    assert chain_with(GEMINI_API_KEY="x") == ["gemini", "ollama"]
-    assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "ollama"], "alias GOOGLE_API_KEY"
+    assert chain_with(GEMINI_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"]
+    assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"], "alias GOOGLE_API_KEY"
     # GitHub Models dan nvidia_glm sama-sama membalas 410 dan sudah dikeluarkan dari
     # urutan bawaan, tetapi spec-nya harus tetap bisa dipanggil lewat AJBOT_CHAIN —
     # itu jalur pemulihannya kalau salah satu hidup lagi.
@@ -249,3 +249,42 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_ganti_model_gemini_membuka_kuota_tapi_openrouter_tidak():
+    """
+    Kuota free tier Gemini dihitung per model (terukur 17 Okt 2026: 3.6-flash 429,
+    3.8/3.7-flash tetap melayani dengan key yang sama), sedangkan OpenRouter per akun.
+    Mengganti model Gemini di .env harus langsung membuka tingkatnya lagi.
+    """
+    import tempfile
+    from core.model_router import QuotaLedger
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ledger = QuotaLedger(os.path.join(tmp, "q.json"))
+        for name, per_model, harus_buka in (("gemini", True, True), ("openrouter", False, False)):
+            e = ledger.entry(name, "UTC", "model-lama|abc123", per_model)
+            e["exhausted_until"] = 9e18
+            e["requests"] = 50
+            e = ledger.entry(name, "UTC", "model-baru|abc123", per_model)
+            assert (e["exhausted_until"] == 0.0) is harus_buka, name
+
+
+def test_429_per_menit_gemini_bukan_kuota_harian():
+    """
+    Gemini memakai teks RESOURCE_EXHAUSTED/'Quota exceeded' untuk limit per-menit juga;
+    hanya quotaId yang membedakan. Per-menit harus cooldown, bukan tutup sampai besok.
+    """
+    from core.model_router import classify, RATE_LIMIT, EXHAUSTED
+
+    class E(Exception):
+        status_code = 429
+
+    menit = E("Error code: 429 - RESOURCE_EXHAUSTED Quota exceeded for metric: "
+              "generate_content_free_tier_requests, limit: 10 "
+              "quotaId: GenerateRequestsPerMinutePerProjectPerModel-FreeTier")
+    hari = E("Error code: 429 - RESOURCE_EXHAUSTED Quota exceeded for metric: "
+             "generate_content_free_tier_requests, limit: 200 "
+             "quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+    assert classify(menit) == RATE_LIMIT
+    assert classify(hari) == EXHAUSTED

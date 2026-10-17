@@ -4,10 +4,11 @@ Mendukung SQLite, PostgreSQL, MySQL, MongoDB, dan Redis.
 
 Tiga hal yang menentukan bentuk modul ini:
 
-1. **Query tulis harus bisa dibedakan dari query baca SEBELUM dijalankan.** Lapisan izin
-   di CLI hanya menerima nama tool dan argumennya, jadi klasifikasinya (`classify_sql`)
-   harus berupa fungsi murni yang bisa dipanggil dari luar. Tanpa itu `DROP TABLE`
-   lewat begitu saja seperti `SELECT`.
+1. **Agent hanya MEMBACA, dan hanya database proyeknya.** Permintaan user 17 Okt 2026:
+   tidak boleh insert, update, maupun delete — perubahan data cukup diberi saran syntax.
+   Ditegakkan tiga lapis: `classify_db_call` (dipakai lapisan izin, DENY di semua mode),
+   pemeriksaan ulang di `execute`, dan koneksi yang dibuka read-only. Target koneksi
+   hanya yang tertulis di .env proyek (`project_db_targets`) — host/database lain ditolak.
 2. **Skema harus jadi PETA, bukan daftar.** Yang membuat analisa data mungkin adalah
    relasi antar tabel, indeks, dan perkiraan jumlah baris — bukan sekadar nama kolom.
 3. **CLI eksternal tidak selalu ada.** `psql`/`mysql`/`mongosh` sering tidak terpasang di
@@ -20,7 +21,10 @@ import json
 import sqlite3
 import subprocess
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
+from urllib.parse import unquote, urlparse
 from tools.base import BaseTool, truncate_output
 
 # Query yang lebih lama dari ini otomatis dijelaskan dengan EXPLAIN — pada titik itu
@@ -34,10 +38,19 @@ MAX_ROWS = 50
 
 _READ_ONLY_STARTERS = (
     "select", "show", "explain", "describe", "desc", "pragma", "with",
-    "values", "table", "analyze",
+    "values", "table",
 )
 
 _DESTRUCTIVE = ("drop", "truncate", "alter", "grant", "revoke", "create user")
+
+# Fungsi yang tampak seperti SELECT tetapi mengubah state, membaca file server, atau
+# membuka koneksi ke database lain.
+_SIDE_EFFECT_FUNCS = re.compile(
+    r"\b(nextval|setval|pg_terminate_backend|pg_cancel_backend|pg_reload_conf"
+    r"|pg_rotate_logfile|lo_import|lo_export|lo_unlink|pg_read_file|pg_read_binary_file"
+    r"|pg_ls_dir|pg_sleep|dblink\w*|load_file|sys_exec|sys_eval|get_lock|release_lock"
+    r"|sleep|benchmark)\s*\(",
+)
 
 
 def _strip_sql_noise(query: str) -> str:
@@ -48,18 +61,33 @@ def _strip_sql_noise(query: str) -> str:
     return text.strip()
 
 
+def _strip_literals(text: str) -> str:
+    """Isi string diganti kosong supaya `;` atau kata kunci di dalam string tidak menipu."""
+    return re.sub(r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.)*\"", "''", text)
+
+
+def _statements(query: str) -> List[str]:
+    text = _strip_literals(_strip_sql_noise(query))
+    return [part.strip() for part in text.split(";") if part.strip()]
+
+
 def classify_sql(query: str) -> Optional[str]:
     """
     Menentukan apakah sebuah query mengubah data. None berarti aman (baca saja).
 
-    Mengembalikan alasan yang bisa langsung ditampilkan ke user saat meminta izin.
-    Sengaja konservatif: apa pun yang tidak dikenali diperlakukan sebagai query tulis,
-    karena salah menebak ke arah "aman" berarti data user hilang tanpa satu pun
-    pertanyaan.
+    Mengembalikan alasan yang bisa langsung ditampilkan ke user. Sengaja konservatif:
+    apa pun yang tidak dikenali diperlakukan sebagai query tulis, karena salah menebak
+    ke arah "aman" berarti data user berubah tanpa satu pun pertanyaan. SETIAP pernyataan
+    diperiksa — `SELECT 1; DELETE FROM x` tidak boleh lolos karena kata pertamanya SELECT.
     """
-    text = _strip_sql_noise(query)
-    if not text:
-        return None
+    for statement in _statements(query):
+        reason = _classify_statement(statement)
+        if reason:
+            return reason
+    return None
+
+
+def _classify_statement(text: str) -> Optional[str]:
     low = text.lower()
     first = re.split(r"[\s(]+", low, maxsplit=1)[0]
 
@@ -80,11 +108,27 @@ def classify_sql(query: str) -> Optional[str]:
     if low.startswith("create"):
         return "membuat objek baru di database (CREATE)"
 
+    # EXPLAIN ANALYZE benar-benar MENJALANKAN pernyataannya.
+    if first == "explain":
+        rest = re.sub(r"^explain\s+(\([^)]*\)\s*|(analyze|analyse|verbose|extended|"
+                      r"partitions|format\s*=\s*\w+)\s+)*", "", low)
+        if rest != low:
+            inner = _classify_statement(rest)
+            if inner:
+                return f"EXPLAIN atas query tulis — {inner}"
+
     # 'WITH ... SELECT' aman; 'WITH ... DELETE' tidak.
-    if first == "with":
-        if re.search(r"\b(delete|update|insert)\b", low):
-            return "CTE yang berujung pada perubahan data"
-        return None
+    if first == "with" and re.search(r"\b(delete|update|insert|merge)\b", low):
+        return "CTE yang berujung pada perubahan data"
+    if first == "pragma" and "=" in low:
+        return "PRAGMA yang mengubah pengaturan database"
+    if first in ("select", "with") and re.search(r"\binto\s+(outfile|dumpfile)\b", low):
+        return "SELECT INTO OUTFILE menulis file di server"
+    if first == "select" and re.search(r"\binto\s+(?!@)", low):
+        return "SELECT INTO membuat tabel baru"
+    match = _SIDE_EFFECT_FUNCS.search(low)
+    if match:
+        return f"fungsi {match.group(1)}() mengubah state atau keluar dari database"
 
     if first in _READ_ONLY_STARTERS:
         return None
@@ -99,79 +143,245 @@ def is_destructive_sql(query: str) -> bool:
     return "MENGHAPUS" in reason or "SELURUH" in reason
 
 
-_MONGO_WRITE = ("insertone", "insertmany", "updateone", "updatemany", "deleteone",
-                "deletemany", "drop", "remove", "replaceone", "findandmodify",
-                "bulkwrite", "renamecollection", "createindex")
-
-_REDIS_WRITE = ("set", "del", "flushall", "flushdb", "rename", "expire", "hset",
-                "lpush", "rpush", "sadd", "zadd", "incr", "decr", "unlink", "persist")
+# Daftar IZIN, bukan larangan: method tulis MongoDB terus bertambah tiap versi.
+_MONGO_READ_METHODS = {
+    "find", "findone", "aggregate", "countdocuments", "estimateddocumentcount", "count",
+    "distinct", "getindexes", "stats", "getcollectionnames", "getcollectioninfos",
+    "getcollection", "getname", "limit", "skip", "sort", "project", "projection",
+    "toarray", "map", "foreach", "filter", "pretty", "explain", "hint", "itcount", "size",
+    "length", "hasnext", "next", "batchsize", "maxtimems", "collation", "comment", "join",
+    "keys", "values", "includes", "slice", "reduce", "tostring", "stringify", "log",
+    "print", "printjson", "datasize", "storagesize", "totalindexsize", "iscapped",
+}
+_MONGO_FORBIDDEN = re.compile(
+    r"\$out\b|\$merge\b|\$function\b|\$accumulator\b|\$where\b|getsiblingdb|getmongo"
+    r"|admincommand|runcommand|\beval\b|^\s*use\s|\bmongo\s*\(|\bconnect\s*\(|\bload\s*\("
+    r"|\brequire\s*\(|\bprocess\b|\bfs\.",
+    re.M,
+)
+_REDIS_READ = {
+    "get", "mget", "strlen", "getrange", "exists", "type", "ttl", "pttl", "keys", "scan",
+    "dbsize", "info", "ping", "hget", "hmget", "hgetall", "hkeys", "hvals", "hlen",
+    "hexists", "hscan", "lrange", "llen", "lindex", "smembers", "sismember", "scard",
+    "sscan", "zrange", "zrevrange", "zrangebyscore", "zcard", "zscore", "zcount", "zrank",
+    "zscan", "xrange", "xrevrange", "xlen", "bitcount", "getbit", "pfcount", "geopos",
+    "geodist", "time",
+}
 
 
 def classify_nosql(db_type: str, query: str) -> Optional[str]:
-    low = str(query or "").lower()
+    text = str(query or "")
     if db_type in ("mongo", "mongodb"):
-        for word in _MONGO_WRITE:
-            if word in low:
-                return f"operasi MongoDB '{word}' yang mengubah data"
+        low = text.lower()
+        bad = _MONGO_FORBIDDEN.search(low)
+        if bad:
+            return f"MongoDB '{bad.group(0).strip()}' mengubah data atau keluar dari database proyek"
+        for method in re.findall(r"\.\s*([A-Za-z_$][\w$]*)\s*\(", text):
+            if method.lower() not in _MONGO_READ_METHODS:
+                return f"operasi MongoDB '{method}' bukan operasi baca"
         return None
     if db_type == "redis":
-        first = low.strip().split()[0] if low.strip() else ""
-        if first in _REDIS_WRITE:
-            return f"perintah Redis '{first.upper()}' yang mengubah data"
+        first = text.strip().split()[0].lower() if text.strip() else ""
+        if first not in _REDIS_READ:
+            return f"perintah Redis '{first.upper()}' bukan perintah baca"
         return None
     return None
 
 
 def classify_db_call(db_type: str, query: str) -> Optional[str]:
     """Satu pintu untuk lapisan izin: alasan perlu konfirmasi, atau None."""
-    kind = str(db_type or "").strip().lower()
-    if kind in ("mongo", "mongodb", "redis"):
+    kind = _normalize_kind(db_type)
+    if kind in ("mongodb", "redis"):
         return classify_nosql(kind, query)
     return classify_sql(query)
 
 
-# ------------------------------------------------------------- kredensial
-
-def _try_env_or_config(workspace_path: str, key_patterns: List[str]) -> Optional[str]:
-    """Mencari kredensial di lingkungan OS atau file .env di workspace."""
-    for key in key_patterns:
-        val = os.environ.get(key)
-        if val:
-            return val
-
-    env_path = os.path.join(workspace_path, ".env")
-    if os.path.isfile(env_path):
-        try:
-            with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("#") or "=" not in line:
-                        continue
-                    k, v = line.split("=", 1)
-                    k = k.strip()
-                    v = v.strip().strip("'\"")
-                    for pattern in key_patterns:
-                        if k.upper() == pattern.upper():
-                            return v
-        except Exception:
-            pass
-    return None
+def _normalize_kind(db_type: str) -> str:
+    kind = str(db_type or "").strip().lower()
+    return {"mongo": "mongodb", "mariadb": "mysql", "pgsql": "postgres",
+            "postgresql": "postgres", "sqlite3": "sqlite"}.get(kind, kind)
 
 
-def _resolve_credentials(workspace_path: str, kwargs: dict) -> dict:
-    return {
-        "user": kwargs.get("user") or _try_env_or_config(workspace_path, [
-            "DB_USER", "DB_USERNAME", "POSTGRES_USER", "MYSQL_USER",
-            "MONGO_INITDB_ROOT_USERNAME"]),
-        "password": kwargs.get("password") or _try_env_or_config(workspace_path, [
-            "DB_PASSWORD", "DB_PASS", "POSTGRES_PASSWORD", "MYSQL_PASSWORD",
-            "REDIS_PASSWORD", "MONGO_INITDB_ROOT_PASSWORD"]),
-        "host": kwargs.get("host") or _try_env_or_config(workspace_path, [
-            "DB_HOST", "POSTGRES_HOST", "MYSQL_HOST", "REDIS_HOST", "MONGO_HOST"]) or "localhost",
-        "port": kwargs.get("port"),
-        "db_name": kwargs.get("db_name") or _try_env_or_config(workspace_path, [
-            "DB_NAME", "DB_DATABASE", "POSTGRES_DB", "MYSQL_DATABASE"]),
-    }
+# ------------------------------------------------------- database proyek
+
+@dataclass(frozen=True)
+class DbTarget:
+    kind: str                   # mysql | postgres | sqlite | mongodb | redis
+    host: str
+    port: Optional[int]
+    db_name: Optional[str]      # untuk sqlite: path file absolut; redis: nomor db
+    user: Optional[str]
+    password: Optional[str]
+    source: str                 # file .env asalnya, untuk pesan galat
+
+    def describe(self) -> str:
+        where = self.db_name if self.kind == "sqlite" else f"{self.host}:{self.port or '-'}/{self.db_name or '-'}"
+        return f"{self.kind} {where} (dari {self.source})"
+
+
+_DEFAULT_PORT = {"mysql": 3306, "postgres": 5432, "mongodb": 27017, "redis": 6379}
+_ENV_SKIP_DIRS = {".git", "node_modules", "vendor", ".venv", "venv", "target", "build"}
+
+
+def _env_files(workspace_path: str) -> List[str]:
+    """.env di akar proyek dan satu tingkat di bawahnya (monorepo). Bukan .env.example."""
+    found = []
+    root = os.path.abspath(workspace_path)
+    candidates = [root] + [os.path.join(root, d) for d in sorted(os.listdir(root))
+                           if d not in _ENV_SKIP_DIRS and os.path.isdir(os.path.join(root, d))
+                           ] if os.path.isdir(root) else []
+    for folder in candidates:
+        path = os.path.join(folder, ".env")
+        if os.path.isfile(path):
+            found.append(path)
+    return found
+
+
+def _parse_env(path: str) -> Dict[str, str]:
+    values: Dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("export "):
+                    line = line[7:]
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                v = v.split(" #", 1)[0].strip().strip("'\"")
+                values[k.strip().upper()] = v
+    except OSError:
+        pass
+    return values
+
+
+def _port(value) -> Optional[int]:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _target_from_url(url: str, env_dir: str, source: str) -> Optional[DbTarget]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.split("+")[0].lower()
+    kind = _normalize_kind({"postgres": "postgres", "mongodb": "mongodb", "rediss": "redis",
+                            "file": "sqlite"}.get(scheme, scheme))
+    if kind not in ("mysql", "postgres", "mongodb", "redis", "sqlite"):
+        return None
+    if kind == "sqlite":
+        raw = unquote(parsed.path or parsed.netloc)
+        return DbTarget("sqlite", "", None, os.path.normpath(os.path.join(env_dir, raw)),
+                        None, None, source)
+    return DbTarget(kind, parsed.hostname or "localhost", parsed.port or _DEFAULT_PORT[kind],
+                    unquote(parsed.path.lstrip("/")) or None,
+                    unquote(parsed.username) if parsed.username else None,
+                    unquote(parsed.password) if parsed.password else None, source)
+
+
+def project_db_targets(workspace_path: str) -> List[DbTarget]:
+    """
+    Semua database yang dipakai proyek, menurut .env-nya. SATU-SATUNYA sumber target
+    koneksi: variabel lingkungan OS sengaja tidak dibaca — isinya bisa milik proyek lain
+    (atau aj-bot sendiri), dan agent tidak boleh menyentuh database selain milik proyek.
+    """
+    targets: List[DbTarget] = []
+    for path in _env_files(workspace_path):
+        env = _parse_env(path)
+        env_dir = os.path.dirname(path)
+        source = os.path.relpath(path, workspace_path)
+        get = lambda *keys: next((env[k] for k in keys if env.get(k)), None)  # noqa: E731
+
+        conn = _normalize_kind(env.get("DB_CONNECTION", ""))
+        if conn == "sqlite":
+            db = get("DB_DATABASE") or os.path.join("database", "database.sqlite")
+            targets.append(DbTarget("sqlite", "", None,
+                                    os.path.normpath(os.path.join(env_dir, db)), None, None, source))
+        elif get("DB_HOST", "DB_DATABASE", "DB_NAME"):
+            port = _port(get("DB_PORT"))
+            kind = conn if conn in _DEFAULT_PORT else {5432: "postgres", 27017: "mongodb"}.get(port, "mysql")
+            targets.append(DbTarget(kind, get("DB_HOST") or "localhost", port or _DEFAULT_PORT[kind],
+                                    get("DB_DATABASE", "DB_NAME"), get("DB_USERNAME", "DB_USER"),
+                                    get("DB_PASSWORD", "DB_PASS"), source))
+        if get("POSTGRES_DB", "POSTGRES_USER"):
+            targets.append(DbTarget("postgres", get("POSTGRES_HOST") or "localhost",
+                                    _port(get("POSTGRES_PORT")) or 5432,
+                                    get("POSTGRES_DB") or get("POSTGRES_USER"),
+                                    get("POSTGRES_USER"), get("POSTGRES_PASSWORD"), source))
+        if get("MYSQL_DATABASE"):
+            targets.append(DbTarget("mysql", get("MYSQL_HOST") or "localhost",
+                                    _port(get("MYSQL_PORT")) or 3306, get("MYSQL_DATABASE"),
+                                    get("MYSQL_USER"), get("MYSQL_PASSWORD"), source))
+        if get("MONGO_HOST", "MONGO_DB", "MONGO_DATABASE", "MONGODB_DATABASE"):
+            targets.append(DbTarget("mongodb", get("MONGO_HOST") or "localhost",
+                                    _port(get("MONGO_PORT")) or 27017,
+                                    get("MONGO_DB", "MONGO_DATABASE", "MONGODB_DATABASE"),
+                                    get("MONGO_USER", "MONGO_INITDB_ROOT_USERNAME"),
+                                    get("MONGO_PASSWORD", "MONGO_INITDB_ROOT_PASSWORD"), source))
+        if get("REDIS_HOST", "REDIS_PORT") and not get("REDIS_URL"):
+            targets.append(DbTarget("redis", get("REDIS_HOST") or "localhost",
+                                    _port(get("REDIS_PORT")) or 6379, get("REDIS_DB") or "0",
+                                    None, get("REDIS_PASSWORD"), source))
+        for key in ("DATABASE_URL", "DB_URL", "MONGO_URI", "MONGODB_URI", "MONGO_URL",
+                    "MONGODB_URL", "REDIS_URL"):
+            if env.get(key):
+                target = _target_from_url(env[key], env_dir, source)
+                if target:
+                    targets.append(target)
+    return targets
+
+
+def _same_host(a: str, b: str) -> bool:
+    local = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
+    a, b = str(a).strip().lower(), str(b).strip().lower()
+    return a == b or (a in local and b in local)
+
+
+def resolve_project_db(workspace_path: str, db_type: str, kwargs: dict) -> Tuple[Optional[DbTarget], str]:
+    """
+    Target koneksi untuk satu pemanggilan tool, atau (None, alasan penolakan).
+
+    host/port/db_name dari model hanya boleh MEMILIH di antara database proyek — tidak
+    menunjuk ke tempat lain. user/password boleh diberikan (mis. user menyebutkannya di
+    chat) karena tidak mengubah database mana yang disentuh.
+    """
+    kind = _normalize_kind(db_type)
+    all_targets = project_db_targets(workspace_path)
+    targets = [t for t in all_targets if t.kind == kind]
+    known = "; ".join(t.describe() for t in all_targets) or "tidak ada"
+    if not targets:
+        return None, (f"Ditolak: proyek ini tidak memakai database {kind or '?'} menurut .env-nya "
+                      f"(database proyek: {known}). Agent hanya boleh mengakses database yang "
+                      f"dipakai proyek ini.")
+    want_host, want_port, want_db = kwargs.get("host"), _port(kwargs.get("port")), kwargs.get("db_name")
+    for t in targets:
+        if want_host and not _same_host(want_host, t.host):
+            continue
+        if want_port and t.port and want_port != t.port:
+            continue
+        if want_db and t.db_name and str(want_db) != str(t.db_name):
+            continue
+        if not t.db_name:
+            return None, (f"Ditolak: nama database proyek tidak tertulis di {t.source} — tanpa "
+                          f"itu koneksi bisa menyentuh database lain di server yang sama.")
+        return DbTarget(t.kind, t.host, t.port, t.db_name, kwargs.get("user") or t.user,
+                        kwargs.get("password") or t.password, t.source), ""
+    asked = want_db or want_host or want_port
+    return None, (f"Ditolak: '{asked}' bukan database proyek ini (database proyek: {known}). "
+                  f"Agent tidak boleh menyentuh database lain.")
+
+
+def mysql_qualifiers(query: str) -> set:
+    """
+    Awalan `x.` setelah FROM/JOIN/IN di query MySQL, plus `SHOW ... FROM x`. Di MySQL
+    awalan itu bisa berarti database lain — atau sekadar alias tabel. Pemanggil
+    mencocokkannya dengan SHOW DATABASES supaya alias tidak ikut ditolak. (Di PostgreSQL
+    awalan = schema; lintas database di sana butuh dblink, yang sudah ditolak.)
+    """
+    text = _strip_literals(_strip_sql_noise(query)).lower()
+    found = set(re.findall(r"\b(?:from|join|in)\s+`?(\w+)`?\s*\.\s*`?\w+", text))
+    found.update(re.findall(r"\bshow\s+[\w\s]*?\b(?:from|in)\s+`?(\w+)`?", text))
+    return found
 
 
 # ------------------------------------------------------------- eksekusi SQL
@@ -204,8 +414,10 @@ def _pg_connect(host, port, db_name, user, password):
             drv = __import__(module)
         except ImportError:
             continue
+        # Read-only di sisi server: lapis terakhir bila classify_sql kebobolan.
         return drv.connect(host=host, port=port, dbname=db_name or "postgres",
-                           user=user, password=password, connect_timeout=10)
+                           user=user, password=password, connect_timeout=10,
+                           options="-c default_transaction_read_only=on")
     return None
 
 
@@ -220,8 +432,16 @@ def _mysql_connect(host, port, db_name, user, password):
                   "connect_timeout": 10}
         if db_name:
             kwargs[kwargs_name] = db_name
-        return drv.connect(**kwargs)
+        conn = drv.connect(**kwargs)
+        # Read-only di sisi server: lapis terakhir bila classify_sql kebobolan.
+        conn.cursor().execute("SET SESSION TRANSACTION READ ONLY")
+        return conn
     return None
+
+
+def _sqlite_connect(abs_path: str, timeout: int = 10):
+    """SQLite dibuka mode=ro: penulisan gagal di tingkat file, apa pun query-nya."""
+    return sqlite3.connect(Path(abs_path).as_uri() + "?mode=ro", uri=True, timeout=timeout)
 
 
 def _run_dbapi(conn, query: str, title: str) -> str:
@@ -235,8 +455,9 @@ def _run_dbapi(conn, query: str, title: str) -> str:
             rows = cursor.fetchmany(MAX_ROWS)
             out = _format_rows(columns, rows, title)
         else:
-            conn.commit()
-            out = f"OK: query dieksekusi ({cursor.rowcount} baris terpengaruh)."
+            # Tidak pernah commit: koneksi ini hanya untuk membaca.
+            conn.rollback()
+            out = "OK: query dieksekusi (tanpa hasil baris)."
         elapsed = time.time() - started
         if elapsed > SLOW_QUERY_SECONDS:
             out += f"\n\n⏱ Query ini butuh {elapsed:.1f} detik." + _explain_hint(conn, query)
@@ -287,10 +508,11 @@ class DatabaseQueryTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Menjalankan query/perintah ke database (SQLite, PostgreSQL, MySQL, MongoDB, atau Redis). "
-            "Gunakan untuk memeriksa isi data fisik. Query yang MENGUBAH data (INSERT/UPDATE/DELETE/DROP) "
-            "akan meminta konfirmasi user lebih dulu. Jika kredensial dibutuhkan tapi belum ada di .env, "
-            "tool ini akan meminta Anda bertanya langsung kepada user."
+            "MEMBACA database proyek ini (SQLite, PostgreSQL, MySQL/MariaDB, MongoDB, Redis) — hanya "
+            "database yang tertulis di .env proyek. Hanya query baca: SELECT/SHOW/EXPLAIN, MongoDB "
+            "find/aggregate/countDocuments, Redis GET/SCAN/HGETALL dsb. INSERT/UPDATE/DELETE/DDL dan "
+            "operasi tulis lain SELALU DITOLAK — bila perubahan data diperlukan, tuliskan query-nya "
+            "sebagai saran untuk user. Host/database di luar .env proyek juga ditolak."
         )
 
     @property
@@ -333,34 +555,36 @@ class DatabaseQueryTool(BaseTool):
         return f"{tag}{query}"
 
     def execute(self, workspace_path: str, **kwargs) -> str:
-        db_type = str(kwargs.get("db_type", "")).strip().lower()
+        db_type = _normalize_kind(kwargs.get("db_type", ""))
         query = str(kwargs.get("query", "")).strip()
         if not query:
             return "Error: Parameter 'query' wajib diisi."
 
-        creds = _resolve_credentials(workspace_path, kwargs)
+        # Diperiksa lagi di sini, bukan hanya di lapisan izin: app.py dan pemanggil lain
+        # menjalankan tool ini tanpa melewati cli.py.
+        why = classify_db_call(db_type, query)
+        if why:
+            return (f"Ditolak: {why}. Agent hanya boleh MEMBACA database. Tuliskan query ini "
+                    f"sebagai saran untuk dijalankan user sendiri.")
 
         if db_type == "sqlite":
-            return self._query_sqlite(workspace_path, creds["db_name"], query)
-        if db_type in ("postgres", "postgresql"):
-            return self._query_postgres(creds["host"], creds["port"] or 5432,
-                                        creds["db_name"], creds["user"],
-                                        creds["password"], query)
+            return self._query_sqlite(workspace_path, kwargs.get("db_name"), query)
+        if db_type not in ("postgres", "mysql", "mongodb", "redis"):
+            return (f"Error: Tipe database '{db_type}' tidak didukung. "
+                    f"Pilihan valid: sqlite, postgres, mysql, mariadb, mongodb, redis.")
+
+        target, err = resolve_project_db(workspace_path, db_type, kwargs)
+        if not target:
+            return err
+        args = (target.host, target.port, target.db_name, target.user, target.password, query)
+        if db_type == "postgres":
+            return self._query_postgres(*args)
         if db_type == "mysql":
-            return self._query_mysql(creds["host"], creds["port"] or 3306,
-                                     creds["db_name"], creds["user"],
-                                     creds["password"], query)
-        if db_type in ("mongo", "mongodb"):
-            return self._query_mongo(creds["host"], creds["port"] or 27017,
-                                     creds["db_name"], creds["user"],
-                                     creds["password"], query)
-        if db_type == "redis":
-            return self._query_redis(creds["host"], creds["port"] or 6379,
-                                     creds["password"], query)
-        return (
-            f"Error: Tipe database '{db_type}' tidak didukung. "
-            f"Pilihan valid: sqlite, postgres, mysql, mongodb, redis."
-        )
+            return self._query_mysql(*args)
+        if db_type == "mongodb":
+            return self._query_mongo(*args)
+        return self._query_redis(target.host, target.port, target.password, query,
+                                 db_index=target.db_name)
 
     # ------------------------------------------------------------- sqlite
 
@@ -379,8 +603,13 @@ class DatabaseQueryTool(BaseTool):
                               "Harap tentukan 'db_name' (path file SQLite).")
             db_name = candidates[0]
 
-        abs_path = (os.path.abspath(os.path.expanduser(db_name)) if os.path.isabs(db_name)
-                    else os.path.join(workspace_path, db_name))
+        abs_path = os.path.normpath(os.path.abspath(os.path.expanduser(db_name)) if os.path.isabs(db_name)
+                                    else os.path.join(workspace_path, db_name))
+        workspace = os.path.normpath(os.path.abspath(workspace_path))
+        declared = {t.db_name for t in project_db_targets(workspace_path) if t.kind == "sqlite"}
+        if not abs_path.startswith(workspace + os.sep) and abs_path not in declared:
+            return None, (f"Ditolak: '{abs_path}' di luar folder proyek dan tidak tertulis di .env "
+                          f"proyek. Agent tidak boleh menyentuh database lain.")
         if not os.path.isfile(abs_path):
             return None, f"Error: File database SQLite '{abs_path}' tidak ditemukan."
         return abs_path, ""
@@ -390,7 +619,7 @@ class DatabaseQueryTool(BaseTool):
         if not abs_path:
             return err
         try:
-            conn = sqlite3.connect(abs_path, timeout=10)
+            conn = _sqlite_connect(abs_path)
             return _run_dbapi(conn, query, f"SQLite {os.path.basename(abs_path)}")
         except Exception as e:
             return f"Error SQLite: {e}"
@@ -418,6 +647,7 @@ class DatabaseQueryTool(BaseTool):
 
         env = os.environ.copy()
         env["PGPASSWORD"] = password
+        env["PGOPTIONS"] = "-c default_transaction_read_only=on"
         cmd = ["psql", "-h", str(host), "-p", str(port), "-U", user, "-d", db_name, "-c", query]
         try:
             res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
@@ -443,13 +673,26 @@ class DatabaseQueryTool(BaseTool):
             conn = _mysql_connect(host, port, db_name, user, password)
         except Exception as e:
             return f"Error MySQL (driver): {e}"
+        qualifiers = mysql_qualifiers(query) - {str(db_name).lower(), "information_schema"}
         if conn is not None:
             try:
+                if qualifiers:
+                    cur = conn.cursor()
+                    cur.execute("SHOW DATABASES")
+                    foreign = qualifiers & {str(r[0]).lower() for r in cur.fetchall()}
+                    if foreign:
+                        conn.close()
+                        return (f"Ditolak: query menyentuh database lain ({', '.join(sorted(foreign))}). "
+                                f"Agent hanya boleh membaca database proyek '{db_name}'.")
                 return _run_dbapi(conn, query, f"MySQL {db_name or 'server'}")
             except Exception as e:
                 return f"Error MySQL: {e}"
 
-        cmd = ["mysql", "-h", str(host), "-P", str(port), "-u", user, f"-p{password}", "-e", query]
+        if qualifiers:
+            return (f"Ditolak: query memakai awalan {', '.join(sorted(qualifiers))}. — tanpa driver "
+                    f"pymysql tidak bisa dipastikan itu bukan database lain. Tulis tanpa awalan.")
+        cmd = ["mysql", "-h", str(host), "-P", str(port), "-u", user, f"-p{password}",
+               "-e", "SET SESSION TRANSACTION READ ONLY; " + query]
         if db_name:
             cmd.append(db_name)
         try:
@@ -480,8 +723,10 @@ class DatabaseQueryTool(BaseTool):
         except Exception as e:
             return f"Error MongoDB: {e}"
 
-    def _query_redis(self, host, port, password, query: str) -> str:
+    def _query_redis(self, host, port, password, query: str, db_index=None) -> str:
         cmd = ["redis-cli", "-h", str(host), "-p", str(port)]
+        if db_index not in (None, ""):
+            cmd.extend(["-n", str(db_index)])
         if password:
             cmd.extend(["-a", password])
         cmd.extend(query.split())
@@ -538,48 +783,41 @@ class GetDatabaseSchemaTool(BaseTool):
         }
 
     def execute(self, workspace_path: str, **kwargs) -> str:
-        db_type = str(kwargs.get("db_type", "")).strip().lower()
-        creds = _resolve_credentials(workspace_path, kwargs)
-        cache_key = f"{db_type}|{creds['host']}|{creds['db_name']}"
+        db_type = _normalize_kind(kwargs.get("db_type", ""))
+        if db_type == "sqlite":
+            cache_key = f"sqlite|{workspace_path}|{kwargs.get('db_name')}"
+        elif db_type in ("postgres", "mysql", "mongodb", "redis"):
+            target, err = resolve_project_db(workspace_path, db_type, kwargs)
+            if not target:
+                return err
+            cache_key = f"{db_type}|{target.host}|{target.port}|{target.db_name}"
+        else:
+            return f"Error: Tipe database '{db_type}' tidak dikenal."
         if cache_key in _schema_cache:
             return _schema_cache[cache_key] + "\n[dari cache sesi ini]"
 
         if db_type == "sqlite":
-            out = self._sqlite_schema(workspace_path, creds["db_name"])
-        elif db_type in ("postgres", "postgresql"):
-            out = self._sql_schema_via_query(
-                DatabaseQueryTool()._query_postgres,
-                (creds["host"], creds["port"] or 5432, creds["db_name"] or "postgres",
-                 creds["user"], creds["password"]),
-                _PG_SCHEMA_QUERY,
-            )
+            out = self._sqlite_schema(workspace_path, kwargs.get("db_name"))
+        elif db_type == "postgres":
+            out = DatabaseQueryTool()._query_postgres(
+                target.host, target.port, target.db_name, target.user, target.password,
+                _PG_SCHEMA_QUERY)
         elif db_type == "mysql":
-            db = creds["db_name"]
-            if not db:
-                return "Error: 'db_name' wajib diisi untuk memetakan skema MySQL."
-            out = self._sql_schema_via_query(
-                DatabaseQueryTool()._query_mysql,
-                (creds["host"], creds["port"] or 3306, db, creds["user"], creds["password"]),
-                _MYSQL_SCHEMA_QUERY.format(db=db.replace("'", "''")),
-            )
-        elif db_type in ("mongo", "mongodb"):
+            out = DatabaseQueryTool()._query_mysql(
+                target.host, target.port, target.db_name, target.user, target.password,
+                _MYSQL_SCHEMA_QUERY.format(db=target.db_name.replace("'", "''")))
+        elif db_type == "mongodb":
             out = DatabaseQueryTool().execute(
-                workspace_path, db_type="mongodb",
-                query="db.getCollectionNames().map(c => c + ' (' + db[c].countDocuments() + ' dok)')",
-                **kwargs)
-        elif db_type == "redis":
-            out = DatabaseQueryTool().execute(workspace_path, db_type="redis",
-                                              query="INFO keyspace", **kwargs)
+                workspace_path, **{**kwargs, "db_type": "mongodb",
+                                   "query": "db.getCollectionNames().map(c => c + ' (' + "
+                                            "db[c].countDocuments() + ' dok)')"})
         else:
-            return f"Error: Tipe database '{db_type}' tidak dikenal."
+            out = DatabaseQueryTool().execute(
+                workspace_path, **{**kwargs, "db_type": "redis", "query": "INFO keyspace"})
 
         if not out.startswith("Error") and not out.startswith("⚠️"):
             _schema_cache[cache_key] = out
         return out
-
-    @staticmethod
-    def _sql_schema_via_query(runner, params: tuple, query: str) -> str:
-        return runner(*params, query)
 
     # ------------------------------------------------------------- sqlite
 
@@ -588,7 +826,7 @@ class GetDatabaseSchemaTool(BaseTool):
         if not abs_path:
             return err
         try:
-            conn = sqlite3.connect(abs_path, timeout=10)
+            conn = _sqlite_connect(abs_path)
             cur = conn.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type='table' "
                         "AND name NOT LIKE 'sqlite_%' ORDER BY name;")
@@ -707,29 +945,30 @@ class DatabaseProfileTool(BaseTool):
             return (f"Error: nama tabel '{table}' tidak valid. Hanya huruf, angka, dan garis "
                     f"bawah yang diterima (nama tabel tidak bisa di-parameter-kan di SQL).")
 
-        creds = _resolve_credentials(workspace_path, kwargs)
+        db_type = _normalize_kind(db_type)
         if db_type == "sqlite":
-            abs_path, err = DatabaseQueryTool.find_sqlite_file(workspace_path, creds["db_name"])
+            abs_path, err = DatabaseQueryTool.find_sqlite_file(workspace_path, kwargs.get("db_name"))
             if not abs_path:
                 return err
             try:
-                conn = sqlite3.connect(abs_path, timeout=15)
+                conn = _sqlite_connect(abs_path, timeout=15)
             except Exception as e:
                 return f"Error SQLite: {e}"
             quote = '"'
-        elif db_type in ("postgres", "postgresql"):
-            conn = _pg_connect(creds["host"], creds["port"] or 5432,
-                               creds["db_name"], creds["user"], creds["password"])
+        elif db_type in ("postgres", "mysql"):
+            target, err = resolve_project_db(workspace_path, db_type, kwargs)
+            if not target:
+                return err
+            # `db_lain.tabel` di MySQL = database lain.
+            if db_type == "mysql" and "." in table and table.split(".")[0] != target.db_name:
+                return (f"Ditolak: '{table}' merujuk database lain. Agent hanya boleh membaca "
+                        f"database proyek '{target.db_name}'.")
+            connect = _pg_connect if db_type == "postgres" else _mysql_connect
+            conn = connect(target.host, target.port, target.db_name, target.user, target.password)
             if conn is None:
-                return ("Error: db_profile untuk PostgreSQL butuh driver Python "
-                        "(`pip install psycopg[binary]`); CLI psql tidak cukup.")
-            quote = '"'
-        elif db_type == "mysql":
-            conn = _mysql_connect(creds["host"], creds["port"] or 3306,
-                                  creds["db_name"], creds["user"], creds["password"])
-            if conn is None:
-                return "Error: db_profile untuk MySQL butuh driver Python (`pip install pymysql`)."
-            quote = "`"
+                driver = "psycopg[binary]" if db_type == "postgres" else "pymysql"
+                return f"Error: db_profile untuk {db_type} butuh driver Python (`pip install {driver}`)."
+            quote = '"' if db_type == "postgres" else "`"
         else:
             return f"Error: db_profile belum mendukung '{db_type}'. Pakai sqlite, postgres, atau mysql."
 
