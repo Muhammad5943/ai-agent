@@ -43,6 +43,7 @@ from tools import get_default_registry
 from tools import image_tools, delegate_tools
 from tools.todo_tools import state as todo_state
 from tools.file_state import tracker as file_tracker
+from tools.bug_hunt import state as bug_state
 
 from rich.console import Console
 from rich.markup import escape
@@ -59,7 +60,44 @@ _app_env = os.path.join(SCRIPT_DIR, ".env")
 if os.path.exists(_app_env):
     load_dotenv(_app_env)
 
-console = Console()
+# AJBOT_UI_STDERR=1 dipasang oleh ekstensi VS Code (@aj-bot di Copilot Chat): semua UI
+# rich (status, baris ⏺ tool, panel hasil) pindah ke stderr, sehingga stdout hanya berisi
+# jawaban model — markdown murni yang bisa dirender langsung oleh panel chat.
+console = Console(stderr=os.getenv("AJBOT_UI_STDERR") == "1")
+
+
+def _open_event_channel():
+    """
+    Kanal event JSONL untuk ekstensi VS Code, di fd yang disebut AJBOT_EVENT_FD.
+
+    Panel rich ditulis untuk mata manusia; ekstensi butuh path, rentang baris, dan diff
+    yang utuh untuk menampilkan file mana yang dibaca dan bagian mana yang diedit —
+    menebaknya dari kotak-kotak panel terlalu rapuh.
+    """
+    fd = os.getenv("AJBOT_EVENT_FD")
+    if not fd:
+        return None
+    try:
+        return os.fdopen(int(fd), "w", buffering=1, encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+_events = _open_event_channel()
+
+
+def emit_event(kind: str, **data) -> None:
+    if _events is None:
+        return
+    try:
+        _events.write(json.dumps({"type": kind, **data}, ensure_ascii=False, default=str) + "\n")
+    except (OSError, ValueError):
+        pass
+
+
+def _event_args(tool_args: dict) -> dict:
+    """Argumen tool untuk event, tanpa isi panjang (content/old_string): diff-nya ada di hasil."""
+    return {k: v for k, v in tool_args.items() if not (isinstance(v, str) and len(v) > 300)}
 
 SESSION_DIR = os.path.join(SCRIPT_DIR, ".sessions")
 IMAGE_DIR = os.path.join(SCRIPT_DIR, ".images")
@@ -71,7 +109,7 @@ READ_ONLY_TOOLS = {
     "list_directory", "glob", "grep", "read_file",
     "google_search", "stackoverflow_search", "semantic_search",
     "symbol_search", "todo_write", "view_image",
-    "code_context", "analyze_traceback", "code_check",
+    "code_context", "analyze_traceback", "code_check", "fix_plan",
     # Semuanya hanya MEMBACA: memetakan struktur, menilai desain, mengunci fakta.
     # Sebelumnya tool seperti ini jatuh ke cabang terakhir needs_approval dan diberi
     # label "mengubah file" di mode --safe — keliru, dan membuat user menyetujui
@@ -358,7 +396,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
       --vision-model M   Model pembaca gambar bila model utama buta gambar
       --thinking         Nyalakan mode berpikir model (default mati; kalau nyala,
                          reasoning panjang bisa membuat jawaban keluar kosong)
-      --max-tokens N     Maksimum token output (default 4096)
+      --max-tokens N     Maksimum token output (default 4096 lokal, 16000 cloud)
       --max-iterations N Maksimum langkah agent per giliran (default 50)
       --mode NAME        Mode izin (lihat bagian "Mode izin" di bawah)
       --safe             Alias --mode manual      --yolo   Alias --mode bypass
@@ -767,7 +805,7 @@ def parse_args():
     parser.add_argument("--thinking", action="store_true",
                         help="Nyalakan & tampilkan mode berpikir model (default: dimatikan, "
                              "karena reasoning panjang membuat jawaban/tool call keluar kosong).")
-    parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--max-iterations", type=int, default=50)
     parser.add_argument("--mode", choices=list(MODES), default=None,
                         help="Mode izin: " + " | ".join(MODES))
@@ -859,7 +897,7 @@ def build_provider(provider_name: str, model_name: str | None, think: bool = Fal
         sys.exit(1)
     provider = OpenAIProvider(base_url="https://integrate.api.nvidia.com/v1",
                               api_key=api_key, provider_name="NVIDIA NIM")
-    return provider, model_name or "nvidia/llama-3.1-nemotron-70b-instruct"
+    return provider, model_name or "nvidia/nemotron-3-super-120b-a12b"
 
 
 def show_quota(router) -> None:
@@ -907,6 +945,15 @@ def main():
 
     llm_provider, model_name = build_provider(args.provider, args.model, think=args.thinking)
     router = llm_provider if isinstance(llm_provider, RouterProvider) else None
+
+    # Tanpa --max-tokens: 4096 untuk Ollama (output memakan num_ctx yang sama dengan
+    # riwayat), dan batas yang lebih longgar untuk cloud, tempat token berpikir model
+    # reasoning ikut dihitung sebagai output. Angka dari user selalu dipakai apa adanya.
+    if args.max_tokens is None:
+        cloud_tokens = int(os.getenv("AJBOT_CLOUD_MAX_TOKENS", "16000"))
+        if router:
+            router.cloud_min_output = cloud_tokens
+        args.max_tokens = 4096 if args.provider in ("auto", "ollama") else cloud_tokens
 
     if args.quota:
         show_quota(router)
@@ -1128,11 +1175,13 @@ def main():
         tool = tool_registry.get(name)
         summary = tool.preview(workspace_path, **tool_args) if tool else json.dumps(tool_args)[:120]
         console.print(f"[bold yellow]⏺ {name}[/bold yellow] [dim]{summary}[/dim]")
+        emit_event("tool_start", name=name, args=_event_args(tool_args), summary=summary)
 
         verdict = needs_approval(name, tool_args)
         mode = sesi_mode.mode
 
         if verdict.decision is Decision.DENY:
+            emit_event("tool_denied", name=name, reason=f"mode {mode.label}: {verdict.reason}")
             # Penolakan tidak melibatkan user sama sekali: mode ini SUDAH menyatakan
             # jawabannya. Pesannya dilempar sebagai ToolDenied supaya model menerima
             # alasan yang spesifik (core/agent.py:892) — bukan penolakan generik yang
@@ -1168,6 +1217,7 @@ def main():
                 choice = "t"
             if choice == "t":
                 console.print("[red]Dibatalkan.[/red]")
+                emit_event("tool_denied", name=name, reason=f"perlu konfirmasi: {verdict.reason}")
                 return False
             if choice == "s":
                 approvals["always"].add(name)
@@ -1178,6 +1228,7 @@ def main():
 
     def on_tool_end(name: str, result: str):
         stop_status()
+        emit_event("tool_end", name=name, result=str(result)[:12000])
         render_tool_result(name, result)
         start_status()
 
@@ -1235,6 +1286,9 @@ def main():
             if not needs_approval(name, tool_args).allowed:
                 return on_tool_start(name, tool_args)
             console.print(f"[dim]    · {role}: {name}[/dim]")
+            tool = tool_registry.get(name)
+            emit_event("tool_start", name=name, args=_event_args(tool_args), sub=role,
+                       summary=tool.preview(workspace_path, **tool_args) if tool else "")
             return True
 
         history = sub_agent.run(
@@ -1500,14 +1554,16 @@ def main():
             # dipertahankan agar langkah-langkah agent tidak saling bertentangan.
             router.begin_turn()
 
+        already = skill_state.setdefault("sent", set())
+        deferred_skills: list = []
         active_skills = select_skills(
-            available_skills, recent_user_text(), skill_state["forced"]
+            available_skills, recent_user_text(), skill_state["forced"],
+            already_sent=already, dropped=deferred_skills,
         )
         # Hanya skill yang BELUM pernah dikirim di sesi ini yang diikutkan: teks skill
         # yang sudah terkirim masih ada di riwayat percakapan, jadi model tetap
         # memegangnya. Mengirim ulang satu playbook berarti ~1.100 token prefill lagi
         # (���≈2,5 detik pada qwen2.5-coder:7b) tanpa menambah informasi apa pun.
-        already = skill_state.setdefault("sent", set())
         fresh = [s for s in active_skills if s.name not in already]
         already.update(s.name for s in fresh)
         if active_skills:
@@ -1516,6 +1572,11 @@ def main():
                 for s in active_skills
             ]
             console.print(f"[dim]🧠 skill: {', '.join(labels)}[/dim]")
+        if deferred_skills:
+            console.print(
+                f"[dim]   ditunda (anggaran skill penuh, menyusul giliran berikutnya): "
+                f"{', '.join(s.name for s in deferred_skills)}[/dim]"
+            )
 
         start_status()
         try:
@@ -1792,6 +1853,7 @@ def main():
             messages.clear()
             todo_state.reset()
             file_tracker.reset()
+            bug_state.reset()
             # Teks skill ikut terhapus bersama riwayat, jadi catatan "sudah terkirim"
             # harus direset — kalau tidak, skill tidak akan pernah dikirim lagi.
             skill_state["sent"] = set()

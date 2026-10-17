@@ -249,10 +249,16 @@ class OpenAIProvider(LLMProvider):
                     raise e
             
             tool_calls_accumulated = {}
+            finish_reason = ""
             for chunk in stream:
                 if not chunk.choices:
                     continue
-                delta = chunk.choices[0].delta
+                choice = chunk.choices[0]
+                if choice.finish_reason:
+                    finish_reason = str(choice.finish_reason)
+                delta = choice.delta
+                if delta is None:
+                    continue
                 reasoning = _reasoning_of(delta)
                 if reasoning:
                     yield {"type": "thinking", "delta": reasoning}
@@ -288,6 +294,16 @@ class OpenAIProvider(LLMProvider):
                         "arguments": args
                     })
                 yield {"type": "tool_calls", "tool_calls": tool_calls}
+
+            # Alasan berhenti diteruskan dalam bentuk yang sama dengan OllamaProvider.
+            # Tanpa ini agent tidak bisa membedakan "model sudah selesai" dari "jawaban
+            # terpotong batas token": keduanya tampak sebagai stream yang berakhir
+            # normal, dan jawaban separuh dilaporkan sebagai jawaban utuh. Model
+            # reasoning paling sering kena, karena token berpikirnya ikut memakan
+            # max_tokens. Gemini menulisnya 'MAX_TOKENS' di API aslinya.
+            if finish_reason.lower() in ("length", "max_tokens"):
+                finish_reason = "length"
+            yield {"type": "stats", "done_reason": finish_reason}
         except Exception as e:
             if self.strict:
                 raise

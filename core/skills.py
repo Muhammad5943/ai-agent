@@ -26,11 +26,9 @@ Format file:
 import os
 import re
 
-# Total karakter skill yang boleh masuk ke system prompt. Model lokal kecil mudah
-# kehilangan fokus kalau prompt-nya membengkak, jadi ada batas keras. Angkanya dipatok
-# tepat di atas gabungan ketiga skill bawaan (debugging + optimal-code + solid-design
-# ≈ 15,3k): permintaan seperti "perbaiki bug ini lalu refactor" memicu ketiganya, dan
-# dengan batas yang lebih rendah salah satu playbook terbuang tanpa jejak.
+# Total karakter skill BARU yang boleh masuk ke prompt dalam satu giliran. Model lokal
+# kecil mudah kehilangan fokus kalau prompt-nya membengkak, jadi ada batas keras. Skill
+# yang tidak muat tidak hilang: ia dikirim di giliran berikutnya (lihat select_skills).
 DEFAULT_SKILL_BUDGET = 16_000
 
 BUILTIN_SKILL_DIR = os.path.join(
@@ -147,27 +145,39 @@ def load_skills(workspace_path: str = "") -> list[Skill]:
 
 
 def select_skills(skills: list[Skill], text: str, forced: set[str] | None = None,
-                  budget: int = DEFAULT_SKILL_BUDGET) -> list[Skill]:
+                  budget: int = DEFAULT_SKILL_BUDGET,
+                  already_sent: set[str] | None = None,
+                  dropped: list[Skill] | None = None) -> list[Skill]:
     """
     Memilih skill yang relevan untuk satu permintaan user.
 
-    Urutan prioritas: skill yang dipaksa user (`/skill <nama>`), lalu skill `always`,
-    lalu skill dengan trigger paling banyak cocok. Dipotong saat anggaran karakter habis
-    supaya prompt tidak membengkak.
+    Urutan prioritas: skill yang dipaksa user (`/skill <nama>`), lalu skill yang
+    trigger-nya cocok (paling banyak cocok lebih dulu), lalu skill `always`. Skill
+    `always` sengaja di belakang: ia berlaku umum, sedangkan skill ber-trigger adalah
+    yang benar-benar diminta permintaan ini — dengan urutan sebaliknya dua skill
+    `always` bawaan (≈9,7k) menghabiskan anggaran dan playbook yang relevan terbuang.
+
+    already_sent: nama skill yang teksnya sudah ada di riwayat sesi. Tetap ikut
+        terpilih, tetapi tidak memakan anggaran — anggaran hanya membatasi teks BARU
+        yang masuk ke prompt giliran ini.
+    dropped: bila diisi, skill yang tidak muat anggaran ditambahkan ke sini supaya
+        pemanggil bisa memberitahu user. Skill itu belum tercatat terkirim, jadi akan
+        ikut di giliran berikutnya selama masih relevan.
     """
     forced = {f.lower() for f in (forced or set())}
+    already_sent = already_sent or set()
     scored: list[tuple[int, int, Skill]] = []
     for skill in skills:
+        hits = skill.score(text)
         if skill.name.lower() in forced:
             rank = 3
             hits = 99
         elif skill.always:
-            rank, hits = 2, 0
-        else:
-            hits = skill.score(text)
-            if hits == 0:
-                continue
             rank = 1
+        elif hits:
+            rank = 2
+        else:
+            continue
         scored.append((rank, hits, skill))
 
     scored.sort(key=lambda item: (-item[0], -item[1], item[2].name))
@@ -175,7 +185,12 @@ def select_skills(skills: list[Skill], text: str, forced: set[str] | None = None
     chosen: list[Skill] = []
     used = 0
     for _, _, skill in scored:
-        if used + len(skill.body) > budget and chosen:
+        if skill.name in already_sent:
+            chosen.append(skill)
+            continue
+        if used and used + len(skill.body) > budget:
+            if dropped is not None:
+                dropped.append(skill)
             continue
         chosen.append(skill)
         used += len(skill.body)

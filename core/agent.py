@@ -55,6 +55,14 @@ def verification_outcome(tool_name: str, result: str, tool_args: dict | None = N
     """
     if not isinstance(result, str):
         return None
+    if tool_name == "reproduce_bug":
+        # Hanya fase 'after' yang memberi putusan. Fase 'before' yang berhasil justru
+        # berarti bug-nya ADA — itu bukti masalah, bukan bukti perbaikan.
+        if "STATUS: TERVERIFIKASI" in result:
+            return "pass"
+        if "STATUS: BELUM TERPERBAIKI" in result:
+            return "fail"
+        return None
     if result.startswith(("Error", "Ditolak")):
         return "fail" if tool_name in VERIFYING_TOOLS else None
 
@@ -108,13 +116,16 @@ DETERMINISTIC_TOOLS = {"edit_file", "write_file"}
 # argumen yang sama justru bentuk verifikasi — bukan perulangan sia-sia. Memblokirnya
 # berarti menghukum agent karena menjalankan test lagi setelah memperbaiki bug, dan
 # itu bertabrakan langsung dengan gerbang verifikasi yang menuntut bukti.
-REPEATABLE_TOOLS = {"run_terminal_command", "run_tests", "code_check", "db_query"}
+REPEATABLE_TOOLS = {"run_terminal_command", "run_tests", "code_check", "db_query", "reproduce_bug"}
 
 MAX_SAME_FAILURE = 2
 MAX_FAILURE_STREAK = 3
 # Batas berapa kali pemanggilan yang sudah diblokir masih diulang sebelum giliran
 # dihentikan — supaya user tidak menonton error yang sama sampai iterasi habis.
 MAX_BLOCKED_CALLS = 3
+# Berapa pemanggilan tool non-edit yang masih dibolehkan selagi file yang baru saja dirusak
+# edit agent sendiri belum bisa di-parse. Dua cukup untuk membaca ulang baris yang rusak.
+MAX_CALLS_WHILE_BROKEN = 2
 # Tool call yang datang tanpa parameter wajib. Tiap percobaan gagal memakan satu
 # putaran model penuh (pada model lokal besar: prefill + generate = puluhan detik),
 # jadi batasnya rendah dan pesan pemulihannya harus langsung berguna.
@@ -599,6 +610,8 @@ class CodingAgent:
         malformed_retries = 0
         empty_retries = 0
         truncated_retries = 0
+        continued_answers = 0
+        answer_cut = False
         unverified_nudges = 0
         last_status_iter = 0
         timing = {"prefill_s": 0.0, "gen_s": 0.0, "in_tokens": 0, "out_tokens": 0}
@@ -724,7 +737,10 @@ class CodingAgent:
             # meninggalkan JSON separuh. Keduanya hampir selalu terjadi saat model
             # mencoba menulis ulang seluruh file dalam satu argumen, jadi dorongannya
             # harus menyuruh mengecilkan perubahan — bukan sekadar "kirim ulang".
-            if done_reason == "length" and truncated_retries < 2:
+            if (
+                done_reason == "length" and truncated_retries < 2
+                and (not full_response.strip() or _looks_like_tool_call(full_response))
+            ):
                 truncated_retries += 1
                 if full_response.strip():
                     api_messages.append({"role": "assistant", "content": full_response})
@@ -737,6 +753,28 @@ class CodingAgent:
                     f"panjang ke dalam argumen. Kerjakan satu potongan sekarang."
                 )})
                 continue
+
+            # --- B3. Jawaban teks terpotong batas token ---
+            # Berbeda dari B2: di sini model sedang menulis jawaban biasa, jadi yang
+            # dibutuhkan adalah meneruskan kalimatnya, bukan mengecilkan tool call.
+            # Sambungannya mengalir ke layar lewat on_chunk yang sama, sehingga user
+            # melihat satu jawaban utuh. Kalau jatah sambungan habis, giliran ditutup
+            # dengan peringatan — jawaban separuh tidak boleh tampak seperti selesai.
+            if done_reason == "length" and full_response.strip():
+                assistant_msg = {"role": "assistant", "content": full_response}
+                api_messages.append(assistant_msg)
+                new_history.append(assistant_msg)
+                if continued_answers < 3:
+                    continued_answers += 1
+                    api_messages.append({"role": "user", "content": (
+                        f"[SISTEM] Jawaban Anda terpotong di tengah karena mencapai batas "
+                        f"{max_tokens} token output. Lanjutkan TEPAT dari karakter terakhir "
+                        f"yang Anda tulis — jangan mengulang bagian yang sudah ada, jangan "
+                        f"membuka dengan kalimat pengantar, dan selesaikan jawabannya."
+                    )})
+                    continue
+                answer_cut = True
+                break
 
             # --- C. Teks tampak seperti tool call tapi gagal di-parse ---
             # Model kecil sering menulis JSON yang tidak valid. Tanpa penanganan ini
@@ -828,6 +866,15 @@ class CodingAgent:
             warning = (
                 f"\n\n⚠️ Batas {max_iterations} iterasi tercapai — pekerjaan mungkin belum tuntas. "
                 f"Ketik 'lanjutkan' untuk meneruskan."
+            )
+            if on_chunk:
+                on_chunk(warning)
+            new_history.append({"role": "assistant", "content": warning})
+
+        if answer_cut:
+            warning = (
+                f"\n\n⚠️ Jawaban terpotong batas {max_tokens} token output dan belum selesai. "
+                f"Ketik 'lanjutkan' untuk meneruskan, atau naikkan batasnya dengan --max-tokens."
             )
             if on_chunk:
                 on_chunk(warning)
@@ -926,6 +973,15 @@ class CodingAgent:
                     f"'{tool_name}' berhasil menulis, tetapi pemeriksaan otomatis setelah "
                     f"penulisan menemukan kerusakan di file itu."
                 )
+            # File yang tidak bisa di-parse akibat edit barusan harus diperbaiki lebih dulu.
+            # Kejadian nyata (17 Okt 2026, nemotron-3-super): setelah merusak cli.py, model
+            # membaca ulang file itu belasan kali dengan offset yang sedikit berbeda — penjaga
+            # signature identik tidak pernah kena — sampai user menghentikannya.
+            path = tool_args.get("relative_path") or ""
+            if isinstance(result, str) and "TIDAK BISA di-parse" in result:
+                guard["broken"] = {"path": path, "calls": 0}
+            elif guard.get("broken", {}).get("path") == path:
+                guard.pop("broken")
         else:
             outcome = verification_outcome(tool_name, result, tool_args)
             if outcome == "pass":
@@ -950,6 +1006,18 @@ class CodingAgent:
     @staticmethod
     def _loop_block(tool_name, tool_args, signature, guard) -> str | None:
         """Mengembalikan pesan penolakan bila pemanggilan ini jelas perulangan sia-sia."""
+        broken = guard.get("broken")
+        if broken and tool_name not in MUTATING_TOOLS:
+            broken["calls"] += 1
+            if broken["calls"] > MAX_CALLS_WHILE_BROKEN:
+                return (
+                    f"Error: '{broken['path']}' masih TIDAK BISA di-parse akibat edit Anda sendiri, "
+                    f"dan '{tool_name}' tidak dijalankan sampai file itu diperbaiki. Lokasi "
+                    f"kerusakannya sudah ada di hasil edit terakhir di atas — membacanya lagi tidak "
+                    f"menambah informasi. Panggil edit_file pada '{broken['path']}' SEKARANG dengan "
+                    f"start_line & end_line untuk memperbaiki baris itu."
+                )
+
         recent = guard["recent"]
 
         # Hasilnya sudah dibuang dari context oleh pemangkasan: pemanggilan ulang
@@ -1031,6 +1099,20 @@ class CodingAgent:
 
         if guard.get("blocked", 0) < MAX_BLOCKED_CALLS:
             return False
+        broken = guard.get("broken")
+        if broken:
+            # Pesan umum di bawah (old_string tidak cocok) menyesatkan di sini, dan yang paling
+            # penting justru tidak terucap: file user sedang dalam keadaan rusak.
+            message = (
+                f"\n\n⚠️ Saya menghentikan giliran ini: edit saya membuat `{broken['path']}` "
+                f"TIDAK BISA di-parse, dan saya tidak berhasil memperbaikinya. File itu masih "
+                f"rusak sekarang. Lihat diff edit terakhir di atas, lalu kembalikan bagian itu "
+                f"(mis. `git checkout -p {broken['path']}`) atau sebutkan baris yang harus saya ganti."
+            )
+            if on_chunk:
+                on_chunk(message)
+            new_history.append({"role": "assistant", "content": message})
+            return True
         message = (
             "\n\n⚠️ Saya menghentikan giliran ini: pemanggilan tool yang sama terus diulang "
             "padahal sudah gagal, jadi tidak ada kemajuan. Lihat pesan error terakhir di atas — "

@@ -82,6 +82,7 @@ RESEARCHER_ROLE = SubAgentRole(
         "code_context",
         "analyze_traceback",
         "code_check",
+        "fix_plan",
         "db_query",
         "db_schema",
         "google_search",

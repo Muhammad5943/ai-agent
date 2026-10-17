@@ -268,6 +268,16 @@ class RouterProvider(LLMProvider):
         self.on_event = on_event
         self._sticky: str | None = None
         self.active: Candidate = candidates[0]
+        # Batas output minimum untuk tingkat cloud; 0 = pakai max_tokens pemanggil apa
+        # adanya. Model reasoning cloud menghitung token berpikirnya ke max_tokens:
+        # pada 4096 (angka yang pas untuk num_ctx Ollama) terukur 13 Oktober 2026
+        # nemotron-3.5-lightning dan glm-5.3-flash membalas KOSONG, gemini-3.8-flash
+        # dan nemotron-3-super terpotong di tengah kode. Tingkat lokal tidak ikut
+        # dinaikkan karena di sana output memakan window yang sama dengan riwayat.
+        self.cloud_min_output: int = 0
+
+    def _output_limit(self, cand: Candidate, max_tokens: int) -> int:
+        return max_tokens if cand.local else max(max_tokens, self.cloud_min_output)
 
     # ------------------------------------------------------------- lifecycle
 
@@ -324,6 +334,7 @@ class RouterProvider(LLMProvider):
 
         ordered = sorted(self.candidates, key=urutan)
         sub = RouterProvider(ordered, ledger=self.ledger, on_event=self.on_event)
+        sub.cloud_min_output = self.cloud_min_output
         sub.active = self.active if self.active in ordered else ordered[0]
         return sub
 
@@ -439,7 +450,7 @@ class RouterProvider(LLMProvider):
             try:
                 content, calls = cand.provider().chat(
                     messages=messages, model=cand.model, tools=tools,
-                    temperature=temperature, max_tokens=max_tokens,
+                    temperature=temperature, max_tokens=self._output_limit(cand, max_tokens),
                 )
                 self._record_success(cand)
                 return content, calls
@@ -484,7 +495,7 @@ class RouterProvider(LLMProvider):
             try:
                 for chunk in cand.provider().chat_stream(
                     messages=messages, model=cand.model, tools=tools,
-                    temperature=temperature, max_tokens=max_tokens,
+                    temperature=temperature, max_tokens=self._output_limit(cand, max_tokens),
                 ):
                     kind = chunk.get("type")
                     if kind == "content" and chunk.get("delta"):
@@ -810,7 +821,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         os.getenv("AJBOT_NVIDIA_ULTRA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_ULTRA_RPM", 20), _int_env("AJBOT_NVIDIA_ULTRA_RPD", 0),
-        "UTC", reasoning=3, latency_s=2.0,
+        "UTC", reasoning=3, latency_s=2.2,
     )
 
     # Terukur 2,4 detik untuk tool calling — cepat, dan itu tetap berguna untuk peran
@@ -819,13 +830,19 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # (bukan kanal 'reasoning' yang sudah dipisah OpenAIProvider), lalu terpotong sebelum
     # kesimpulan. Karena itu reasoning-nya diturunkan ke 1: ia boleh membaca file, tidak
     # boleh menyimpulkan.
+    #
+    # Diukur ulang 13 Oktober 2026 dengan batas output 16.000 token: jawabannya selesai
+    # dan benar (5/5 bug tanam, 0 bug karangan, 7/7 dan 8/8 pada uji menulis kode). Yang
+    # dulu terlihat sebagai "tidak bisa menyimpulkan" adalah anggaran 4096 token yang
+    # habis untuk penalaran — pada 4096 ia masih membalas KOSONG di ketiga uji. Naik ke
+    # 2, bukan 3, karena lambat: 57-114 detik per jawaban.
     specs["nvidia_lightning"] = lambda: nv_key and _openai_candidate(
         "nvidia_lightning", "NVIDIA NIM Nemotron-3.5 Lightning",
         NIM_URL, nv_key,
         os.getenv("AJBOT_NVIDIA_LIGHTNING_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_LIGHTNING_RPM", 20), _int_env("AJBOT_NVIDIA_LIGHTNING_RPD", 0),
-        "UTC", reasoning=1, latency_s=2.4,
+        "UTC", reasoning=2, latency_s=1.8,
     )
 
     # Terukur 4 detik pada satu percobaan dan 73 detik pada percobaan berikutnya dengan
@@ -905,10 +922,16 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         # dan habis anggaran token sebelum sampai ke kesimpulan. Di dalam loop ReAct itu
         # terlihat sebagai giliran yang menggantung. Ia tetap berguna sebagai tingkat
         # pembaca file yang cepat, bukan sebagai tingkat yang menyimpulkan.
+        #
+        # Diukur ulang 13 Oktober 2026 dengan batas output 16.000 token (lihat
+        # RouterProvider.cloud_min_output): 5/5 bug tanam tanpa bug karangan, 7/7 dan
+        # 8/8 pada uji menulis kode, 20-37 detik per jawaban, 1,7 detik tool calling —
+        # tingkat NIM tercepat yang jawabannya lengkap. Pada 4096 token ia masih
+        # terpotong di tengah kode, jadi nilai 3 ini bergantung pada batas yang longgar.
         os.getenv("AJBOT_NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_RPM", 20), _int_env("AJBOT_NVIDIA_RPD", 0),
-        "UTC", reasoning=1, latency_s=2.3,
+        "UTC", reasoning=3, latency_s=1.7,
     )
 
     # .strip() bukan hiasan: nilai di .env gampang menyisakan spasi di ujung
@@ -968,10 +991,16 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     #
     # 'deepseek' tetap ada di urutan supaya key DeepSeek resmi (berbayar) langsung
     # terpakai begitu dipasang; tanpa key itu spec-nya mengembalikan None dan dilewati.
+    #
+    # Revisi 13 Oktober 2026 — empat tingkat lagi keluar dari urutan bawaan karena mati:
+    #   nvidia_gptoss, nvidia_stepfun, nvidia_minimax — ketiganya membalas 410 Gone
+    #   openrouter_minimax — 'minimax/minimax-m3:free' sudah hilang dari GET /v1/models
+    # Urutan NIM disusun ulang dari pengukuran hari itu (batas output 16.000 token):
+    # 'nvidia' (nemotron-3-super) di depan karena jawabannya lengkap dan 3-4x lebih cepat
+    # daripada nemotron-3-ultra (20-37 detik lawan 30-134 detik) dengan skor yang sama.
     DEFAULT_CHAIN = (
-        "gemini,openrouter_minimax,openrouter_code,openrouter,openrouter_fast,"
-        "nvidia_gptoss,nvidia_ultra,deepseek,nvidia_lightning,nvidia,"
-        "nvidia_stepfun,nvidia_minimax,ollama"
+        "gemini,openrouter_code,openrouter,openrouter_fast,"
+        "nvidia,nvidia_ultra,deepseek,nvidia_lightning,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
     # baik kosong ('AJBOT_CHAIN='), berisi spasi, atau hanya pemisah (',,'). os.getenv

@@ -1,7 +1,7 @@
 ---
 name: complex-code-generation
 description: Prosedur merancang dan membuat modul/sistem kode kompleks yang optimal, modular, dan bug-free
-triggers: buat modul, buat aplikasi, buat sistem, generate, implementasi, complex, arsitektur, racang, bikin proyek, fitur baru, tulis kode, buat fitur, sistem baru, class baru, arsitektur baru
+triggers: buat modul, buat aplikasi, buat sistem, generate, implementasi, complex, arsitektur, rancang, bikin proyek, fitur baru, tulis kode, buat fitur, sistem baru, class baru, arsitektur baru
 always: false
 ---
 

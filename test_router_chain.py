@@ -64,11 +64,9 @@ def test_ollama_selalu_jadi_jaring_terakhir():
 def test_tingkat_tanpa_key_dilewati():
     """Menaruh satu key baru di .env harus cukup untuk menyalakan tingkatnya."""
     assert chain_with(OPENROUTER_API_KEY="x") == [
-        "openrouter_minimax", "openrouter_code", "openrouter", "openrouter_fast",
-        "ollama"]
+        "openrouter_code", "openrouter", "openrouter_fast", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
-        "nvidia_gptoss", "nvidia_ultra", "nvidia_lightning", "nvidia",
-        "nvidia_stepfun", "nvidia_minimax", "ollama"]
+        "nvidia", "nvidia_ultra", "nvidia_lightning", "ollama"]
     assert chain_with(GEMINI_API_KEY="x") == ["gemini", "ollama"]
     assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "ollama"], "alias GOOGLE_API_KEY"
     # GitHub Models dan nvidia_glm sama-sama membalas 410 dan sudah dikeluarkan dari
@@ -140,11 +138,10 @@ def test_kuota_harian_sebelum_kredit_tetap():
         "dengan selisih kualitas patch"
     )
     # Aturan yang sama, satu tingkat lebih tegas: yang MENYELESAIKAN analisis kode di
-    # depan yang sekadar cepat. openrouter_minimax dan nvidia_gptoss lulus uji analisis
-    # 30 Agustus 2026; laguna-xs dan nemotron-lightning bocor penalaran lalu terpotong.
-    assert rantai.index("openrouter_minimax") < rantai.index("openrouter_fast")
-    assert rantai.index("nvidia_gptoss") < rantai.index("nvidia_lightning")
-    assert rantai.index("nvidia_gptoss") < rantai.index("nvidia")
+    # depan yang lambat. Diukur 13 Oktober 2026: nemotron-3-super menjawab lengkap
+    # dalam 20-37 detik, nemotron-3-ultra dan lightning butuh sampai 134 detik.
+    assert rantai.index("nvidia") < rantai.index("nvidia_ultra")
+    assert rantai.index("nvidia") < rantai.index("nvidia_lightning")
     print(f"  ✓ {len(harian)} tingkat kuota harian mendahului {len(kredit)} tingkat kredit")
 
 

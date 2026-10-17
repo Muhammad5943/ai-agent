@@ -348,6 +348,97 @@ def test_instruksi_plan_mode_sampai_ke_prompt():
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def test_jawaban_terpotong_dilanjutkan():
+    """Jawaban teks yang kena batas token harus disambung, bukan dianggap selesai."""
+    ws = _workspace()
+    try:
+        provider = StubProvider([
+            {"content": "Bug pertama ada di baris 4. Bug kedua", "done_reason": "length"},
+            {"content": " ada di baris 15."},
+        ])
+        chunks: list[str] = []
+        agent = CodingAgent(provider, get_default_registry(include_extras=False))
+        agent.run(messages=[{"role": "user", "content": "sebutkan bug"}], model="stub",
+                  workspace_path=ws, max_iterations=10, on_chunk=chunks.append)
+
+        assert len(provider.calls) == 2, f"model dipanggil {len(provider.calls)}x, harusnya 2x"
+        assert "Lanjutkan TEPAT" in str(provider.calls[1][-1].get("content", "")), \
+            "model tidak diminta melanjutkan jawaban yang terpotong"
+        assert "".join(chunks) == "Bug pertama ada di baris 4. Bug kedua ada di baris 15.", \
+            f"sambungan di layar tidak utuh: {''.join(chunks)!r}"
+        print("  ✓ jawaban terpotong disambung jadi satu jawaban utuh")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_jawaban_terus_terpotong_diberi_peringatan():
+    """Kalau sambungan pun terus terpotong, user harus diberi tahu — bukan diam."""
+    ws = _workspace()
+    try:
+        provider = StubProvider([{"content": "terus ", "done_reason": "length"}])
+        chunks: list[str] = []
+        agent = CodingAgent(provider, get_default_registry(include_extras=False))
+        history = agent.run(messages=[{"role": "user", "content": "jelaskan"}], model="stub",
+                            workspace_path=ws, max_iterations=20, on_chunk=chunks.append)
+
+        assert len(provider.calls) == 4, f"loop tidak berhenti: {len(provider.calls)} panggilan"
+        assert "Jawaban terpotong batas" in "".join(chunks), "tidak ada peringatan di layar"
+        assert "Jawaban terpotong batas" in str(history[-1].get("content", ""))
+        print("  ✓ berhenti setelah 3 sambungan dan memberi peringatan")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_file_rusak_harus_diperbaiki_bukan_dibaca_terus():
+    """
+    Edit yang membuat file tidak bisa di-parse tidak boleh diikuti baca-ulang tanpa akhir.
+
+    Regresi nyata: setelah merusak cli.py, model membaca ulang file itu belasan kali
+    dengan offset berbeda sampai user menghentikannya — dan tidak pernah bilang filenya rusak.
+    """
+    ws = _workspace()
+    try:
+        awal = {"tool_calls": [{"id": "r0", "name": "read_file",
+                                "arguments": {"relative_path": "modul.py"}}]}
+        rusak = {"tool_calls": [{"id": "e1", "name": "edit_file",
+                                 "arguments": {"relative_path": "modul.py",
+                                               "old_string": "return a + b",
+                                               "new_string": "return (a + b"}}]}
+        baca = [{"tool_calls": [{"id": f"r{i}", "name": "read_file",
+                                 "arguments": {"relative_path": "modul.py", "offset": i}}]}
+                for i in range(1, 9)]
+        provider = StubProvider([awal, rusak, *baca, {"content": "Selesai."}])
+        chunks: list[str] = []
+        agent = CodingAgent(provider, get_default_registry(include_extras=False))
+        history = agent.run(messages=[{"role": "user", "content": "rapikan modul"}], model="stub",
+                            workspace_path=ws, max_iterations=20, on_chunk=chunks.append)
+
+        assert "edit_file" in agent.last_stats["tools_used"], "edit perusak tidak pernah jalan"
+        # 1 bacaan sebelum edit + MAX_CALLS_WHILE_BROKEN (2) sesudahnya.
+        dibaca = agent.last_stats["tools_used"].count("read_file")
+        assert dibaca == 3, f"read_file dijalankan {dibaca} kali (harusnya 3) selagi file rusak"
+        assert "TIDAK BISA di-parse" in "".join(chunks), "user tidak diberi tahu file-nya rusak"
+        assert "TIDAK BISA di-parse" in str(history[-1].get("content", ""))
+        print("  ✓ baca-ulang dihentikan dan user diberi tahu file masih rusak")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def test_file_rusak_lalu_diperbaiki_membebaskan_tool_lain():
+    """Begitu file diperbaiki, tool lain kembali boleh dipakai seperti biasa."""
+    guard = {"recent": [], "failed": {}, "streak": {}, "sig_by_id": {}, "evicted": set(),
+             "broken": {"path": "modul.py", "calls": 0}}
+    for i in range(2):
+        assert CodingAgent._loop_block("read_file", {"offset": i}, f"read_file:{i}", guard) is None
+    assert CodingAgent._loop_block("read_file", {"offset": 9}, "read_file:9", guard), \
+        "pembacaan ketiga selagi file rusak seharusnya ditahan"
+    assert CodingAgent._loop_block("edit_file", {}, "edit_file:{}", guard) is None, \
+        "edit untuk memperbaiki file justru ditahan"
+    guard.pop("broken")
+    assert CodingAgent._loop_block("read_file", {"offset": 9}, "read_file:9", guard) is None
+    print("  ✓ hanya edit yang lolos selagi rusak; setelah pulih semua tool bebas lagi")
+
+
 TESTS = [
     test_verification_gate_blocks_unverified_claim,
     test_verification_gate_fires_only_once,
@@ -359,6 +450,10 @@ TESTS = [
     test_pairing_intact_in_real_prompts,
     test_plan_mode_menahan_penulisan_tanpa_bertanya,
     test_instruksi_plan_mode_sampai_ke_prompt,
+    test_jawaban_terpotong_dilanjutkan,
+    test_jawaban_terus_terpotong_diberi_peringatan,
+    test_file_rusak_harus_diperbaiki_bukan_dibaca_terus,
+    test_file_rusak_lalu_diperbaiki_membebaskan_tool_lain,
 ]
 
 

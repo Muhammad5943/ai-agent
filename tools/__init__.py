@@ -6,6 +6,7 @@ from tools.file_tools import (
     EditFileTool,
 )
 from tools.code_context import CodeContextTool
+from tools.bug_hunt import FixPlanTool, ReproduceBugTool
 from tools.debug_tools import AnalyzeTracebackTool, CodeCheckTool
 from tools.discovery_tools import GlobTool, GrepTool
 from tools.image_tools import ViewImageTool
@@ -35,6 +36,8 @@ def get_default_registry(include_extras: bool = True,
     registry.register(CodeContextTool())
     registry.register(AnalyzeTracebackTool())
     registry.register(CodeCheckTool())
+    registry.register(ReproduceBugTool())
+    registry.register(FixPlanTool())
     registry.register(EditFileTool())
     registry.register(WriteFileTool())
     registry.register(RunTerminalCommandTool())
@@ -132,6 +135,8 @@ __all__ = [
     "CodeContextTool",
     "AnalyzeTracebackTool",
     "CodeCheckTool",
+    "ReproduceBugTool",
+    "FixPlanTool",
     "GlobTool",
     "GrepTool",
     "SearchCodeTool",

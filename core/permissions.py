@@ -96,7 +96,7 @@ DEFAULT_MODE = "normal"
 CYCLE = ["normal", "accept-edits", "auto", "plan"]
 
 MUTATING_FILE_TOOLS = {"write_file", "edit_file", "remember_project"}
-SHELL_TOOLS = {"run_terminal_command", "run_tests"}
+SHELL_TOOLS = {"run_terminal_command", "run_tests", "reproduce_bug"}
 
 
 def resolve(name: str) -> Mode | None:

@@ -59,7 +59,7 @@ Design Patterns adalah solusi teruji untuk masalah umum dalam desain perangkat l
   class PaymentProcessor {
       constructor(private strategy: PaymentStrategy) {}
       execute(amount: number) {
-          return self.strategy.pay(amount);
+          return this.strategy.pay(amount);
       }
   }
   ```

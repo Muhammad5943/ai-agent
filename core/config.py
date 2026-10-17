@@ -29,13 +29,13 @@ OPENROUTER_MODELS = [
 # (id yang sudah pensiun membalas 410 Gone), jadi cocokkan lagi dengan /v1/models
 # sebelum menyalahkan API key saat salah satu berhenti bekerja.
 NVIDIA_NIM_MODELS = [
-    "deepseek-ai/deepseek-v4-flash-0731",   # 1-10 detik
-    "nvidia/nemotron-3-super-120b-a12b",    # 2-7 detik
-    "stepfun-ai/step-3.7-flash",            # 4-73 detik
-    "minimaxai/minimax-m3",                 # 16-17 detik
-    "moonshotai/kimi-k2.6",
-    "nvidia/llama-3.1-nemotron-70b-instruct",
-    "z-ai/glm-5.2",                         # ~260 detik: pintar, tapi sangat lambat
+    # Dipanggil langsung 13 Oktober 2026 (batas output 16.000 token), bukan sekadar
+    # terdaftar: kimi-k2.6, nemotron-4-340b, dan mistral-large-2 ada di /v1/models
+    # tetapi membalas 404 untuk akun ini.
+    "nvidia/nemotron-3-super-120b-a12b",      # 20-37 detik, jawaban lengkap
+    "nvidia/nemotron-3-ultra-550b-a55b",      # 30-134 detik
+    "nvidia/nemotron-3.5-lightning-30b-a3b",  # 57-114 detik
+    "z-ai/glm-5.3-flash",                     # 105-167 detik
 ]
 
 def get_system_prompt(workspace_path: str) -> str:
