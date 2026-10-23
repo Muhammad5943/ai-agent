@@ -68,13 +68,57 @@ WRAPPERS = {"env", "nohup", "time", "nice", "ionice", "command", "exec", "stdbuf
             "timeout", "unbuffer"}
 
 
+def _split_operators(command: str) -> list[str]:
+    """
+    Memecah baris shell di `&&`, `||`, `;`, `|`, dan baris baru — kecuali di dalam kutip.
+
+    Dulu dipecah dengan regex polos, sehingga `python3 -c "import x; print(x.v)"` menjadi
+    dua perintah dan potongan `print(x.v)"` ditolak sebagai "bukan alat framework". Model
+    lalu mengulang perintah yang sama sampai loop guard menghentikan giliran — padahal
+    `python -c "...; ..."` adalah langkah debugging paling umum. Isi `sh -c "..."` tetap
+    diperiksa: segments() membukanya lagi secara rekursif.
+    """
+    parts, buf, quote, i = [], [], "", 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            buf.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(command):
+                buf.append(command[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch == "\\" and i + 1 < len(command):
+            buf.append(ch + command[i + 1])
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif command.startswith(("&&", "||"), i):
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+        elif ch in ";|\n":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    if quote:
+        # Kutip tidak tertutup: tidak jelas mana argumen dan mana perintah, jadi pakai
+        # pemecahan lama yang konservatif (memeriksa lebih banyak, bukan lebih sedikit).
+        return re.split(r"&&|\|\||[;|\n]", command)
+    parts.append("".join(buf))
+    return parts
+
+
 def segments(command: str) -> list[list[str]]:
     """Kata-kata tiap perintah dalam satu baris shell, pembungkus & `sh -c` dibuka."""
     out: list[list[str]] = []
     # Isi $(...) dan `...` ikut diperiksa sebagai perintah tersendiri.
     for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", command):
         out.extend(segments(inner[0] or inner[1]))
-    for segment in re.split(r"&&|\|\||[;|\n]", command):
+    for segment in _split_operators(command):
         try:
             words = shlex.split(segment)
         except ValueError:

@@ -246,3 +246,20 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+def test_titik_koma_di_dalam_kutip_bukan_pemisah_perintah():
+    # Regresi 24 Okt 2026: `python3 -c "import x; print(x.v)"` ditolak karena potongan
+    # `print(x.v)"` dianggap perintah sendiri — model mengulangnya sampai loop guard.
+    ws = _workspace({"requirements.txt": "requests\n", "app.py": "print(1)\n"})
+    for ok in ('python3 -c "import urllib3; print(urllib3.__version__)"',
+               "python3 -c 'import sys; print(sys.path)' | head -3",
+               'pytest -q && echo "ok; selesai"',
+               'grep -n "a\\|b" app.py'):
+        assert classify_shell(ok, ws) is None, ok
+    # Larangan tetap berlaku di luar kutip, di dalam `bash -c`, dan saat kutip tak tertutup.
+    for bad in ('echo "a" ; sudo ls',
+                'bash -c "echo hi; sudo rm -rf /"',
+                'python3 -c "print(1)" && curl -X POST https://x.io -d a=1',
+                'echo "tidak tertutup ; sudo ls'):
+        assert classify_shell(bad, ws), bad

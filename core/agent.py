@@ -168,6 +168,13 @@ MAX_CALLS_WHILE_BROKEN = 2
 # putaran model penuh (pada model lokal besar: prefill + generate = puluhan detik),
 # jadi batasnya rendah dan pesan pemulihannya harus langsung berguna.
 MAX_ARG_FAILURES = 3
+# Anggaran riset web per giliran. Pengulangan identik sudah ditangkap di atas, tetapi
+# pencarian web jarang identik: saat hasilnya tidak relevan model terus MENGGANTI kueri
+# sedikit demi sedikit sampai batas iterasi habis. Skill web-debugging menyebut ~6
+# pencarian & ~4 halaman per bug; batas keras di sini memberi kelonggaran di atasnya.
+WEB_SEARCH_TOOLS = {"google_search", "stackoverflow_search", "github_issue_search"}
+MAX_WEB_SEARCHES = 10
+MAX_WEB_FETCHES = 8
 
 # Nama parameter yang sering dikarang model, dipetakan ke nama asli di skema tool.
 # Model kecil menyalin gaya penamaan dari framework lain ('path', 'file_path',
@@ -1003,6 +1010,7 @@ class CodingAgent:
         blocked = self._loop_block(tool_name, tool_args, signature, guard)
         if blocked:
             guard["blocked"] = guard.get("blocked", 0) + 1
+            guard["last_blocked"] = tool_name
             if on_tool_end:
                 on_tool_end(tool_name, blocked)
             return blocked
@@ -1173,6 +1181,21 @@ class CodingAgent:
                 f"dengan argumen yang sama."
             )
 
+        web_limit = (MAX_WEB_SEARCHES if tool_name in WEB_SEARCH_TOOLS
+                     else MAX_WEB_FETCHES if tool_name == "fetch_url" else None)
+        if web_limit is not None:
+            used = guard.setdefault("web_calls", {})
+            kind = "fetch" if tool_name == "fetch_url" else "search"
+            if used.get(kind, 0) >= web_limit:
+                return (
+                    f"Error: anggaran riset web giliran ini habis ({web_limit} "
+                    f"{'halaman dibaca' if kind == 'fetch' else 'pencarian'}), jadi '{tool_name}' "
+                    f"tidak dijalankan. Mencari lebih banyak tidak akan membantu: hasil yang ada "
+                    f"di atas adalah yang bisa ditemukan. Kembali ke bukti lokal (kode, log, "
+                    f"reproduksi), uji hipotesis terbaik dari hasil web yang sudah ada, atau "
+                    f"laporkan ke user apa yang sudah dicari dan apa yang belum terjawab."
+                )
+
         if recent[-2:].count(signature) == 2:
             return CodingAgent._repeat_message(
                 tool_name, tool_args,
@@ -1190,6 +1213,8 @@ class CodingAgent:
             return CodingAgent._repeat_message(
                 tool_name, tool_args, "dengan argumen yang sama sudah dipanggil 2 kali di giliran ini",
             )
+        if web_limit is not None:
+            used[kind] = used.get(kind, 0) + 1  # hanya pemanggilan yang benar-benar jalan
         return None
 
     @staticmethod
@@ -1254,12 +1279,32 @@ class CodingAgent:
                 on_chunk(message)
             new_history.append({"role": "assistant", "content": message})
             return True
+        # Penyebab dan saran disesuaikan dengan tool yang terakhir diblokir. Dulu pesannya
+        # selalu soal `old_string`, termasuk saat yang berputar adalah grep atau pencarian
+        # web — user lalu mencari kesalahan edit yang tidak pernah ada.
+        last = guard.get("last_blocked") or ""
+        if last in ("edit_file", "write_file"):
+            hint = (
+                "biasanya penyebabnya `old_string` yang tidak cocok dengan isi file. "
+                "Coba sebutkan nomor baris yang harus diubah (mis. \"ganti baris 20-24 jadi ...\") "
+                "supaya saya mengeditnya lewat rentang baris, atau perjelas perubahan yang Anda inginkan."
+            )
+        elif last in WEB_SEARCH_TOOLS or last == "fetch_url":
+            hint = (
+                "riset web tidak menemukan sumber yang relevan dalam anggaran giliran ini. "
+                "Kirim pesan error lengkap, versi library/runtime, dan langkah reproduksinya, "
+                "atau sebutkan URL dokumentasi/issue yang ingin saya baca."
+            )
+        else:
+            hint = (
+                f"model terus memanggil `{last or 'tool'}` dengan argumen yang hasilnya sudah ada "
+                f"di atas. Perjelas langkah berikutnya yang Anda inginkan (mis. file/fungsi yang "
+                f"harus diubah), atau minta saya menulis kesimpulan dari informasi yang sudah ada."
+            )
         message = (
             "\n\n⚠️ Saya menghentikan giliran ini: pemanggilan tool yang sama terus diulang "
             "padahal sudah gagal, jadi tidak ada kemajuan. Lihat pesan error terakhir di atas — "
-            "biasanya penyebabnya `old_string` yang tidak cocok dengan isi file. "
-            "Coba sebutkan nomor baris yang harus diubah (mis. \"ganti baris 20-24 jadi ...\") "
-            "supaya saya mengeditnya lewat rentang baris, atau perjelas perubahan yang Anda inginkan."
+            + hint
         )
         if on_chunk:
             on_chunk(message)

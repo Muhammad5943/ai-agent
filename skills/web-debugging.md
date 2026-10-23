@@ -29,8 +29,16 @@ yang barisnya sudah ditunjuk traceback: baca kodenya saja.
   migration guide lewat `google_search`.
 - Ragu soal API/perilaku → `google_search "site:<docs resmi>"`.
 - Tooling (bundler, docker, CI) → `google_search`, lalu issue repo tool itu.
-- Halaman yang menjanjikan → `fetch_url` (isi `find` dengan potongan error).
-Batas: ~6 pencarian & ~4 halaman per bug. Belum ketemu → kembali ke bukti lokal.
+- Halaman yang menjanjikan → `fetch_url` (isi `find` dengan potongan error). URL pertanyaan
+  StackOverflow dan issue/PR GitHub dibaca lewat API resmi (isi + jawaban/komentar), jadi
+  aman dipakai walau halamannya memblokir bot.
+- `google_search` membuang hasil yang tidak memuat kata kunci kueri; bila mesin pencari umum
+  tidak memberi apa-apa, ia jatuh ke API StackOverflow/GitHub dan MENYEBUTKANNYA di hasil.
+  Untuk dokumentasi resmi, `fetch_url` langsung ke URL docs/changelog yang Anda tahu.
+- "HTTP 403/429" atau "tidak relevan" berarti jangan mengulang kueri/URL yang mirip — ganti
+  sumber atau kembali ke bukti lokal.
+Batas: ~6 pencarian & ~4 halaman per bug. Batas keras per giliran: 10 pencarian & 8 halaman;
+setelah itu tool web ditolak. Belum ketemu → kembali ke bukti lokal.
 
 ## Menilai jawaban
 1. **Konteks sama?** Bandingkan "Konteks penanya" dengan versi, runtime, cara memuat library, dan gejala Anda.

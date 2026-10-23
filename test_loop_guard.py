@@ -162,3 +162,43 @@ def test_edit_identik_karena_entity_html_memberi_jalan_keluar(ws):
 def test_edit_identik_biasa_tanpa_petunjuk_entity(ws):
     hasil = EditFileTool().execute(ws, relative_path="modul.py", old_string="a + b", new_string="a + b")
     assert "identik" in hasil and "entity" not in hasil
+
+
+# ------------------------------------------------ anggaran riset web & pesan berhenti
+
+def test_pencarian_web_berbeda_beda_dibatasi_per_giliran():
+    # Kueri yang terus diganti sedikit tidak pernah identik, jadi penjaga pengulangan
+    # biasa tidak menangkapnya.
+    from core.agent import MAX_WEB_SEARCHES
+    guard = _guard()
+    for i in range(MAX_WEB_SEARCHES):
+        sig = _sig("google_search", query=f"error varian {i}")
+        assert CodingAgent._loop_block("google_search", {"query": f"error varian {i}"}, sig, guard) is None
+        guard["recent"].append(sig)
+    pesan = CodingAgent._loop_block("google_search", {"query": "lagi"}, _sig("google_search", query="lagi"), guard)
+    assert pesan and "anggaran riset web" in pesan
+    # fetch_url punya anggaran sendiri
+    assert CodingAgent._loop_block("fetch_url", {"url": "https://a"}, _sig("fetch_url", url="https://a"), guard) is None
+
+
+def test_pengulangan_yang_diblokir_tidak_memakan_anggaran_web():
+    guard = _guard()
+    sig = _sig("google_search", query="sama")
+    for _ in range(2):
+        assert CodingAgent._loop_block("google_search", {"query": "sama"}, sig, guard) is None
+        guard["recent"].append(sig)
+    assert CodingAgent._loop_block("google_search", {"query": "sama"}, sig, guard)  # diblokir
+    assert guard["web_calls"]["search"] == 2
+
+
+def test_pesan_berhenti_sesuai_tool_yang_berputar():
+    def berhenti(last):
+        guard = {**_guard(), "blocked": 3, "last_blocked": last}
+        history = []
+        assert CodingAgent._give_up(guard, history, None)
+        return history[-1]["content"]
+    assert "old_string" in berhenti("edit_file")
+    web_msg = berhenti("google_search")
+    assert "riset web" in web_msg and "old_string" not in web_msg
+    grep_msg = berhenti("grep")
+    assert "`grep`" in grep_msg and "old_string" not in grep_msg
