@@ -20,13 +20,18 @@ try:
     # terminal mengirim \e[Z untuk Shift+Tab, dan libedit (bawaan macOS) memakai
     # sintaks lain. Jalan utamanya tetap /mode next dan /m next.
     readline.parse_and_bind(r'"\e[Z": "/mode next\n"')
+    readline.parse_and_bind("tab: complete")
+    # Delimiter bawaan readline memuat '@' dan '/', sehingga completer tidak pernah
+    # melihat awalan '@src/ap' utuh. Hanya spasi & kutip yang memisahkan kata.
+    readline.set_completer_delims(" \t\n\"'")
 except Exception:
-    pass
+    readline = None
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
 from core.openai_provider import window_for_model
+from core.mentions import expand_mentions, make_completer, slash_menu
 from core.permissions import (
     DEFAULT_MODE,
     MODES,
@@ -419,7 +424,16 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /compact     Ringkas sesi panjang   /context  Pemakaian context window
   /paste       Tempel gambar clpboard /img <path>   Kirim file gambar
   /mode        Mode izin & cara ganti /m next   Siklus mode berikutnya
+  /            Menu singkat semua perintah (Tab melengkapi nama perintah)
   exit, quit   Keluar
+
+[bold]Sebut file dengan @[/bold]
+  [dim]jelaskan @core/agent.py[/dim]  isi file ikut terlampir
+  [dim]@src/[/dim]                    daftar isi folder ikut terlampir
+  [dim]@"nama berspasi.md"[/dim]      path yang mengandung spasi
+  Tab melengkapi path relatif ke workspace; path di luar workspace ditolak.
+  Gambar (@shot.png) dikirim sebagai lampiran gambar.
+  Berlaku juga untuk one-shot: [dim]aj-bot "review @cli.py"[/dim]
 
 [bold]Mode izin[/bold]
   Mode menentukan kapan AJ-Bot berhenti bertanya. Bisa diganti KAPAN SAJA di tengah
@@ -455,7 +469,8 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   • terminal hanya untuk alat framework proyek (npm, composer, php artisan, cargo,
     flutter, ...), git lokal, dan file di dalam folder proyek — tanpa migrasi/seeder,
     tanpa install global, tanpa git push
-  • konfigurasi Claude Code, ~/.zshrc/~/.bashrc, dan sistem Ubuntu (sudo, apt, /etc)[/dim]
+  • konfigurasi Claude Code, startup shell (~/.zshrc, ~/.bashrc, ~/.profile,
+    ~/.p10k.zsh, semua ~/.bash_*, juga lewat symlink), dan sistem Ubuntu (sudo, apt, /etc)[/dim]
   Yang hanya dilewati bypass: perintah tanpa undo ([dim]rm -rf, mkfs, dd, git push
   --force, git reset --hard, git clean -f, curl|sh, npm publish, shutdown[/dim]).
 
@@ -1824,7 +1839,16 @@ def main():
                 return False
             return attach_images(paths, leftover)
 
-        paths, leftover = extract_image_paths(stripped, workspace_path)
+        text, attached, missing = expand_mentions(text, workspace_path)
+        if attached:
+            console.print(f"[dim]📎 {escape(', '.join(attached))}[/dim]")
+        # '@staticmethod' di kode yang ditempel bukan salah ketik path — hanya sebutan
+        # yang tampak seperti path yang dilaporkan.
+        missing = [m for m in missing if "/" in m or "." in m]
+        if missing:
+            console.print(f"[yellow]@ tidak ditemukan di workspace: {escape(', '.join(missing))}[/yellow]")
+
+        paths, leftover = extract_image_paths(text, workspace_path)
         if paths:
             return attach_images(paths, leftover)
 
@@ -1887,6 +1911,12 @@ def main():
 
     inject_repo_map()
 
+    if readline:
+        try:
+            readline.set_completer(make_completer(workspace_path, MODE_SHORTCUTS))
+        except Exception:
+            pass
+
     while True:
         try:
             # Mode ikut di prompt: di mode auto tidak ada lagi panel konfirmasi yang
@@ -1924,6 +1954,9 @@ def main():
             break
         if low in ("/help", "--help", "-h", "help", "bantuan"):
             console.print(HELP_TEXT)
+            continue
+        if low == "/":
+            console.print(Panel(escape(slash_menu()), title="Perintah", border_style="cyan"))
             continue
         if low == "/clear":
             messages.clear()

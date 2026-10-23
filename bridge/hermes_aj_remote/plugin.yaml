@@ -1,0 +1,4 @@
+name: aj-bot-remote
+version: 1.0.0
+description: "Remote coding dari HP: /aj <perintah> menjalankan aj-bot -w <workspace> di mesin ini dan mengirim hasilnya balik ke Telegram."
+author: "Muhammad Aji Putra"

@@ -677,9 +677,50 @@ def test_startup_shell_dan_sistem_terlarang_di_semua_mode():
         assert d("bypass", name, args) == A, (name, args)
 
 
+def test_bash_star_dan_symlink_ke_startup_shell():
+    """
+    Permintaan user 23 Okt: .bashrc, .profile, .p10k.zsh dan SEMUA .bash_* adalah
+    konfigurasi inti laptop. Termasuk yang namanya tidak dikenal (.bash_history,
+    .bash_sessions/) dan yang dicapai lewat symlink di dalam proyek — nama symlink
+    tidak menyebut .bashrc sama sekali, jadi pemeriksaan nama saja meloloskannya.
+    """
+    import os
+    import shutil
+    import tempfile
+    from core.permissions import classify_protected_config as cek
+
+    for path in ("~/.bash_history", "~/.bash_completion", "~/.bash_sessions/x",
+                 "~/.profile", "~/.p10k.zsh", "~/.bashrc.bak"):
+        assert d("bypass", "write_file", {"path": path}, always={"write_file"}) == D, path
+
+    ws = tempfile.mkdtemp(dir=os.path.expanduser("~"), prefix=".ajbot-test-")
+    try:
+        os.symlink(os.path.expanduser("~/.bashrc"), os.path.join(ws, "link_rc"))
+        os.symlink(os.path.expanduser("~"), os.path.join(ws, "homelink"))
+        sh = "run_terminal_command"
+        dilarang = [
+            ("write_file", {"path": "link_rc"}),
+            ("edit_file", {"file_path": "homelink/.p10k.zsh"}),
+            (sh, {"command": "echo x >> link_rc"}),
+            (sh, {"command": "printf x | tee -a link_rc"}),
+        ]
+        for name, args in dilarang:
+            assert cek(name, args, ws), (name, args)
+        boleh = [
+            (sh, {"command": "cat link_rc"}),
+            ("write_file", {"path": "src/app.py"}),
+            (sh, {"command": "echo hi > out.txt"}),
+        ]
+        for name, args in boleh:
+            assert cek(name, args, ws) is None or "di luar batas" in cek(name, args, ws), (name, args)
+    finally:
+        shutil.rmtree(ws)
+
+
 TESTS = [
     test_konfigurasi_claude_terlarang_di_semua_mode,
     test_startup_shell_dan_sistem_terlarang_di_semua_mode,
+    test_bash_star_dan_symlink_ke_startup_shell,
     test_matriks_mode,
     test_kompatibilitas_perilaku_lama,
     test_sql_tulis_ditolak_di_semua_mode,

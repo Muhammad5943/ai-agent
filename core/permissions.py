@@ -176,14 +176,17 @@ _READ_ONLY_COMMANDS = {
 
 # Hanya di home: proyek boleh punya docker/.bashrc sendiri. Cadangan (.zshrc.bak, dsb.)
 # ikut terkunci supaya "pulihkan dari backup" pun lewat tangan user.
+#
+# `.bash_*` dikunci seluruhnya (history, completion, sessions/, ...), bukan hanya nama
+# yang dikenal: permintaan user 23 Okt — semua itu dianggap konfigurasi inti laptop.
 _SHELL_RC = re.compile(
-    r"^\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile|bash_login"
-    r"|bash_logout|bash_aliases|profile|p10k\.zsh|inputrc)([.\-_~].*)?$"
+    r"^\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_[\w.\-]+"
+    r"|profile|p10k\.zsh|inputrc)([.\-_~].*)?$"
 )
 _SHELL_RC_DIRS = (".oh-my-zsh/custom", ".config/environment.d")
 _SHELL_RC_IN_SHELL = re.compile(
-    r"(^|[\s/'\"=:])\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_profile"
-    r"|bash_login|bash_logout|bash_aliases|profile|p10k\.zsh|inputrc)\b"
+    r"(^|[\s/'\"=:])\.(zshrc|zshenv|zprofile|zlogin|zlogout|bashrc|bash_[\w.\-]+"
+    r"|profile|p10k\.zsh|inputrc)\b"
     r"|\.oh-my-zsh/custom|\.config/environment\.d"
 )
 _SYSTEM_ROOTS = ("/etc", "/usr", "/boot", "/bin", "/sbin", "/lib", "/lib32", "/lib64",
@@ -222,13 +225,25 @@ def _protected_path(path: str, workspace: str = "") -> bool:
 
 
 def _shell_rc_path(path: str, workspace: str = "") -> bool:
+    """
+    Apakah path ini startup shell di home — langsung, di dalam folder seperti
+    ~/.bash_sessions/, atau LEWAT SYMLINK. Yang terakhir penting: symlink `link_rc`
+    di dalam proyek yang menunjuk ke ~/.bashrc lolos dari pemeriksaan nama, padahal
+    menulis ke sana menulis ke ~/.bashrc.
+    """
     if not path:
         return False
     norm = _normalize(path, workspace)
-    home = os.path.expanduser("~")
-    if os.path.dirname(norm) == home and _SHELL_RC.match(os.path.basename(norm)):
-        return True
-    return any((norm + "/").startswith(os.path.join(home, d) + "/") for d in _SHELL_RC_DIRS)
+    home = os.path.realpath(os.path.expanduser("~"))
+    for candidate in {norm, os.path.realpath(norm)}:
+        rel = os.path.relpath(candidate, home)
+        if rel.startswith(".."):
+            continue
+        if _SHELL_RC.match(rel.split(os.sep)[0]):
+            return True
+        if any((rel + "/").startswith(d + "/") for d in _SHELL_RC_DIRS):
+            return True
+    return False
 
 
 def _system_path(path: str, workspace: str = "") -> bool:
@@ -242,8 +257,18 @@ def _shell_touches_claude(command: str) -> bool:
     return _shell_mentions_and_writes(command, _CLAUDE_IN_SHELL, os.environ.get("CLAUDE_CONFIG_DIR"))
 
 
-def _shell_touches_rc(command: str) -> bool:
-    return _shell_mentions_and_writes(command, _SHELL_RC_IN_SHELL)
+def _shell_touches_rc(command: str, workspace: str = "") -> bool:
+    if _shell_mentions_and_writes(command, _SHELL_RC_IN_SHELL):
+        return True
+    # Symlink ke startup shell: namanya tidak menyebut .bashrc sama sekali, jadi
+    # dicek lewat tujuan symlink tiap kata yang berupa path yang ada.
+    text = command.replace("${HOME}", "~").replace("$HOME", "~")
+    for word in re.findall(r"[^\s'\"<>|;&()]+", text):
+        full = _normalize(word, workspace)
+        if os.path.islink(full) or os.path.islink(os.path.dirname(full)):
+            if _shell_rc_path(full) and _shell_mentions_and_writes(command, re.compile(re.escape(word))):
+                return True
+    return False
 
 
 def _shell_mentions_and_writes(command: str, pattern: re.Pattern, literal: str | None = None) -> bool:
@@ -305,8 +330,8 @@ def classify_protected_config(name: str, tool_args: dict, workspace: str = "") -
         command = str(tool_args.get("command", ""))
         if _shell_touches_claude(command):
             return "perintah ini menyentuh konfigurasi Claude Code"
-        if _shell_touches_rc(command):
-            return "perintah ini mengubah startup shell (~/.zshrc, ~/.bashrc, dsb.)"
+        if _shell_touches_rc(command, workspace):
+            return "perintah ini mengubah startup shell (~/.zshrc, ~/.bashrc, ~/.profile, ~/.p10k.zsh, ~/.bash_*)"
         system = _shell_changes_system(command)
         if system:
             return f"perintah ini mengubah sistem Ubuntu: {system}"
@@ -339,7 +364,8 @@ def boundary_instruction(name: str, reason: str) -> str:
                 f"SQLite, MongoDB, Redis) beserta dampaknya, sebagai saran untuk dijalankan "
                 f"user sendiri.")
     return (f"{head} Agent hanya bekerja di folder proyek: alat framework proyek, git "
-            f"lokal, dan file di dalam proyek. Konfigurasi Claude Code, ~/.zshrc/~/.bashrc, "
+            f"lokal, dan file di dalam proyek. Konfigurasi Claude Code, startup shell (~/.zshrc, ~/.bashrc, ~/.profile, "
+            f"~/.p10k.zsh, ~/.bash_*), "
             f"sistem Ubuntu (sudo, apt, /etc, /usr), install global, migrasi/seeder, dan "
             f"database lain tidak boleh disentuh dengan cara apa pun — jangan mencari jalan "
             f"memutar. Membaca tetap boleh. Bila langkah ini memang perlu, BERHENTI dan "
