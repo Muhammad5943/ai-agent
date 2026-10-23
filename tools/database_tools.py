@@ -386,13 +386,54 @@ def mysql_qualifiers(query: str) -> set:
 
 # ------------------------------------------------------------- eksekusi SQL
 
+# Kolom rahasia: isinya tidak boleh masuk context model maupun log aktivitas. Yang
+# dibutuhkan untuk menilai kebenaran data hanyalah BENTUKNYA — sudah di-hash atau masih
+# teks polos — jadi itu yang ditampilkan sebagai gantinya.
+# Dicocokkan per KATA nama kolom (snake_case/camelCase), bukan substring: 'passport_no',
+# 'compass', dan 'tokens_used' bukan rahasia.
+_SENSITIVE_WORDS = {"password", "passwd", "pwd", "pass", "secret", "token", "salt", "otp",
+                    "cvv", "pin", "credential", "credentials", "passphrase"}
+_SENSITIVE_COMPOUNDS = ("apikey", "privatekey", "creditcard", "cardnumber")
+_HASH_SHAPES = (
+    (re.compile(r"^\$2[abxy]?\$\d\d\$[./A-Za-z0-9]{53}$"), "bcrypt"),
+    (re.compile(r"^\$argon2(id|i|d)\$"), "argon2"),
+    (re.compile(r"^(pbkdf2|scrypt)[:$_]"), "pbkdf2/scrypt"),
+    (re.compile(r"^\$[56]\$"), "sha-crypt"),
+    (re.compile(r"^[0-9a-fA-F]{32}$"), "md5? (lemah)"),
+    (re.compile(r"^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$|^[0-9a-fA-F]{128}$"), "sha hex (lemah)"),
+)
+
+
+def is_sensitive_column(name: str) -> bool:
+    words = [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", str(name or ""))]
+    joined = "".join(words)
+    return bool(_SENSITIVE_WORDS.intersection(words)) or any(k in joined for k in _SENSITIVE_COMPOUNDS)
+
+
+def mask_sensitive(value) -> str:
+    """Pengganti nilai kolom rahasia: bentuknya, tanpa isinya. Muat di lebar kolom 40."""
+    if value is None:
+        return "NULL"
+    return f"<rahasia: {secret_shape(value)}>"
+
+
+def secret_shape(value) -> str:
+    text = str(value)
+    for pattern, label in _HASH_SHAPES:
+        if pattern.search(text):
+            return label
+    return f"POLOS {len(text)} char"
+
+
 def _format_rows(columns: List[str], rows: List[tuple], title: str) -> str:
     if not rows:
         return f"=== {title} ===\nKolom: {', '.join(columns) or '(tidak ada)'}\n(0 baris)"
     widths = [len(c) for c in columns]
+    secret = [is_sensitive_column(c) for c in columns]
     text_rows = []
     for row in rows:
-        cells = ["NULL" if v is None else str(v) for v in row]
+        cells = [mask_sensitive(v) if i < len(secret) and secret[i]
+                 else ("NULL" if v is None else str(v)) for i, v in enumerate(row)]
         text_rows.append(cells)
         for i, cell in enumerate(cells[:len(widths)]):
             widths[i] = min(40, max(widths[i], len(cell)))
@@ -467,6 +508,13 @@ def _run_dbapi(conn, query: str, title: str) -> str:
             conn.close()
         except Exception:
             pass
+
+
+def _rollback(conn) -> None:
+    try:
+        conn.rollback()
+    except Exception:
+        pass
 
 
 def _explain_hint(conn, query: str) -> str:
@@ -627,9 +675,13 @@ class DatabaseQueryTool(BaseTool):
     # ----------------------------------------------------------- postgres
 
     def _query_postgres(self, host, port, db_name, user, password, query: str) -> str:
-        if not user or not password:
+        # Password boleh kosong: Postgres lokal sering memakai trust auth atau ~/.pgpass
+        # (DATABASE_URL=postgres://postgres@localhost/db). Menolak di sini berarti
+        # menyuruh model menanyakan password yang memang tidak ada. Bila server betul
+        # menuntutnya, _pg_connect_error yang meminta kredensial ke user.
+        if not user:
             return (
-                "⚠️ OTENTIKASI DIBUTUHKAN: Kredensial PostgreSQL (User & Password) belum lengkap/ditemukan. "
+                "⚠️ OTENTIKASI DIBUTUHKAN: Username PostgreSQL tidak ditemukan di .env proyek. "
                 "Harap BERHENTI dan TANYAKAN KREDENSIAL (User dan Password) kepada user di chat "
                 "sebelum memanggil tool ini lagi."
             )
@@ -638,7 +690,7 @@ class DatabaseQueryTool(BaseTool):
         try:
             conn = _pg_connect(host, port, db_name, user, password)
         except Exception as e:
-            return f"Error PostgreSQL (driver): {e}"
+            return _pg_connect_error(e)
         if conn is not None:
             try:
                 return _run_dbapi(conn, query, f"PostgreSQL {db_name}")
@@ -646,9 +698,12 @@ class DatabaseQueryTool(BaseTool):
                 return f"Error PostgreSQL: {e}"
 
         env = os.environ.copy()
-        env["PGPASSWORD"] = password
+        if password:
+            env["PGPASSWORD"] = password
         env["PGOPTIONS"] = "-c default_transaction_read_only=on"
-        cmd = ["psql", "-h", str(host), "-p", str(port), "-U", user, "-d", db_name, "-c", query]
+        # -w: jangan pernah menunggu prompt password — tanpa TTY prosesnya menggantung
+        # sampai timeout alih-alih melaporkan bahwa kredensial dibutuhkan.
+        cmd = ["psql", "-w", "-h", str(host), "-p", str(port), "-U", user, "-d", db_name, "-c", query]
         try:
             res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30)
             if res.returncode == 0:
@@ -799,9 +854,7 @@ class GetDatabaseSchemaTool(BaseTool):
         if db_type == "sqlite":
             out = self._sqlite_schema(workspace_path, kwargs.get("db_name"))
         elif db_type == "postgres":
-            out = DatabaseQueryTool()._query_postgres(
-                target.host, target.port, target.db_name, target.user, target.password,
-                _PG_SCHEMA_QUERY)
+            out = self._pg_schema(target)
         elif db_type == "mysql":
             out = DatabaseQueryTool()._query_mysql(
                 target.host, target.port, target.db_name, target.user, target.password,
@@ -818,6 +871,90 @@ class GetDatabaseSchemaTool(BaseTool):
         if not out.startswith("Error") and not out.startswith("⚠️"):
             _schema_cache[cache_key] = out
         return out
+
+    # ----------------------------------------------------------- postgres
+
+    @staticmethod
+    def _pg_schema(target: "DbTarget") -> str:
+        """
+        Peta skema Postgres dari pg_catalog, sejajar dengan versi SQLite.
+
+        Versi sebelumnya (information_schema.columns, satu baris per kolom) hanya melihat
+        schema 'public', menulis "FOREIGN KEY" tanpa tabel tujuannya, membuang panjang
+        varchar/presisi numeric, dan tidak memuat indeks maupun jumlah baris — padahal
+        justru itu yang dibutuhkan untuk memeriksa apakah kode cocok dengan datanya.
+        """
+        if not target.user:
+            return DatabaseQueryTool()._query_postgres(
+                target.host, target.port, target.db_name, target.user, target.password, "")
+        try:
+            conn = _pg_connect(target.host, target.port, target.db_name, target.user, target.password)
+        except Exception as e:
+            return _pg_connect_error(e)
+        if conn is None:
+            # Tanpa driver Python: daftar kolom via psql masih lebih baik daripada tidak ada.
+            return DatabaseQueryTool()._query_postgres(
+                target.host, target.port, target.db_name, target.user, target.password,
+                _PG_SCHEMA_QUERY)
+        try:
+            cur = conn.cursor()
+            cur.execute(_PG_RELATIONS_QUERY)
+            rels = cur.fetchall()           # oid, schema, name, relkind, reltuples
+            if not rels:
+                return f"=== Skema PostgreSQL {target.db_name} ===\n0 tabel (database kosong)."
+            oids = [r[0] for r in rels]
+            label = {r[0]: (r[2] if r[1] == "public" else f"{r[1]}.{r[2]}") for r in rels}
+
+            cur.execute(_PG_COLUMNS_QUERY, (oids,))
+            columns: Dict[int, list] = {}
+            for relid, attnum, name, ctype, notnull in cur.fetchall():
+                columns.setdefault(relid, []).append([attnum, name, ctype, notnull, []])
+
+            cur.execute(_PG_CONSTRAINTS_QUERY, (oids,))
+            constraints = cur.fetchall()    # conrelid, contype, conkey, ref_label, ref_cols
+            for relid, contype, conkey, ref_label, ref_cols in constraints:
+                cols = {c[0]: c for c in columns.get(relid, [])}
+                for i, attnum in enumerate(conkey or []):
+                    col = cols.get(attnum)
+                    if not col:
+                        continue
+                    if contype == "p":
+                        col[4].append("PK")
+                    elif contype == "u" and len(conkey) == 1:
+                        col[4].append("UNIQUE")
+                    elif contype == "f":
+                        ref = ref_cols[i] if ref_cols and i < len(ref_cols) else "?"
+                        col[4].append(f"→ {ref_label}.{ref}")
+
+            cur.execute(_PG_INDEXES_QUERY, (oids,))
+            indexes: Dict[int, list] = {}
+            for relid, name, unique in cur.fetchall():
+                indexes.setdefault(relid, []).append(f"{name}{' UNIQUE' if unique else ''}")
+
+            kinds = {"r": "", "p": " [partitioned]", "v": " [view]", "m": " [materialized view]"}
+            blocks = [f"=== Skema PostgreSQL {target.db_name} ===", f"{len(rels)} relasi", ""]
+            for oid, _schema, _name, relkind, reltuples in rels:
+                rows = _pg_row_count(conn, label[oid], relkind, reltuples)
+                parts = []
+                for _attnum, name, ctype, notnull, tags in columns.get(oid, []):
+                    keys = [t for t in tags if not t.startswith("→")]
+                    if notnull and "PK" not in keys:
+                        keys.append("NOT NULL")
+                    refs = [t for t in tags if t.startswith("→")]
+                    parts.append(" ".join([name, ctype] + keys + refs))
+                blocks.append(f"{label[oid]} ({rows} baris){kinds.get(relkind, '')}")
+                blocks.append("  " + " | ".join(parts))
+                if indexes.get(oid):
+                    blocks.append(f"  index: {', '.join(indexes[oid])}")
+                blocks.append("")
+            return truncate_output("\n".join(blocks))
+        except Exception as e:
+            return f"Error PostgreSQL: {e}"
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     # ------------------------------------------------------------- sqlite
 
@@ -887,6 +1024,76 @@ SELECT c.table_name,
  WHERE c.table_schema = 'public'
  ORDER BY c.table_name, c.ordinal_position;
 """
+
+_PG_RELATIONS_QUERY = """
+SELECT c.oid, n.nspname, c.relname, c.relkind, c.reltuples
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE c.relkind IN ('r', 'p', 'v', 'm')
+   AND NOT c.relispartition
+   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+   AND n.nspname NOT LIKE 'pg\\_%'
+ ORDER BY n.nspname <> 'public', n.nspname, c.relname
+"""
+
+_PG_COLUMNS_QUERY = """
+SELECT a.attrelid, a.attnum, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull
+  FROM pg_attribute a
+ WHERE a.attrelid = ANY(%s::oid[]) AND a.attnum > 0 AND NOT a.attisdropped
+ ORDER BY a.attrelid, a.attnum
+"""
+
+_PG_CONSTRAINTS_QUERY = """
+SELECT con.conrelid, con.contype, con.conkey,
+       CASE WHEN rn.nspname = 'public' THEN rc.relname ELSE rn.nspname || '.' || rc.relname END,
+       ARRAY(SELECT att.attname FROM unnest(con.confkey) WITH ORDINALITY k(attnum, ord)
+               JOIN pg_attribute att ON att.attrelid = con.confrelid AND att.attnum = k.attnum
+              ORDER BY k.ord)
+  FROM pg_constraint con
+  LEFT JOIN pg_class rc ON rc.oid = con.confrelid
+  LEFT JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+ WHERE con.conrelid = ANY(%s::oid[]) AND con.contype IN ('p', 'u', 'f')
+"""
+
+_PG_INDEXES_QUERY = """
+SELECT i.indrelid, ic.relname, i.indisunique
+  FROM pg_index i
+  JOIN pg_class ic ON ic.oid = i.indexrelid
+ WHERE i.indrelid = ANY(%s::oid[])
+ ORDER BY i.indrelid, ic.relname
+"""
+
+# Di bawah perkiraan ini COUNT(*) murah, dan angka pastinya lebih berguna: tabel yang
+# belum pernah di-ANALYZE (umum di DB development) punya reltuples -1 alias "tidak tahu".
+_PG_EXACT_COUNT_BELOW = 100_000
+
+
+def _pg_row_count(conn, label: str, relkind: str, reltuples) -> str:
+    if relkind == "v":
+        return "?"  # menghitung view = menjalankan query-nya, bisa mahal
+    estimate = float(reltuples if reltuples is not None else -1)
+    if estimate >= _PG_EXACT_COUNT_BELOW:
+        return f"≈{int(estimate)}"
+    quoted = ".".join('"' + part.replace('"', '""') + '"' for part in label.split("."))
+    try:
+        cur = conn.cursor()
+        cur.execute(f"SELECT COUNT(*) FROM {quoted}")
+        return str(cur.fetchone()[0])
+    except Exception:
+        _rollback(conn)
+        return "?" if estimate < 0 else f"≈{int(estimate)}"
+
+
+def _pg_connect_error(e: Exception) -> str:
+    text = str(e)
+    if "password authentication failed" in text or "no password supplied" in text:
+        return (
+            "⚠️ OTENTIKASI DIBUTUHKAN: PostgreSQL menolak kredensial yang ada "
+            f"({text.strip().splitlines()[0]}). Harap BERHENTI dan TANYAKAN KREDENSIAL "
+            "(User dan Password) kepada user di chat sebelum memanggil tool ini lagi."
+        )
+    return f"Error PostgreSQL (driver): {text}"
+
 
 _MYSQL_SCHEMA_QUERY = """
 SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY
@@ -983,12 +1190,37 @@ class DatabaseProfileTool(BaseTool):
                 pass
 
     @staticmethod
+    def _secret_shapes(cur, conn, cq: str, tq: str, sample: int = 500) -> str:
+        try:
+            cur.execute(f"SELECT {cq} FROM {tq} WHERE {cq} IS NOT NULL LIMIT {sample}")
+            shapes: Dict[str, int] = {}
+            for (value,) in cur.fetchall():
+                shape = re.sub(r" \d+ char$", "", secret_shape(value))
+                shapes[shape] = shapes.get(shape, 0) + 1
+        except Exception:
+            _rollback(conn)
+            return "isi disembunyikan"
+        if not shapes:
+            return "isi disembunyikan"
+        text = "bentuk: " + ", ".join(f"{k}={n}" for k, n in sorted(shapes.items(), key=lambda kv: -kv[1]))
+        if "POLOS" in shapes:
+            text += "  [⚠ ada nilai yang tampak belum di-hash]"
+        return text
+
+    @staticmethod
     def _profile(conn, table: str, q: str) -> str:
         cur = conn.cursor()
-        cur.execute(f"SELECT * FROM {q}{table}{q} LIMIT 1")
+        # Tiap bagian dikutip sendiri: "billing.invoices" utuh dibaca Postgres sebagai
+        # satu nama tabel bertitik, bukan tabel invoices di schema billing.
+        tq = ".".join(f"{q}{part}{q}" for part in table.split("."))
+        # Postgres tidak punya MIN/MAX untuk boolean, json, uuid lama, dsb. Bandingkan
+        # dalam bentuk teks sebagai cadangan — urutannya leksikal, tapi NULL%, jumlah
+        # unik, dan sebaran nilainya tetap benar.
+        text_type = "CHAR" if q == "`" else "TEXT"
+        cur.execute(f"SELECT * FROM {tq} LIMIT 1")
         columns = [d[0] for d in cur.description]
 
-        cur.execute(f"SELECT COUNT(*) FROM {q}{table}{q}")
+        cur.execute(f"SELECT COUNT(*) FROM {tq}")
         total = cur.fetchone()[0]
         if not total:
             return f"=== Profil {table} ===\nTabel kosong (0 baris)."
@@ -996,18 +1228,34 @@ class DatabaseProfileTool(BaseTool):
         lines = [f"=== Profil {table} ===", f"{total} baris, {len(columns)} kolom", ""]
         for col in columns:
             cq = f"{q}{col}{q}"
-            try:
-                cur.execute(
-                    f"SELECT COUNT(*) - COUNT({cq}), COUNT(DISTINCT {cq}), "
-                    f"MIN({cq}), MAX({cq}) FROM {q}{table}{q}"
-                )
-                nulls, distinct, vmin, vmax = cur.fetchone()
-            except Exception as e:
-                lines.append(f"{col}: (gagal diprofilkan: {e})")
+            stats = None
+            for expr in (cq, f"CAST({cq} AS {text_type})"):
+                try:
+                    cur.execute(
+                        f"SELECT COUNT(*) - COUNT({cq}), COUNT(DISTINCT {expr}), "
+                        f"MIN({expr}), MAX({expr}) FROM {tq}"
+                    )
+                    stats = cur.fetchone()
+                    cq = expr
+                    break
+                except Exception as e:
+                    # Di Postgres satu query gagal membatalkan seluruh transaksi: tanpa
+                    # rollback, SEMUA kolom sesudahnya ikut gagal "transaction is aborted".
+                    _rollback(conn)
+                    err = e
+            if stats is None:
+                lines.append(f"{col}: (gagal diprofilkan: {str(err).strip().splitlines()[0]})")
                 continue
+            nulls, distinct, vmin, vmax = stats
 
             null_pct = (nulls or 0) / total * 100
             parts = [f"unik {distinct}", f"NULL {null_pct:.0f}%"]
+            if is_sensitive_column(col):
+                # Rentang & nilai tersering membocorkan isinya; sebaran bentuknya
+                # (bcrypt vs teks polos) yang menjawab "apakah datanya benar".
+                lines.append(f"{col}: " + ", ".join(parts) + ", "
+                             + DatabaseProfileTool._secret_shapes(cur, conn, cq, tq))
+                continue
             if vmin is not None and str(vmin) != str(vmax):
                 parts.append(f"rentang {str(vmin)[:30]} … {str(vmax)[:30]}")
             elif vmin is not None:
@@ -1026,16 +1274,17 @@ class DatabaseProfileTool(BaseTool):
                 line += "  [" + "; ".join(flags) + "]"
             lines.append(line)
 
-            # Sebaran nilai hanya berarti untuk kolom kategorikal.
-            if 1 < (distinct or 0) <= 20:
+            # Sebaran nilai hanya berarti untuk kolom kategorikal — pada kolom yang
+            # semua nilainya unik, "tersering" hanya daftar acak bernilai 1.
+            if 1 < (distinct or 0) <= 20 and distinct < total:
                 try:
                     cur.execute(
-                        f"SELECT {cq}, COUNT(*) c FROM {q}{table}{q} "
+                        f"SELECT {cq}, COUNT(*) c FROM {tq} "
                         f"GROUP BY {cq} ORDER BY c DESC LIMIT 5"
                     )
                     top = ", ".join(f"{str(v)[:20]}={n}" for v, n in cur.fetchall())
                     lines.append(f"    tersering: {top}")
                 except Exception:
-                    pass
+                    _rollback(conn)
 
         return truncate_output("\n".join(lines))

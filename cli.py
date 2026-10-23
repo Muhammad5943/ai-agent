@@ -1235,7 +1235,9 @@ def main():
 
         tool = tool_registry.get(name)
         summary = tool.preview(workspace_path, **tool_args) if tool else json.dumps(tool_args)[:120]
-        console.print(f"[bold yellow]⏺ {name}[/bold yellow] [dim]{summary}[/dim]")
+        # summary memuat path/argumen mentah: tanpa escape, segmen seperti [id] pada
+        # app/products/[id]/page.tsx dibaca Rich sebagai tag dan hilang dari layar.
+        console.print(f"[bold yellow]⏺ {escape(name)}[/bold yellow] [dim]{escape(summary)}[/dim]")
         emit_event("tool_start", name=name, args=_event_args(tool_args), summary=summary)
 
         turn_log.tool_start(name, tool_args)
@@ -1273,8 +1275,8 @@ def main():
 
         if verdict.decision is Decision.ASK:
             console.print(Panel(
-                f"[bold]{name}[/bold]\n{json.dumps(tool_args, ensure_ascii=False, indent=2)[:900]}\n\n"
-                f"[yellow]Perlu konfirmasi: {verdict.reason}.[/yellow]",
+                f"[bold]{escape(name)}[/bold]\n{escape(json.dumps(tool_args, ensure_ascii=False, indent=2)[:900])}\n\n"
+                f"[yellow]Perlu konfirmasi: {escape(verdict.reason)}.[/yellow]",
                 title="🔐 Izin diperlukan", border_style="yellow",
             ))
             # "selalu izinkan" tidak ditawarkan untuk putusan non-sticky (SQL destruktif,

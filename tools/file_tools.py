@@ -188,6 +188,27 @@ def _norm_block(lines: list[str]) -> str:
     return "\n".join(ln.strip() for ln in lines)
 
 
+def _entity_hint(new_string: str) -> str:
+    """
+    Petunjuk tambahan bila edit tanpa efek kemungkinan besar gara-gara entity HTML.
+
+    Terukur di NVIDIA NIM (nemotron-3-ultra): model diminta mengganti `"` dengan
+    `&quot;`, tetapi argumen tool yang tiba sudah berisi `"` lagi — old_string dan
+    new_string identik. Model tidak melihat hal itu, jadi ia mengirim argumen yang
+    sama sampai loop guard menghentikan giliran. Pesan ini memberi jalan keluar yang
+    tidak bergantung pada entity.
+    """
+    if not any(ch in new_string for ch in "\"'<>&"):
+        return ""
+    return (
+        "\nKemungkinan penyebab: entity HTML (&quot; &amp; &lt; &#39; ...) di argumen "
+        "Anda di-decode oleh provider sebelum sampai ke tool, sehingga teksnya kembali "
+        "ke karakter aslinya. Jangan kirim ulang argumen yang sama. Ubah teksnya agar "
+        "tidak butuh karakter itu (mis. hapus tanda kutipnya), atau di JSX pakai "
+        "ekspresi seperti {'\"'} sebagai pengganti &quot;."
+    )
+
+
 def _as_line_no(*values) -> int | None:
     """
     Nomor baris pertama yang bisa dibaca dari argumen model.
@@ -769,7 +790,8 @@ class EditFileTool(BaseTool):
         new_string = str(new_string)
 
         if old_string == new_string and not by_range:
-            return "Error: 'old_string' dan 'new_string' identik — tidak ada yang diubah."
+            return ("Error: 'old_string' dan 'new_string' identik — tidak ada yang diubah."
+                    + _entity_hint(new_string))
         bad = reject_nul(new_string, "new_string")
         if bad:
             return bad
@@ -810,6 +832,7 @@ class EditFileTool(BaseTool):
                 return (
                     f"Error: penggantian tidak mengubah apa pun di '{relative_path}'. "
                     f"Periksa lagi apakah 'new_string' benar-benar berbeda dari isi file."
+                    + _entity_hint(new_string)
                 )
 
             with open(target_file, "w", encoding="utf-8") as f:

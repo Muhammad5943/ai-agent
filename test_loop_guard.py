@@ -145,3 +145,20 @@ def test_file_besar_tanpa_identifier_yang_cocok_menyarankan_grep():
     lines = [f"    nilai_{i} = hitung({i})" for i in range(400)]
     laporan = EditFileTool._mismatch_report("\n".join(lines), "fungsi_khayalan_sekali()")
     assert "grep" in laporan and "ISI FILE TERKINI" not in laporan
+
+
+# ------------------------------------------------- entity HTML di-decode provider
+
+def test_edit_identik_karena_entity_html_memberi_jalan_keluar(ws):
+    # Terukur di NVIDIA NIM: `&quot;` tiba sebagai `"`, old_string == new_string.
+    hasil = EditFileTool().execute(
+        ws, relative_path="modul.py",
+        old_string='<p>Klik "Tambah"</p>', new_string='<p>Klik "Tambah"</p>',
+    )
+    assert "identik" in hasil
+    assert "di-decode oleh provider" in hasil and "{'\"'}" in hasil
+
+
+def test_edit_identik_biasa_tanpa_petunjuk_entity(ws):
+    hasil = EditFileTool().execute(ws, relative_path="modul.py", old_string="a + b", new_string="a + b")
+    assert "identik" in hasil and "entity" not in hasil
