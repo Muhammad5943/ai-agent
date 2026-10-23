@@ -288,3 +288,49 @@ def test_429_per_menit_gemini_bukan_kuota_harian():
              "quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier")
     assert classify(menit) == RATE_LIMIT
     assert classify(hari) == EXHAUSTED
+
+
+def test_tingkat_gemini_berbagi_dua_jatah_20_per_hari():
+    """
+    Terukur 23 Okt 2026 dari pesan 429: 3.7-flash ditagih ke jatah 3.8-flash dan
+    3.5-flash ke jatah 3.6-flash, masing-masing 'limit: 20'. Empat tingkat = dua jatah.
+    """
+    for k in _KEYS:
+        os.environ.pop(k, None) if k == "AJBOT_CHAIN" else os.environ.__setitem__(k, "")
+    for k in ("AJBOT_GEMINI_RPD", "AJBOT_GEMINI_ALT_RPD", "AJBOT_GEMINI_ALT2_RPD",
+              "AJBOT_GEMINI_ALT3_RPD"):
+        os.environ.pop(k, None)
+    os.environ["GEMINI_API_KEY"] = "x" * 12
+    try:
+        gem = {c.name: c for c in build_chain() if c.name.startswith("gemini")}
+    finally:
+        restore()
+    assert {c.rpd for c in gem.values()} == {20}
+    assert gem["gemini"].quota_group == gem["gemini_alt"].quota_group == "gemini-3.8-flash"
+    assert gem["gemini_alt2"].quota_group == gem["gemini_alt3"].quota_group == "gemini-3.6-flash"
+
+
+def test_jatah_bersama_dihitung_dan_habis_bersama():
+    import tempfile
+    from core.model_router import Candidate, QuotaLedger, RouterProvider
+
+    class Daily429(Exception):
+        status_code = 429
+
+    def cand(name, group):
+        return Candidate(name=name, label=name, model=name, build=lambda: None,
+                         rpd=20, tz="UTC", quota_per_model=True, quota_group=group)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        a, b, lain = cand("g38", "gemini-3.8-flash"), cand("g37", "gemini-3.8-flash"), \
+            cand("g36", "gemini-3.6-flash")
+        router = RouterProvider([a, b, lain], ledger=QuotaLedger(os.path.join(tmp, "q.json")))
+
+        router._record_attempt(a)
+        assert router._entry(b)["requests"] == 1, "request ke 3.8 harus memakan jatah 3.7"
+        assert router._entry(lain)["requests"] == 0
+
+        router._record_failure(a, Daily429(
+            "429 RESOURCE_EXHAUSTED quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"))
+        assert router._blocked_reason(b, 0.0), "saudara jatah bersama harus ikut ditutup"
+        assert router._blocked_reason(lain, 0.0) is None

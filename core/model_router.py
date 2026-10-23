@@ -240,6 +240,9 @@ class Candidate:
     latency_s: float = 0.0
     # True bila provider menghitung kuota harian per model, bukan per akun (Gemini).
     quota_per_model: bool = False
+    # Tingkat dengan quota_group yang sama memakai SATU jatah harian di sisi provider,
+    # walau model-nya berbeda. Kosong = jatahnya sendiri.
+    quota_group: str = ""
     _provider: LLMProvider | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -409,10 +412,21 @@ class RouterProvider(LLMProvider):
 
     # ----------------------------------------------------------- pencatatan
 
+    def _siblings(self, cand: Candidate) -> list[Candidate]:
+        """Tingkat lain yang berbagi jatah harian dengan `cand`."""
+        if not cand.quota_group:
+            return []
+        return [c for c in self.candidates
+                if c is not cand and c.quota_group == cand.quota_group]
+
     def _record_attempt(self, cand: Candidate) -> None:
         e = self._entry(cand)
         e["requests"] += 1
         e["last_request"] = time.time()
+        # Satu request memakan jatah bersama: penghitung tingkat saudaranya ikut naik,
+        # kalau tidak, batas rpd lokal mereka mengira masih ada sisa 20 request.
+        for sib in self._siblings(cand):
+            self._entry(sib)["requests"] += 1
         self.ledger.save()
 
     def _record_success(self, cand: Candidate) -> None:
@@ -433,6 +447,10 @@ class RouterProvider(LLMProvider):
             e["note"] = f"{type(exc).__name__}: {str(exc)[:120]}"
         elif kind == EXHAUSTED:
             e["exhausted_until"] = next_reset_ts(cand.tz, now)
+            # Jatah bersama habis = tingkat saudaranya juga habis. Tanpa ini router
+            # membuang satu request lagi untuk mendengar 429 yang sama.
+            for sib in self._siblings(cand):
+                self._entry(sib)["exhausted_until"] = e["exhausted_until"]
         elif kind == RATE_LIMIT:
             e["cooldown_until"] = now + (_retry_after(exc) or 60.0)
             # Bukti bahwa limit per-menitnya nyata: mulai sekarang jaga jarak.
@@ -441,6 +459,10 @@ class RouterProvider(LLMProvider):
             e["fails"] += 1
             step = BACKOFF_LADDER_S[min(e["fails"] - 1, len(BACKOFF_LADDER_S) - 1)]
             e["cooldown_until"] = now + step
+        # "transient" mencakup semua yang tidak dikenali (5xx, timeout, 400 yang aneh).
+        # Tanpa isi error-nya, kegagalan berulang tidak bisa dibedakan dari gangguan
+        # sesaat — 400 thought_signature Gemini bersembunyi di balik label ini.
+        e["last_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
         self.ledger.save()
         return kind
 
@@ -541,7 +563,8 @@ class RouterProvider(LLMProvider):
                     self._emit("warn", f"{cand.label} putus di tengah jawaban ({kind}): {e}")
                     return
                 attempted.append(f"{cand.label} ({kind})")
-                self._emit("warn", f"{cand.label} gagal ({kind}), turun ke tingkat berikutnya")
+                detail = f": {str(e)[:160]}" if kind == TRANSIENT else ""
+                self._emit("warn", f"{cand.label} gagal ({kind}){detail}, turun ke tingkat berikutnya")
 
         yield {"type": "content", "delta": (
             "Error: tidak ada provider yang bisa dipakai.\n"
@@ -583,6 +606,16 @@ def _fmt_eta(seconds: float) -> str:
 
 # ------------------------------------------------------- rantai bawaan
 
+# Model Gemini yang di sisi Google ditagih ke jatah harian model LAIN. Diukur 23 Okt
+# 2026 dari pesan 429-nya: request ke 3.7-flash menolak dengan "limit: 20, model:
+# gemini-3.8-flash", dan 3.5-flash dengan "model: gemini-3.6-flash". Empat tingkat
+# Gemini karena itu hanya DUA jatah, bukan empat.
+SHARED_DAILY_QUOTA = {
+    "gemini-3.7-flash": "gemini-3.8-flash",
+    "gemini-3.5-flash": "gemini-3.6-flash",
+}
+
+
 def _openai_candidate(name, label, base_url, key, model, provider_name,
                       rpm, rpd, tz, reasoning: int = 1,
                       latency_s: float = 0.0, quota_per_model: bool = False) -> Candidate:
@@ -597,6 +630,7 @@ def _openai_candidate(name, label, base_url, key, model, provider_name,
         rpm=rpm, rpd=rpd, tz=tz, key_tail=str(key)[-6:],
         context_window=window, reasoning=reasoning, latency_s=latency_s,
         quota_per_model=quota_per_model,
+        quota_group=SHARED_DAILY_QUOTA.get(model, model) if quota_per_model else "",
     )
 
 
@@ -653,14 +687,15 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         # untuk key Anda lewat GET /v1beta/openai/models bila tingkat ini mati.
         os.getenv("AJBOT_GEMINI_MODEL", "gemini-3.8-flash"),
         "Gemini",
-        _int_env("AJBOT_GEMINI_RPM", 10), _int_env("AJBOT_GEMINI_RPD", 200),
+        _int_env("AJBOT_GEMINI_RPM", 10), _int_env("AJBOT_GEMINI_RPD", 20),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
         reasoning=3, latency_s=2.0, quota_per_model=True,
     )
 
-    # Kuota free tier Gemini dihitung PER MODEL, bukan per key: 17 Oktober 2026
-    # gemini-3.6-flash membalas 429 harian sementara 3.8 dan 3.7 dengan key yang sama
-    # tetap melayani. Tingkat kedua dengan model lain menggandakan jatah gratis harian.
+    # Kuota free tier Gemini dihitung per model, 20 request/hari (bukan 200 seperti
+    # tebakan awal), TETAPI 3.7-flash ditagih ke jatah 3.8-flash — lihat
+    # SHARED_DAILY_QUOTA. Tingkat ini tetap berguna sebagai cadangan saat 3.8 sendiri
+    # gagal (5xx, model sibuk), hanya saja tidak menambah jatah harian.
     # Pada uji parser ekspresi + TTL cache (dinilai otomatis) keduanya satu-satunya
     # model gratis yang lulus dua-duanya; 3.7 sedikit lebih lambat (156 vs 122 detik).
     # Gemini Pro TIDAK bisa dipakai di sini: free tier-nya 'limit: 0'.
@@ -670,33 +705,33 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         gemini_key,
         os.getenv("AJBOT_GEMINI_ALT_MODEL", "gemini-3.7-flash"),
         "Gemini",
-        _int_env("AJBOT_GEMINI_ALT_RPM", 10), _int_env("AJBOT_GEMINI_ALT_RPD", 200),
+        _int_env("AJBOT_GEMINI_ALT_RPM", 10), _int_env("AJBOT_GEMINI_ALT_RPD", 20),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
         reasoning=3, latency_s=2.0, quota_per_model=True,
     )
 
-    # Tingkat ketiga: jatah harian 3.6-flash terpisah lagi dari 3.8 dan 3.7. Ditaruh
-    # paling bawah karena dialah yang pertama habis pada 17 Oktober 2026.
+    # Tingkat ketiga: jatah harian 3.6-flash terpisah dari 3.8/3.7 — inilah jatah gratis
+    # kedua yang sebenarnya.
     specs["gemini_alt2"] = lambda: gemini_key and _openai_candidate(
         "gemini_alt2", "Gemini (cadangan 2)",
         os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
         gemini_key,
         os.getenv("AJBOT_GEMINI_ALT2_MODEL", "gemini-3.6-flash"),
         "Gemini",
-        _int_env("AJBOT_GEMINI_ALT2_RPM", 10), _int_env("AJBOT_GEMINI_ALT2_RPD", 200),
+        _int_env("AJBOT_GEMINI_ALT2_RPM", 10), _int_env("AJBOT_GEMINI_ALT2_RPD", 20),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
         reasoning=3, latency_s=2.0, quota_per_model=True,
     )
 
-    # Tingkat keempat: 3.5-flash punya jatah harian sendiri lagi. Model tertua di
-    # antara keempatnya, jadi ditaruh paling bawah.
+    # Tingkat keempat: 3.5-flash ditagih ke jatah 3.6-flash (SHARED_DAILY_QUOTA), jadi
+    # sama seperti 3.7 ia cadangan kegagalan, bukan jatah tambahan.
     specs["gemini_alt3"] = lambda: gemini_key and _openai_candidate(
         "gemini_alt3", "Gemini (cadangan 3)",
         os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/"),
         gemini_key,
         os.getenv("AJBOT_GEMINI_ALT3_MODEL", "gemini-3.5-flash"),
         "Gemini",
-        _int_env("AJBOT_GEMINI_ALT3_RPM", 10), _int_env("AJBOT_GEMINI_ALT3_RPD", 200),
+        _int_env("AJBOT_GEMINI_ALT3_RPM", 10), _int_env("AJBOT_GEMINI_ALT3_RPD", 20),
         os.getenv("AJBOT_GEMINI_TZ", "America/Los_Angeles"),
         reasoning=3, latency_s=2.0, quota_per_model=True,
     )

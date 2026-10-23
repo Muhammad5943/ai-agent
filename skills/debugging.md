@@ -124,6 +124,9 @@ Jujur soal yang belum tuntas atau tidak bisa diuji.
   alasan — kecuali itu opsi yang dipilih secara sadar di `fix_plan` dan diakui sebagai tambalan.
 - **Mengubah atau melemahkan test supaya lulus.** Test hanya diubah bila test-nya sendiri yang
   salah, dan itu harus Anda katakan ke user.
+- **Mengakali kode agar cocok dengan angka test.** Konstanta koreksi (`- 0.05`), offset, atau
+  `if` khusus untuk input test. Bila rumus standar menghasilkan angka lain dari harapan test,
+  kemungkinan test-nya yang salah: biarkan gagal dan laporkan kedua angka beserta perhitungannya.
 - Opsi "trade-off" yang kekurangannya kosong atau dibuat-buat supaya rekomendasi terlihat bagus.
 - Mengulang `edit_file` yang sama setelah gagal — baca ulang bagian file itu dulu.
 - Menyatakan "sudah diperbaiki" tanpa phase='after' yang TERVERIFIKASI.

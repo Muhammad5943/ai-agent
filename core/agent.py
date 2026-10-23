@@ -16,6 +16,15 @@ HISTORY_BUDGET_RATIO = 0.60
 # Ambang minimum agar percakapan tetap bisa berjalan pada model ber-window sangat kecil.
 MIN_HISTORY_BUDGET_TOKENS = 3_000
 
+# Ruang minimum untuk hasil tool setelah system prompt. Di bawah ini setiap hasil tool
+# langsung dibuang oleh pemangkasan, dan agent hanya bisa membaca ulang tanpa akhir.
+MIN_FREE_HISTORY_TOKENS = 2_000
+
+# Berapa kali satu pemanggilan identik boleh diulang karena hasilnya terbuang dari
+# context. Izin ulang itu perlu (lihat _release_evicted), tetapi tanpa batas ia menjadi
+# loop: window sempit → hasil dibuang → izin dibuka → dibaca lagi → dibuang lagi.
+MAX_EVICTED_REPEATS = 2
+
 # Tool yang mengubah kode, dan tool yang membuktikan perubahan itu tidak merusak apa pun.
 MUTATING_TOOLS = {"edit_file", "write_file"}
 VERIFYING_TOOLS = {"code_check", "run_tests"}
@@ -100,6 +109,22 @@ _DONE_CLAIMS = (
     "sudah diperbaiki", "sudah selesai", "telah diperbaiki", "telah selesai",
     "berhasil diperbaiki", "perbaikan selesai", "sudah saya perbaiki",
     "sudah diterapkan", "sudah berhasil", "fixed", "done.", "berhasil ditambahkan",
+)
+
+
+# Tool yang putusan gagalnya bisa berasal dari TEST yang keliru, bukan dari kode.
+# code_check tidak termasuk: sintaks rusak dan pemanggil yang putus tidak bisa dibantah.
+TEST_VERDICT_TOOLS = {"run_tests", "run_terminal_command", "reproduce_bug"}
+
+# Frasa yang berarti model menyatakan TEST-nya yang salah. Sengaja spesifik: "test
+# gagal karena kode salah" tidak boleh lolos sebagai bantahan.
+_TEST_DISPUTE_CLAIMS = (
+    "test-nya yang salah", "test yang salah", "test-nya keliru", "test yang keliru",
+    "kesalahan di test", "kesalahan pada test", "kesalahan di file test",
+    "nilai harapan test", "nilai harapan di test", "harapan test keliru",
+    "harapan test salah", "bukan bug di kode", "bukan kesalahan kode",
+    "the test is wrong", "test is incorrect", "test expectation is wrong",
+    "expected value in the test is wrong",
 )
 
 
@@ -417,6 +442,11 @@ class CodingAgent:
         return any(claim in low for claim in _DONE_CLAIMS)
 
     @staticmethod
+    def _disputes_test(text: str) -> bool:
+        low = (text or "").lower()
+        return any(claim in low for claim in _TEST_DISPUTE_CLAIMS)
+
+    @staticmethod
     def _status_board(messages: list[dict], workspace_path: str) -> str:
         """
         Blok pendek berisi tujuan, daftar tugas, fakta terkunci, dan file yang sudah basi.
@@ -632,6 +662,17 @@ class CodingAgent:
         tools_payload = self.tool_registry.to_openai_tools()
         budget_tokens = context_budget or self.history_budget(max_tokens, tools_payload)
         ctx = ContextManager(budget_tokens)
+        system_tokens = count_tokens(api_messages[0]["content"])
+        if not self.budget_warning and budget_tokens - system_tokens < MIN_FREE_HISTORY_TOKENS:
+            # history_budget hanya membandingkan dengan batas minimum, padahal system
+            # prompt ikut dihitung di anggaran yang sama. Kejadian nyata (23 Okt 2026,
+            # -p nvidia): anggaran 4.735 token, system prompt 5.537 — setiap hasil tool
+            # dibuang begitu masuk dan agent membaca bank.py 17 kali tanpa sekali mengedit.
+            self.budget_warning = (
+                f"anggaran riwayat {budget_tokens} token, system prompt sendiri "
+                f"{system_tokens} token — hasil tool hampir pasti langsung dibuang. Turunkan "
+                f"--max-tokens, jalankan dengan --no-extras, atau pakai model ber-window lebih besar."
+            )
 
         while iteration < max_iterations:
             iteration += 1
@@ -836,9 +877,24 @@ class CodingAgent:
             # kode berubah tanpa satu pun bukti.
             claims = self._claims_done(full_response)
             gate_limit = 2 if claims else 1
+            # Model yang berhenti dengan test gagal sambil MENJELASKAN bahwa test-nya
+            # yang keliru sedang melakukan hal yang benar — itulah yang diminta aturan
+            # "jangan konstanta koreksi". Menyelanya dengan "perbaiki sampai LULUS"
+            # mendorongnya kembali mengakali kode, dan user menerima jawaban dobel
+            # (kejadian nyata, 23 Okt 2026, skenario bank.py run6). Hanya berlaku bila
+            # yang gagal memang test: hasil code_check atau kerusakan pasca-tulis
+            # tidak bisa dibantah dengan cara ini.
+            disputed = bool(
+                guard.get("verify_fail")
+                and guard.get("verify_fail_tool") in TEST_VERDICT_TOOLS
+                and self._disputes_test(full_response)
+            )
+            if disputed:
+                guard["test_disputed"] = True
             if (
                 guard.get("mutated")
                 and (not guard.get("verified") or guard.get("verify_fail"))
+                and not disputed
                 and unverified_nudges < gate_limit
                 and self.tool_registry.get("code_check")
             ):
@@ -857,7 +913,10 @@ class CodingAgent:
                         f"Perbaiki temuan itu lebih dulu, lalu jalankan ulang pemeriksaan yang sama "
                         f"sampai LULUS. Kalau Anda menilai temuannya salah, katakan alasannya secara "
                         f"spesifik ke user — jangan diam-diam mengabaikannya, dan jangan menyatakan "
-                        f"pekerjaan selesai selama temuan ini masih ada."
+                        f"pekerjaan selesai selama temuan ini masih ada. Khusus test yang nilai "
+                        f"harapannya sendiri keliru (rumus Anda sudah benar): JANGAN mengakali kode "
+                        f"dengan konstanta koreksi agar cocok — biarkan test itu gagal dan laporkan "
+                        f"kedua angka beserta perhitungannya."
                     )
                 else:
                     nudge = (
@@ -915,6 +974,9 @@ class CodingAgent:
             "mutated": bool(guard.get("mutated")),
             "verified": bool(guard.get("verified")),
             "verify_fail": guard.get("verify_fail") or "",
+            # Giliran ditutup dengan test gagal yang menurut model keliru. CLI tetap
+            # memperingatkan — klaim itu belum diperiksa siapa pun selain model.
+            "test_disputed": bool(guard.get("test_disputed") and guard.get("verify_fail")),
         }
         return new_history
 
@@ -975,6 +1037,7 @@ class CodingAgent:
             # berlaku untuk kode versi lama, bukan untuk yang barusan ditulis.
             guard["verified"] = False
             guard["verify_fail"] = ""
+            guard["verify_fail_tool"] = tool_name
             # Tool-nya sukses, tetapi umpan balik pasca-tulis bisa berkata file itu
             # sekarang rusak. Itu kegagalan verifikasi, bukan catatan tambahan —
             # tanpa mencatatnya, agent boleh menyatakan selesai atas file yang
@@ -1006,6 +1069,7 @@ class CodingAgent:
                 # tidak boleh menghapus fakta bahwa belum ada bukti sama sekali.
                 guard["verified"] = False
                 guard["verify_fail"] = _first_lines(result)
+                guard["verify_fail_tool"] = tool_name
 
         if on_tool_end:
             on_tool_end(tool_name, result)
@@ -1039,6 +1103,9 @@ class CodingAgent:
         ]
         for sig in [s for s in guard["failed"] if _signature_path(s) == target]:
             guard["failed"].pop(sig)
+        repeats = guard.get("evicted_repeats") or {}
+        for sig in [s for s in repeats if _signature_path(s) == target]:
+            repeats.pop(sig)
 
     @staticmethod
     def _loop_block(tool_name, tool_args, signature, guard) -> str | None:
@@ -1060,9 +1127,27 @@ class CodingAgent:
         # Hasilnya sudah dibuang dari context oleh pemangkasan: pemanggilan ulang
         # BUKAN perulangan sia-sia, ia satu-satunya cara mendapatkan kembali data
         # yang memang sudah tidak ada. Izin dipulihkan sekali per pembuangan.
+        # Pemanggilan ulang itu sendiri tidak memicu eviction lagi bila diblokir, sehingga
+        # batasnya dicek terpisah dari set 'evicted' — kalau tidak, panggilan berikutnya
+        # lolos lewat jalur biasa (signature-nya sudah dihapus dari 'recent').
+        repeats = guard.setdefault("evicted_repeats", {})
         if signature in guard.get("evicted", set()):
             guard["evicted"].discard(signature)
-            return None
+            repeats[signature] = repeats.get(signature, 0) + 1
+            if repeats[signature] <= MAX_EVICTED_REPEATS:
+                return None
+        if tool_name not in REPEATABLE_TOOLS and repeats.get(signature, 0) > MAX_EVICTED_REPEATS:
+            path = tool_args.get("relative_path") or tool_args.get("path") or ""
+            target = f" pada '{path}'" if path else ""
+            return (
+                f"Error: '{tool_name}'{target} sudah diulang {MAX_EVICTED_REPEATS} kali karena "
+                f"hasilnya terus terbuang dari context — context window terlalu sempit untuk "
+                f"memuatnya utuh, jadi mengulangnya lagi tidak akan berhasil. Ganti pendekatan:\n"
+                f"1. Ambil bagian yang lebih kecil: read_file dengan offset/limit, atau grep.\n"
+                f"2. Kalau sudah tahu baris yang harus diubah, panggil edit_file dengan "
+                f"start_line & end_line sekarang.\n"
+                f"3. Kalau tetap buntu, jelaskan ke user bahwa window model terlalu kecil."
+            )
 
         if tool_name in DETERMINISTIC_TOOLS and guard["failed"].get(signature, 0) >= MAX_SAME_FAILURE:
             path = tool_args.get("relative_path") or tool_args.get("path") or "file itu"

@@ -145,7 +145,9 @@ HYPOTHESES: list[tuple[str, str]] = [
     )),
     (r"AssertionError", (
         "Assertion gagal. Baca dulu apa yang diharapkan test — jangan mengubah test agar lulus. "
-        "Bandingkan nilai yang diharapkan vs yang didapat, lalu telusuri fungsi yang menghasilkannya."
+        "Bandingkan nilai yang diharapkan vs yang didapat, lalu telusuri fungsi yang menghasilkannya. "
+        "Kalau rumusnya sudah benar dan hanya angkanya yang beda, jangan tambahkan konstanta "
+        "koreksi — kemungkinan test-nya yang salah; laporkan ke user."
     )),
     (r"IndentationError|TabError", (
         "Campuran tab dan spasi, atau blok yang tidak konsisten. Periksa baris yang disebut dan "

@@ -52,11 +52,31 @@ def python_bin(workspace: str) -> str:
         return "python3"
     return sys.executable or "python3"
 
+
+def _has_root_test_files(workspace: str) -> bool:
+    """
+    Proyek pytest datar: test_*.py / *_test.py langsung di root, tanpa file konfigurasi.
+
+    Tanpa ini run_tests menolak dengan "tidak bisa menebak", model lalu mengisi
+    command="pytest" — yang memakai pytest sistem dan mengembalikan output mentah,
+    bukan ringkasan terstruktur yang menjadi alasan tool ini ada.
+    """
+    try:
+        names = os.listdir(workspace)
+    except OSError:
+        return False
+    return any(
+        name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+        for name in names
+    )
+
+
 DEFAULT_TIMEOUT = 300
 
 _LIB_MARKERS = ("site-packages", "dist-packages", "/usr/lib/python", "\\lib\\",
                 "/pytest/", "_pytest")
 
+_PLAIN_PYTEST_RE = re.compile(r"^\s*(?:python3?\s+-m\s+)?pytest(\s+[\w./\\:-]+)?\s*$")
 _FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)')
 _PYTEST_LOC_RE = re.compile(r"^([\w./\\-]+\.py):(\d+):", re.M)
 _SUMMARY_RE = re.compile(
@@ -215,12 +235,20 @@ class RunTestsTool(BaseTool):
     # ------------------------------------------------------------ runner
 
     def _build_command(self, workspace: str, scope: str, custom: str) -> Optional[List[str]]:
+        # `command="pytest [path]"` tanpa opsi lain diperlakukan sebagai scope: dijalankan
+        # dengan interpreter proyek dan diringkas, bukan pytest sistem dengan output mentah.
+        plain = _PLAIN_PYTEST_RE.match(custom)
+        if plain and not scope:
+            scope, custom = (plain.group(1) or "").strip(), ""
+            if not scope:
+                py = python_bin(workspace)
+                return [py, "-m", "pytest", "-q", "--no-header", "--tb=short"]
         if custom:
             return ["bash", "-lc", custom]
         has_pytest = any(
             os.path.exists(os.path.join(workspace, name))
             for name in ("pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini", "tests", "test")
-        )
+        ) or _has_root_test_files(workspace)
         py = python_bin(workspace)
         if has_pytest or scope.endswith(".py") or "::" in scope:
             cmd = [py, "-m", "pytest", "-q", "--no-header", "--tb=short"]
@@ -258,7 +286,7 @@ class RunTestsTool(BaseTool):
         elapsed = time.time() - started
         output = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
-        if custom or not cmd[1:3] == ["-m", "pytest"]:
+        if cmd[1:3] != ["-m", "pytest"]:
             status = "LULUS" if proc.returncode == 0 else f"GAGAL (exit {proc.returncode})"
             return truncate_output(
                 f"=== Hasil test: {status} ({elapsed:.1f} detik) ===\n"
@@ -292,6 +320,9 @@ class RunTestsTool(BaseTool):
 
         lines.append(
             "Perbaiki PENYEBABNYA di kode yang diuji. JANGAN melemahkan atau menghapus test "
-            "supaya lulus — kalau memang test-nya yang salah, katakan itu ke user lebih dulu."
+            "supaya lulus — kalau memang test-nya yang salah, katakan itu ke user lebih dulu. "
+            "Bila kode sudah memakai rumus yang benar tetapi angkanya tetap beda dari harapan "
+            "test, JANGAN menambahkan konstanta koreksi/offset agar cocok: biarkan test itu "
+            "gagal dan laporkan nilai harapan vs nilai yang benar beserta perhitungannya."
         )
         return truncate_output("\n".join(lines), limit=10000)

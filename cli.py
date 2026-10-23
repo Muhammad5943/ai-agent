@@ -26,6 +26,7 @@ except Exception:
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
+from core.openai_provider import window_for_model
 from core.permissions import (
     DEFAULT_MODE,
     MODES,
@@ -556,6 +557,19 @@ def _balasan_assistant_terakhir(messages: list[dict]) -> str:
     return ""
 
 
+# Awalan teks yang ditulis provider/router sebagai "jawaban" saat request gagal total.
+_AWALAN_ERROR_PROVIDER = (
+    "Error API:",
+    "Error: tidak ada provider yang bisa dipakai",
+    "Error: semua provider gagal",
+)
+
+
+def gagal_karena_provider(pesan_baru: list[dict]) -> bool:
+    """True bila jawaban terakhir giliran ini adalah error provider, bukan jawaban model."""
+    return _balasan_assistant_terakhir(pesan_baru).startswith(_AWALAN_ERROR_PROVIDER)
+
+
 def slugify(text: str, limit: int = 48) -> str:
     """Nama file yang aman dari sepotong kalimat. Kosong -> 'rencana'."""
     bersih = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
@@ -903,16 +917,23 @@ def build_provider(provider_name: str, model_name: str | None, think: bool = Fal
         if not api_key:
             console.print("[red]Error: OPENROUTER_API_KEY belum diset.[/red]")
             sys.exit(1)
+        model = model_name or "qwen/qwen-2.5-coder-32b-instruct"
         provider = OpenAIProvider(base_url="https://openrouter.ai/api/v1",
-                                  api_key=api_key, provider_name="OpenRouter")
-        return provider, model_name or "qwen/qwen-2.5-coder-32b-instruct"
+                                  api_key=api_key, provider_name="OpenRouter",
+                                  context_window=window_for_model(model))
+        return provider, model
     api_key = os.getenv("NVIDIA_API_KEY")
     if not api_key:
         console.print("[red]Error: NVIDIA_API_KEY belum diset.[/red]")
         sys.exit(1)
+    # context_window wajib diisi seperti di router: tanpa itu jatuh ke default 32k,
+    # dan setelah dipotong keluaran 16k + skema tool, anggaran riwayat lebih kecil dari
+    # system prompt — setiap hasil tool langsung dibuang dan agent membaca ulang tanpa akhir.
+    model = model_name or "nvidia/nemotron-3-super-120b-a12b"
     provider = OpenAIProvider(base_url="https://integrate.api.nvidia.com/v1",
-                              api_key=api_key, provider_name="NVIDIA NIM")
-    return provider, model_name or "nvidia/nemotron-3-super-120b-a12b"
+                              api_key=api_key, provider_name="NVIDIA NIM",
+                              context_window=window_for_model(model))
+    return provider, model
 
 
 def show_quota(router) -> None:
@@ -1563,7 +1584,13 @@ def main():
         if not stats.get("mutated") or stats.get("verified"):
             return
         fail = str(stats.get("verify_fail") or "")
-        if fail:
+        if fail and stats.get("test_disputed"):
+            console.print(
+                f"[yellow]⚠ Test masih GAGAL — menurut model, test-nya yang keliru (lihat "
+                f"penjelasannya di atas). Periksa perhitungannya sendiri sebelum mengubah test "
+                f"atau memakai perubahan ini.[/yellow]\n[dim]  {escape(fail[:300])}[/dim]"
+            )
+        elif fail:
             console.print(
                 f"[yellow]⚠ Kode diubah, dan verifikasi terakhir GAGAL — perubahan ini "
                 f"belum terbukti benar.[/yellow]\n[dim]  {escape(fail[:300])}[/dim]"
@@ -1810,7 +1837,11 @@ def main():
         inject_repo_map()
         if not queue_user_message(prompt_text):
             sys.exit(1)
-        run_turn(interaktif=False)
+        sebelum = len(messages)
+        # Exit code bukan 0 bila giliran gagal: script/CI yang memanggil aj-bot
+        # tidak bisa membaca layar, hanya kode keluarnya.
+        if not run_turn(interaktif=False) or gagal_karena_provider(messages[sebelum:]):
+            sys.exit(1)
         return
 
     # ---------------------------------------------------------- interaktif

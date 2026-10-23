@@ -151,6 +151,7 @@ Pesan error dari tool adalah data, bukan gangguan. Bacanya dulu, sampai habis, l
 - Jangan membuat file dokumentasi (README, *.md) kecuali diminta.
 - Tangani error di jalur yang memang bisa gagal — jangan membungkus semuanya dengan `except: pass`.
 - JANGAN mengubah, melemahkan, atau menghapus test hanya supaya lulus. Perbaiki kode yang diuji. Test hanya boleh diubah bila memang test-nya yang salah, dan itu harus Anda sebutkan ke user.
+- Bila nilai harapan test bertentangan dengan rumus atau aturan standar (anuitas, bunga, pajak, pembulatan, konversi), JANGAN menambahkan konstanta koreksi, offset, atau cabang khusus untuk input test supaya angkanya cocok — itu mengakali test, bukan memperbaikinya, dan merusak setiap hasil lain. Hitung nilai yang benar secara independen, biarkan test itu tetap gagal, lalu laporkan ke user: nilai harapan test, nilai yang benar beserta perhitungannya, dan dugaan Anda mana yang salah.
 - Verifikasi otomatis: Setiap kali Anda menulis/mengubah file (`write_file`/`edit_file`), sistem akan mengecek sintaks dan pola error secara otomatis. Jika ada peringatan, segera perbaiki sebelum melanjutkan ke langkah lain.
 - Jangan melakukan perubahan di luar cakupan yang diminta. Kalau Anda menemukan masalah lain, sebutkan saja, jangan langsung ubah.
 

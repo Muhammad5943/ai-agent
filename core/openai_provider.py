@@ -1,6 +1,47 @@
 import json
+import os
+
+import httpx
 from openai import OpenAI
 from core.llm_provider import LLMProvider, DEFAULT_CONTEXT_WINDOW
+
+# Gemini 3 menempelkan `extra_content.google.thought_signature` pada setiap tool call
+# dan MENOLAK (400 "Function call is missing a thought_signature") giliran berikutnya
+# bila signature itu tidak dikirim balik. Tool call yang dibuat provider lain — riwayat
+# campuran saat router berpindah tingkat — tidak punya signature asli; untuk itu Google
+# menyediakan nilai pengganti ini (diuji 23 Okt 2026 pada gemini-3.5/3.6-flash).
+GEMINI_DUMMY_SIGNATURE = "skip_thought_signature_validator"
+
+# Batas tunggu per-baca (bukan total): pada stream, jeda antar-chunk. Tanpa batas, SDK
+# memakai 600 detik dan mengulang 2x — satu request macet menahan agent 10–30 menit
+# sebelum router sempat turun ke tingkat berikutnya.
+HTTP_READ_TIMEOUT_S = float(os.getenv("AJBOT_HTTP_TIMEOUT", "180"))
+HTTP_CONNECT_TIMEOUT_S = 15.0
+
+# Penanda error yang benar-benar berarti "model ini tidak mendukung tools/gambar".
+# Hanya untuk ini request diulang tanpa tools. Sebelumnya cukup ada kata "400" atau
+# "function" — termasuk 400 thought_signature Gemini — dan agent diam-diam kehilangan
+# semua tool-nya: model tidak bisa lagi mengedit apa pun.
+_PLAIN_RETRY_MARKERS = (
+    "does not support tools", "tools are not supported", "tool use is not supported",
+    "does not support function", "function calling is not", "not support tool",
+    "image", "vision", "multimodal",
+)
+
+
+def needs_plain_retry(exc: Exception) -> bool:
+    """True bila error-nya berarti model menolak tools/gambar, bukan request yang cacat."""
+    text = str(exc).lower()
+    if "thought_signature" in text:
+        return False
+    return any(marker in text for marker in _PLAIN_RETRY_MARKERS)
+
+
+def _extra_content_of(obj) -> dict | None:
+    """`extra_content` dari objek tool call SDK (field di luar skema, ada di model_extra)."""
+    extra = getattr(obj, "model_extra", None) or {}
+    value = extra.get("extra_content")
+    return value if isinstance(value, dict) else None
 
 def sanitize_messages_for_fallback(messages: list[dict]) -> list[dict]:
     """Mengubah format pesan agar aman digunakan pada model tanpa dukungan vision/tools."""
@@ -25,7 +66,37 @@ def sanitize_messages_for_fallback(messages: list[dict]) -> list[dict]:
         clean_msgs.append(new_msg)
     return clean_msgs
 
-def to_wire_messages(messages: list[dict]) -> list[dict]:
+def _call_index(tc_delta, accumulated: dict, last_idx):
+    """
+    Kunci akumulasi untuk satu potongan tool call di stream.
+
+    Spesifikasi OpenAI memberi `index` di setiap potongan, tetapi Gemini mengirim
+    `index=None` untuk SEMUA tool call paralel — masing-masing utuh dalam satu potongan
+    dengan id berbeda. Memakai index apa adanya menggabungkan semuanya menjadi satu call
+    berargumen '{"fact":"a"}{"fact":"b"}' yang dibalas 400 "invalid argument" oleh
+    Gemini di langkah berikutnya. Tanpa index, id baru berarti call baru.
+    """
+    if tc_delta.index is not None:
+        return tc_delta.index
+    if last_idx is None:
+        return len(accumulated)
+    if tc_delta.id and accumulated[last_idx]["id"] and accumulated[last_idx]["id"] != tc_delta.id:
+        return len(accumulated)
+    return last_idx
+
+
+def _wire_extra(tc: dict, gemini: bool) -> dict | None:
+    """extra_content yang dikirim untuk satu tool call, atau None bila tidak ada."""
+    if not gemini:
+        # Provider lain tidak mengenal field ini; sebagian server yang ketat menolaknya.
+        return None
+    extra = tc.get("extra_content")
+    if isinstance(extra, dict) and (extra.get("google") or {}).get("thought_signature"):
+        return extra
+    return {"google": {"thought_signature": GEMINI_DUMMY_SIGNATURE}}
+
+
+def to_wire_messages(messages: list[dict], gemini: bool = False) -> list[dict]:
     """
     Menerjemahkan tool_calls dari bentuk internal agent ke format wire OpenAI.
 
@@ -48,16 +119,20 @@ def to_wire_messages(messages: list[dict]) -> list[dict]:
         converted = []
         for i, tc in enumerate(calls):
             if isinstance(tc.get("function"), dict):
-                converted.append(tc)
-                continue
-            args = tc.get("arguments", {})
-            if not isinstance(args, str):
-                args = json.dumps(args, ensure_ascii=False)
-            converted.append({
-                "id": tc.get("id") or f"call_{i}",
-                "type": "function",
-                "function": {"name": tc.get("name", ""), "arguments": args},
-            })
+                wire = {k: v for k, v in tc.items() if k != "extra_content"}
+            else:
+                args = tc.get("arguments", {})
+                if not isinstance(args, str):
+                    args = json.dumps(args, ensure_ascii=False)
+                wire = {
+                    "id": tc.get("id") or f"call_{i}",
+                    "type": "function",
+                    "function": {"name": tc.get("name", ""), "arguments": args},
+                }
+            extra = _wire_extra(tc, gemini)
+            if extra:
+                wire["extra_content"] = extra
+            converted.append(wire)
 
         new_msg = {**msg, "tool_calls": converted}
         # Skema OpenAI memperbolehkan content null pada pesan yang berisi tool call;
@@ -164,7 +239,14 @@ class OpenAIProvider(LLMProvider):
                 "HTTP-Referer": "https://github.com/google-deepmind/antigravity",
                 "X-Title": "Antigravity Custom AI Agent"
             }
-        self.client = OpenAI(base_url=base_url, api_key=api_key, default_headers=extra_headers)
+        self.gemini = "generativelanguage.googleapis.com" in (base_url or "")
+        self.client = OpenAI(
+            base_url=base_url, api_key=api_key, default_headers=extra_headers,
+            timeout=httpx.Timeout(HTTP_READ_TIMEOUT_S, connect=HTTP_CONNECT_TIMEOUT_S),
+            # Di bawah router, mengulang di tempat hanya menunda failover: tingkat
+            # berikutnya yang mencoba. Tanpa router, satu ulangan masih masuk akal.
+            max_retries=0 if strict else 1,
+        )
 
     @property
     def context_window(self) -> int:
@@ -177,7 +259,7 @@ class OpenAIProvider(LLMProvider):
         
     def chat(self, messages: list[dict], model: str, tools: list[dict] = None, 
              temperature: float = 0.2, max_tokens: int = 2048) -> tuple[str, list[dict]]:
-        messages = to_wire_messages(messages)
+        messages = to_wire_messages(messages, gemini=self.gemini)
         try:
             try:
                 response = self.client.chat.completions.create(
@@ -188,8 +270,7 @@ class OpenAIProvider(LLMProvider):
                     max_tokens=max_tokens
                 )
             except Exception as e:
-                err_str = str(e).lower()
-                if "tool" in err_str or "function" in err_str or "400" in err_str or "image" in err_str or "vision" in err_str:
+                if needs_plain_retry(e):
                     fallback_msgs = sanitize_messages_for_fallback(messages)
                     response = self.client.chat.completions.create(
                         model=model,
@@ -210,11 +291,15 @@ class OpenAIProvider(LLMProvider):
                         args = json.loads(tc.function.arguments)
                     except:
                         args = tc.function.arguments
-                    tool_calls.append({
+                    call = {
                         "id": tc.id,
                         "name": tc.function.name,
                         "arguments": args
-                    })
+                    }
+                    extra = _extra_content_of(tc)
+                    if extra:
+                        call["extra_content"] = extra
+                    tool_calls.append(call)
             return content, tool_calls
         except Exception as e:
             if self.strict:
@@ -223,7 +308,7 @@ class OpenAIProvider(LLMProvider):
             
     def chat_stream(self, messages: list[dict], model: str, tools: list[dict] = None,
                     temperature: float = 0.2, max_tokens: int = 2048):
-        messages = to_wire_messages(messages)
+        messages = to_wire_messages(messages, gemini=self.gemini)
         try:
             try:
                 stream = self.client.chat.completions.create(
@@ -235,8 +320,7 @@ class OpenAIProvider(LLMProvider):
                     stream=True
                 )
             except Exception as e:
-                err_str = str(e).lower()
-                if "tool" in err_str or "function" in err_str or "400" in err_str or "image" in err_str or "vision" in err_str:
+                if needs_plain_retry(e):
                     fallback_msgs = sanitize_messages_for_fallback(messages)
                     stream = self.client.chat.completions.create(
                         model=model,
@@ -249,6 +333,7 @@ class OpenAIProvider(LLMProvider):
                     raise e
             
             tool_calls_accumulated = {}
+            last_idx = None
             finish_reason = ""
             for chunk in stream:
                 if not chunk.choices:
@@ -266,7 +351,8 @@ class OpenAIProvider(LLMProvider):
                     yield {"type": "content", "delta": delta.content}
                 if delta.tool_calls:
                     for tc_delta in delta.tool_calls:
-                        idx = tc_delta.index
+                        idx = _call_index(tc_delta, tool_calls_accumulated, last_idx)
+                        last_idx = idx
                         if idx not in tool_calls_accumulated:
                             tool_calls_accumulated[idx] = {
                                 "id": tc_delta.id or "",
@@ -275,6 +361,9 @@ class OpenAIProvider(LLMProvider):
                             }
                         if tc_delta.id:
                             tool_calls_accumulated[idx]["id"] = tc_delta.id
+                        extra = _extra_content_of(tc_delta)
+                        if extra:
+                            tool_calls_accumulated[idx]["extra_content"] = extra
                         if tc_delta.function:
                             if tc_delta.function.name:
                                 tool_calls_accumulated[idx]["name"] += tc_delta.function.name
@@ -288,11 +377,14 @@ class OpenAIProvider(LLMProvider):
                         args = json.loads(tc["arguments"]) if tc["arguments"] else {}
                     except:
                         args = tc["arguments"]
-                    tool_calls.append({
+                    call = {
                         "id": tc["id"] or f"call_{idx}",
                         "name": tc["name"],
                         "arguments": args
-                    })
+                    }
+                    if tc.get("extra_content"):
+                        call["extra_content"] = tc["extra_content"]
+                    tool_calls.append(call)
                 yield {"type": "tool_calls", "tool_calls": tool_calls}
 
             # Alasan berhenti diteruskan dalam bentuk yang sama dengan OllamaProvider.
