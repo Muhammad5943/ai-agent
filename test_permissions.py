@@ -54,7 +54,9 @@ BACA = ("read_file", {"relative_path": "cli.py"})
 EDIT = ("edit_file", {"relative_path": "cli.py"})
 SHELL_AMAN = ("run_terminal_command", {"command": "pytest -q"})
 SHELL_BAHAYA = ("run_terminal_command", {"command": "chmod -R 777 ."})
-SHELL_HARD = ("run_terminal_command", {"command": "rm -rf ."})
+SHELL_HARD = ("run_terminal_command", {"command": "rm -rf src"})
+# Menghapus folder proyek itu sendiri: DENY di semua mode, seperti DROP TABLE (25 Okt 2026).
+SHELL_WIPE = ("run_terminal_command", {"command": "rm -rf ."})
 DB_BACA = ("db_query", {"db_type": "mysql", "query": "SELECT 1"})
 DB_TULIS = ("db_query", {"db_type": "mysql", "query": "UPDATE users SET a=1 WHERE id=2"})
 DB_HANCUR = ("db_query", {"db_type": "mysql", "query": "DROP TABLE users"})
@@ -83,6 +85,11 @@ def test_matriks_mode():
                 f"dapat '{dapat}', harus '{harus}'"
             )
     print(f"  ✓ {len(diharapkan) * len(situasi)} sel matriks sesuai")
+
+
+def test_menghapus_seluruh_proyek_ditolak_di_semua_mode():
+    for mode_id in MODES:
+        assert d(mode_id, *SHELL_WIPE) == D, f"{mode_id} membolehkan rm -rf ."
 
 
 def test_kompatibilitas_perilaku_lama():

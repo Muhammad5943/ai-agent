@@ -137,6 +137,15 @@ _SUMMARY_RE = re.compile(
     r"(\d+)\s+(passed|failed|error|errors|skipped|xfailed|xpassed)", re.I)
 
 
+_CARGO_RESULT_RE = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed")
+
+
+def _ran_zero_tests(output: str) -> bool:
+    """True bila keluaran `cargo test` menunjukkan tidak ada satu test pun yang jalan."""
+    results = _CARGO_RESULT_RE.findall(output)
+    return bool(results) and all(p == "0" and f == "0" for p, f in results)
+
+
 def _is_project_frame(path: str, workspace: str) -> bool:
     if any(marker in path for marker in _LIB_MARKERS):
         return False
@@ -323,6 +332,10 @@ class RunTestsTool(BaseTool):
             return ["bash", "-lc", f"bun test {shlex.quote(scope)}"]
         if os.path.exists(os.path.join(workspace, "go.mod")):
             return ["bash", "-lc", "go test ./..."]
+        if os.path.exists(os.path.join(workspace, "Cargo.toml")):
+            # Scope di cargo adalah filter nama test (mis. 'tests::total'), bukan path.
+            arg = f" {shlex.quote(scope)}" if scope else ""
+            return ["bash", "-lc", f"cargo test --quiet{arg}"]
         return None
 
     def execute(self, workspace_path: str, **kwargs) -> str:
@@ -333,7 +346,7 @@ class RunTestsTool(BaseTool):
         if cmd is None:
             return (
                 "Error: tidak bisa menebak cara menjalankan test di proyek ini (tidak ada "
-                "pytest.ini/pyproject.toml/tests/, package.json, atau go.mod). Sebutkan "
+                "pytest.ini/pyproject.toml/tests/, package.json, go.mod, atau Cargo.toml). Sebutkan "
                 "perintahnya lewat parameter 'command'."
             )
 
@@ -352,6 +365,11 @@ class RunTestsTool(BaseTool):
 
         if cmd[1:3] != ["-m", "pytest"]:
             status = "LULUS" if proc.returncode == 0 else f"GAGAL (exit {proc.returncode})"
+            if proc.returncode == 0 and _ran_zero_tests(output):
+                # Exit 0 tanpa satu test pun bukan bukti apa-apa — mis. crate Rust tanpa
+                # #[test] atau filter scope yang tidak cocok dengan nama test mana pun.
+                return (f"=== Hasil test ===\nTidak ada test yang dijalankan.\n"
+                        f"Perintah: {' '.join(cmd)}\n{output.strip()[:1500]}")
             # Petunjuk ditaruh SEBELUM output mentah: truncate_output memotong ekor, dan
             # output bun/jest yang panjang akan ikut membuang petunjuk di belakangnya.
             guidance = "" if proc.returncode == 0 else FAILURE_GUIDANCE + "\n\n"

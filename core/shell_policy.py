@@ -385,6 +385,33 @@ _WRITERS = {"mkdir", "touch", "mv", "rm", "rmdir", "chmod", "tar", "unzip", "zip
             "gunzip", "tee", "truncate", "patch", "unlink"}
 
 
+# Penghapus yang bisa mengosongkan proyek sekaligus.
+_REMOVERS = {"rm", "rmdir", "mv", "unlink"}
+
+
+def _wipes_workspace(cmd: str, args: list[str], cwd: str, ws: str) -> str | None:
+    """
+    Menolak penghapusan folder proyek itu sendiri, atau seluruh isinya lewat glob.
+
+    "Di dalam proyek" mencakup folder proyek itu sendiri, sehingga `rm -rf <workspace>`
+    lolos semua pemeriksaan path. Kejadian nyata (25 Okt 2026, toko-online Rust, --yolo):
+    setelah compile error berulang, model memutuskan "mulai dari awal" dengan
+    `rm -rf /home/muhammad/toko-online-rust && mkdir ...` — seluruh kode yang sudah ditulis
+    hilang tanpa bisa dikembalikan, dan giliran habis sebelum proyeknya dibangun ulang.
+    """
+    if cmd not in _REMOVERS:
+        return None
+    for p in _path_args(args):
+        target = _resolve(p, cwd)
+        whole = target == ws or (
+            os.path.basename(p) in ("*", ".*") and os.path.dirname(target) == ws)
+        if whole:
+            return (f"`{cmd} {p}` menghapus/memindahkan SELURUH folder proyek — tidak bisa "
+                    f"dibatalkan. Perbaiki error yang ada di file yang bermasalah; kalau "
+                    f"memang perlu mulai ulang, tanyakan ke user dulu")
+    return None
+
+
 # --------------------------------------------------------------- keputusan
 
 def classify_shell(command: str, workspace: str = "") -> str | None:
@@ -464,6 +491,9 @@ def classify_shell(command: str, workspace: str = "") -> str | None:
             bad = _outside(_path_args(args), cwd, ws)
             if bad:
                 return f"`{cmd}` mengubah {bad}, di luar folder proyek"
+            wipe = _wipes_workspace(cmd, args, cwd, ws)
+            if wipe:
+                return wipe
             continue
         if cmd == "git":
             reason = _git(args) or (_outside(_path_args(args), cwd, ws) and

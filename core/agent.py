@@ -78,6 +78,9 @@ def verification_outcome(tool_name: str, result: str, tool_args: dict | None = N
     if tool_name == "code_check":
         if any(m in result for m in _VERIFY_FAIL_MARKERS):
             return "fail"
+        if "TIDAK ADA file yang diperiksa" in result or result.startswith("Tidak ada file yang berubah"):
+            # Semua file dilewati (mis. tipe yang tidak didukung) — tidak ada yang terbukti.
+            return None
         return "pass"
 
     if tool_name == "run_tests":
@@ -128,6 +131,33 @@ _TEST_DISPUTE_CLAIMS = (
 )
 
 
+# Permintaan yang melaporkan bug. Untuk permintaan seperti ini giliran tidak boleh ditutup
+# sebelum ada TEST NYATA yang lulus — `code_check` saja tidak cukup, karena sintaks dan
+# tipe yang benar tidak membuktikan perilakunya benar (kejadian nyata, 24 Okt 2026:
+# code_check melewati file .rs dan tetap dihitung lulus).
+# Dua sinyal: kata kerja perbaikan ("perbaiki", "fix") selalu berarti bug-fix; laporan
+# masalah ("ngebug", "error", "crash") hanya bila kalimatnya bukan permintaan analisis —
+# "sebutkan bug di file ini" atau "kenapa error?" meminta penjelasan, bukan perbaikan.
+_FIX_VERB = re.compile(
+    r"\b(perbaiki|perbaikin|benerin|betulin|betulkan|fix|fixing|atasi|solve|resolve)\b", re.I)
+_PROBLEM_REPORT = re.compile(
+    r"\b(bug|ngebug|bugs|error|errornya|eror|gagal|rusak|crash|panic|panicked|traceback|"
+    r"exception|failing|failed|broken|tidak jalan|ga jalan|gak jalan|nggak jalan|"
+    r"tidak bekerja|salah hasil)\b", re.I)
+_ANALYSIS_ONLY = re.compile(
+    r"\b(sebutkan|jelaskan|cari|carikan|temukan|review|analisa|analisis|kenapa|mengapa|"
+    r"apa|apakah|explain|list|find|why|what)\b", re.I)
+
+# Tool yang menjalankan kode sungguhan. Putusan 'pass' dari salah satunya adalah satu-
+# satunya bukti yang diterima gerbang bug-fix.
+TESTING_TOOLS = {"run_tests", "run_terminal_command", "reproduce_bug"}
+
+# Berapa kali gerbang bug-fix boleh menahan giliran. Tiap dorongan hanya diberikan bila
+# agent MENJALANKAN sesuatu sejak dorongan sebelumnya — jawaban teks berulang tanpa tool
+# berarti buntu, dan memaksanya lagi hanya menjadi loop.
+MAX_BUGFIX_NUDGES = 5
+
+
 class ToolDenied(Exception):
     """Dilempar saat user menolak eksekusi sebuah tool."""
 
@@ -158,6 +188,12 @@ def _signature_path(signature: str) -> str:
 
 MAX_SAME_FAILURE = 2
 MAX_FAILURE_STREAK = 3
+# Peringatan di MAX_FAILURE_STREAK hanya teks, dan model bisa mengabaikannya selama tiap
+# percobaan memakai argumen BERBEDA (penjaga signature identik tidak kena). Kejadian nyata
+# (25 Okt 2026, toko-online Rust, nemotron-3-ultra): edit_file gagal "old_string dan
+# new_string identik" di main.rs, frontend_handlers.rs, models/mod.rs, ... berturut-turut.
+# Di ambang ini tool itu diblokir untuk sisa giliran, dan blokirannya ikut dihitung _give_up.
+MAX_HARD_FAILURE_STREAK = 6
 # Batas berapa kali pemanggilan yang sudah diblokir masih diulang sebelum giliran
 # dihentikan — supaya user tidak menonton error yang sama sampai iterasi habis.
 MAX_BLOCKED_CALLS = 3
@@ -449,6 +485,50 @@ class CodingAgent:
         return any(claim in low for claim in _DONE_CLAIMS)
 
     @staticmethod
+    def _is_bugfix_request(messages: list[dict]) -> bool:
+        """Apakah pesan user terakhir melaporkan bug / meminta perbaikan."""
+        from core.context import is_real_user_message
+        for msg in reversed(messages):
+            if is_real_user_message(msg):
+                content = msg.get("content", "")
+                if isinstance(content, list):
+                    content = " ".join(
+                        str(p.get("text", "")) for p in content if isinstance(p, dict)
+                    )
+                text = str(content)
+                if _FIX_VERB.search(text):
+                    return True
+                return bool(_PROBLEM_REPORT.search(text)) and not _ANALYSIS_ONLY.search(text)
+        return False
+
+    @staticmethod
+    def _bugfix_nudge(guard: dict, attempt: int) -> str:
+        """Dorongan gerbang bug-fix: jalankan test, atau perbaiki yang masih gagal."""
+        left = MAX_BUGFIX_NUDGES - attempt
+        fail_note = guard.get("verify_fail") or ""
+        if fail_note:
+            return (
+                f"[SISTEM] User melaporkan bug, dan test/verifikasi terakhir MASIH GAGAL — "
+                f"bug-nya belum terperbaiki.\nTemuan: {fail_note}\n"
+                f"Lanjutkan sampai lulus: (1) baca pesan error itu baris demi baris dan "
+                f"tentukan penyebabnya di kode (bukan di test); (2) kalau perbaikan sebelumnya "
+                f"tidak mengubah hasil, hipotesisnya salah — kumpulkan fakta baru (read_file "
+                f"pada baris yang disebut error, grep) sebelum mengedit lagi, jangan mengulang "
+                f"perbaikan yang sama; (3) edit; (4) jalankan ulang test yang sama. "
+                f"Sisa kesempatan: {left}. Kalau benar-benar buntu, laporkan ke user apa yang "
+                f"sudah dicoba dan error aslinya — jangan menyatakan selesai."
+            )
+        return (
+            "[SISTEM] User melaporkan bug, tetapi belum ada satu pun test atau perintah nyata "
+            "yang LULUS setelah perubahan terakhir — perbaikannya belum terbukti. Jalankan "
+            "`run_tests` sekarang (ia mengenali pytest, bun/npm, go, dan cargo). Kalau proyek "
+            "belum punya test untuk bug ini, buat dengan `reproduce_bug` (phase='before', lalu "
+            "'after' setelah diperbaiki), atau jalankan perintah build/run proyeknya lewat "
+            "`run_terminal_command`. Kalau hasilnya gagal, perbaiki lalu jalankan ulang sampai "
+            f"lulus. Sisa kesempatan: {left}."
+        )
+
+    @staticmethod
     def _disputes_test(text: str) -> bool:
         low = (text or "").lower()
         return any(claim in low for claim in _TEST_DISPUTE_CLAIMS)
@@ -654,7 +734,12 @@ class CodingAgent:
             # karena dorongan yang tepat untuk keduanya berbeda: yang satu perlu
             # menjalankan pemeriksaan, yang satu perlu memperbaiki temuan.
             "mutated": False, "verified": False, "verify_fail": "",
+            # 'tested': ada test/perintah nyata yang LULUS setelah perubahan terakhir.
+            "tested": False,
         }
+        bugfix = self._is_bugfix_request(messages)
+        bugfix_nudges = 0
+        tools_at_bugfix_nudge = -1
         tools_used: list[str] = []
         iteration = 0
         malformed_retries = 0
@@ -938,6 +1023,32 @@ class CodingAgent:
                 api_messages.append({"role": "user", "content": nudge})
                 continue
 
+            # --- E2. Gerbang bug-fix: laporan bug wajib ditutup dengan test yang LULUS ---
+            # User yang bilang "project ini ngebug" butuh perbaikan yang terbukti, bukan
+            # analisis. Blok E hanya menjaga giliran yang MENGUBAH kode dan puas dengan
+            # code_check; di sini yang dituntut adalah test/perintah nyata yang lulus,
+            # dan dorongannya diulang selama agent masih membuat kemajuan (menjalankan
+            # tool sejak dorongan terakhir). Model yang membalas teks tanpa tool dua kali
+            # berturut-turut dibiarkan berhenti — memaksanya lagi hanya menjadi loop.
+            asks_user = not tools_used and full_response.rstrip().endswith("?")
+            if (
+                bugfix
+                and (not guard.get("tested") or guard.get("verify_fail"))
+                and not disputed
+                and not asks_user
+                and bugfix_nudges < MAX_BUGFIX_NUDGES
+                and len(tools_used) > tools_at_bugfix_nudge
+                and self.tool_registry.get("run_tests")
+            ):
+                bugfix_nudges += 1
+                tools_at_bugfix_nudge = len(tools_used)
+                assistant_msg = {"role": "assistant", "content": full_response}
+                api_messages.append(assistant_msg)
+                new_history.append(assistant_msg)
+                api_messages.append({"role": "user", "content": self._bugfix_nudge(
+                    guard, bugfix_nudges)})
+                continue
+
             # --- F. Tidak ada tool call lagi: selesai ---
             new_history.append({"role": "assistant", "content": full_response})
             break
@@ -984,6 +1095,8 @@ class CodingAgent:
             # Giliran ditutup dengan test gagal yang menurut model keliru. CLI tetap
             # memperingatkan — klaim itu belum diperiksa siapa pun selain model.
             "test_disputed": bool(guard.get("test_disputed") and guard.get("verify_fail")),
+            "bugfix": bugfix,
+            "tested": bool(guard.get("tested")),
         }
         return new_history
 
@@ -1044,6 +1157,7 @@ class CodingAgent:
             # Perubahan baru membatalkan verifikasi sebelumnya: bukti yang sudah ada
             # berlaku untuk kode versi lama, bukan untuk yang barusan ditulis.
             guard["verified"] = False
+            guard["tested"] = False
             guard["verify_fail"] = ""
             guard["verify_fail_tool"] = tool_name
             # Tool-nya sukses, tetapi umpan balik pasca-tulis bisa berkata file itu
@@ -1072,6 +1186,8 @@ class CodingAgent:
             if outcome == "pass":
                 guard["verified"] = True
                 guard["verify_fail"] = ""
+                if tool_name in TESTING_TOOLS:
+                    guard["tested"] = True
             elif outcome == "fail":
                 # Verifikasi yang GAGAL bukan bukti — dan yang lebih penting, ia
                 # tidak boleh menghapus fakta bahwa belum ada bukti sama sekali.
@@ -1129,6 +1245,20 @@ class CodingAgent:
                     f"menambah informasi. Panggil edit_file pada '{broken['path']}' SEKARANG dengan "
                     f"start_line & end_line untuk memperbaiki baris itu."
                 )
+
+        streak = guard.get("streak", {}).get(tool_name, 0)
+        if streak >= MAX_HARD_FAILURE_STREAK:
+            alt = (
+                "Untuk file kecil, tulis ulang SELURUH isinya dengan write_file berdasarkan isi "
+                "terkini yang sudah Anda baca. "
+                if tool_name == "edit_file" else ""
+            )
+            return (
+                f"Error: '{tool_name}' sudah gagal {streak} kali berturut-turut, jadi diblokir "
+                f"untuk sisa giliran ini — mengulangnya dengan variasi argumen tidak membuat "
+                f"kemajuan. {alt}Kalau tidak ada jalan lain, berhenti dan laporkan ke user apa "
+                f"yang ingin diubah dan error terakhirnya."
+            )
 
         recent = guard["recent"]
 

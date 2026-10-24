@@ -790,7 +790,10 @@ class EditFileTool(BaseTool):
         new_string = str(new_string)
 
         if old_string == new_string and not by_range:
-            return ("Error: 'old_string' dan 'new_string' identik — tidak ada yang diubah."
+            return ("Error: 'old_string' dan 'new_string' identik — tidak ada yang diubah. "
+                    "Kalau isi file itu memang sudah seperti yang Anda inginkan, TIDAK perlu "
+                    "edit apa pun: lanjut ke langkah berikutnya (build/test). Kalau ada yang "
+                    "harus berubah, new_string wajib berisi teks BARU-nya."
                     + _entity_hint(new_string))
         bad = reject_nul(new_string, "new_string")
         if bad:

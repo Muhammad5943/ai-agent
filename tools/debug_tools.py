@@ -33,11 +33,56 @@ from tools.syntax_check import (
     external_linter,
     python_pattern_findings,
     PYTHON_EXT,
+    RUST_EXT,
 )
 
 MAX_FRAMES = 40
 MAX_EXPANDED_FRAMES = 3
 MAX_CHECK_FILES = 25
+# Build pertama crate ber-dependency berat (axum, sqlx, tokio) bisa makan beberapa menit.
+CARGO_CHECK_TIMEOUT = 600
+
+
+def _cargo_root(abs_path: str, workspace: str) -> str | None:
+    """Direktori Cargo.toml terdekat di atas file, tanpa keluar dari workspace."""
+    stop = os.path.abspath(workspace)
+    cur = os.path.dirname(os.path.abspath(abs_path))
+    while True:
+        if os.path.isfile(os.path.join(cur, "Cargo.toml")):
+            return cur
+        if cur == stop or os.path.dirname(cur) == cur or not cur.startswith(stop):
+            return None
+        cur = os.path.dirname(cur)
+
+
+def cargo_check_errors(crate_dir: str) -> tuple[list[str], str]:
+    """
+    `cargo check` sekali untuk satu crate: (daftar error berformat 'file:baris:kolom: error...', catatan).
+
+    Sintaks yang benar belum berarti kode Rust bisa dikompilasi — tipe yang tidak cocok
+    dan pelanggaran borrow checker adalah sebagian besar kesalahan Rust, dan hanya
+    kompilernya yang bisa melihatnya. Tanpa ini code_check melaporkan file .rs "bersih"
+    pada crate yang bahkan tidak bisa di-build.
+    """
+    import shutil as _shutil
+    if not _shutil.which("cargo"):
+        return [], "cargo tidak terpasang — error kompilasi Rust tidak diperiksa"
+    try:
+        proc = subprocess.run(
+            ["cargo", "check", "--all-targets", "--quiet", "--message-format", "short"],
+            cwd=crate_dir, capture_output=True, text=True, timeout=CARGO_CHECK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return [], f"cargo check melewati {CARGO_CHECK_TIMEOUT} detik — error kompilasi tidak diperiksa"
+    except OSError as e:
+        return [], f"cargo check tidak bisa dijalankan ({e})"
+    if proc.returncode == 0:
+        return [], ""
+    lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ": error" in ln]
+    if not lines:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-8:]
+        lines = ["cargo check gagal: " + " | ".join(tail)]
+    return lines, ""
 
 # --- pola frame per bahasa ---
 
@@ -627,6 +672,8 @@ class CodeCheckTool(BaseTool):
         certain_total = 0
         checked_rel: list[str] = []
         skipped: list[str] = []
+        cargo_results: dict = {}
+        cargo_reported: set = set()
 
         for rel in requested:
             try:
@@ -659,6 +706,21 @@ class CodeCheckTool(BaseTool):
 
             bugs: list[str] = []
             notes: list[str] = []
+            if ext in RUST_EXT:
+                crate = _cargo_root(abs_path, workspace)
+                if crate and crate not in cargo_results:
+                    cargo_results[crate] = cargo_check_errors(crate)
+                errors, cargo_note = cargo_results.get(crate, ([], ""))
+                if cargo_note:
+                    notes.append(f"    {cargo_note}")
+                rel_crate = os.path.relpath(abs_path, crate) if crate else ""
+                mine = [e for e in errors if e.startswith(rel_crate)] if rel_crate else []
+                if errors and crate not in cargo_reported:
+                    # Error kompilasi di file LAIN tetap dilaporkan sekali per crate:
+                    # crate yang tidak bisa di-build tidak bisa dibilang bersih.
+                    cargo_reported.add(crate)
+                    shown = mine or errors
+                    bugs.extend(f"    {CERTAIN_MARK} cargo check: {e}" for e in shown[:12])
             if include_lint:
                 lint = external_linter(abs_path)
                 if lint:

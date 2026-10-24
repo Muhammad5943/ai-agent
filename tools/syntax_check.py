@@ -28,7 +28,13 @@ NODE_EXT = {".js", ".mjs", ".cjs"}
 # melaporkan "semua bersih" untuk proyek Bun yang tidak satu file pun diperiksa.
 TS_EXT = {".ts", ".tsx", ".mts", ".cts", ".jsx"}
 
-CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT
+# Rust diperiksa sintaksnya lewat rustfmt (parse saja, file tidak diubah). Error tipe dan
+# borrow-checker ditangkap terpisah oleh `cargo check` di code_check — terlalu lambat dan
+# terlalu berisik untuk dijalankan setelah setiap edit, saat refactor lintas file wajar
+# rusak sementara.
+RUST_EXT = {".rs"}
+
+CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT | RUST_EXT
 
 
 def checker_available(ext: str) -> bool:
@@ -38,6 +44,8 @@ def checker_available(ext: str) -> bool:
         return shutil.which("node") is not None
     if ext in TS_EXT:
         return shutil.which("bun") is not None
+    if ext in RUST_EXT:
+        return shutil.which("rustfmt") is not None
     return ext in CHECKABLE_EXT
 
 
@@ -139,6 +147,29 @@ def ts_syntax_error(abs_path: str) -> str | None:
     return err[:1500] or "bun build --no-bundle gagal tanpa pesan."
 
 
+def rust_syntax_error(abs_path: str) -> str | None:
+    """Cek sintaks Rust lewat `rustfmt --emit stdout` (tidak menyentuh file) bila tersedia."""
+    if not shutil.which("rustfmt"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["rustfmt", "--edition", "2021", "--emit", "stdout", abs_path],
+            cwd=os.path.dirname(abs_path) or None,
+            capture_output=True, text=True, timeout=20,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode == 0:
+        return None
+    err = (proc.stderr or "").strip()
+    # rustfmt juga gagal untuk hal non-sintaks (modul `mod x;` yang belum dibuat, cwd yang
+    # hilang, toolchain bermasalah). Hanya error parser — yang selalu menunjuk lokasi di
+    # file lewat `-->` — dihitung sebagai sintaks rusak.
+    if not err.startswith("error") or "-->" not in err:
+        return None
+    return err[:1500]
+
+
 def check_file(abs_path: str, source: str | None = None) -> str | None:
     """
     Memeriksa sintaks satu file berdasarkan ekstensinya.
@@ -153,6 +184,8 @@ def check_file(abs_path: str, source: str | None = None) -> str | None:
         return node_syntax_error(abs_path)
     if ext in TS_EXT:
         return ts_syntax_error(abs_path)
+    if ext in RUST_EXT:
+        return rust_syntax_error(abs_path)
 
     if source is None:
         try:
