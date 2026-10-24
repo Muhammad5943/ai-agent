@@ -27,6 +27,7 @@ from tools.regression_check import changed_line_ranges, is_git_repo, regression_
 from tools.syntax_check import (
     CERTAIN_MARK,
     CHECKABLE_EXT,
+    checker_available,
     certain_findings,
     check_file,
     external_linter,
@@ -641,6 +642,9 @@ class CodeCheckTool(BaseTool):
             if ext not in CHECKABLE_EXT:
                 skipped.append(f"{rel} (tipe file tidak diperiksa)")
                 continue
+            if not checker_available(ext):
+                skipped.append(f"{rel} (alat pemeriksa {ext} tidak terpasang)")
+                continue
 
             checked += 1
             display = os.path.relpath(abs_path, workspace)
@@ -717,7 +721,13 @@ class CodeCheckTool(BaseTool):
             parts.append(regression)
 
         parts.append("")
-        if problems == 0 and not regression:
+        if checked == 0 and problems == 0 and not regression:
+            parts.append(
+                "Ringkasan: TIDAK ADA file yang diperiksa — semua dilewati (lihat daftar "
+                "'Dilewati' di atas). Ini BUKAN bukti kode benar: jalankan test atau "
+                "perintah build/run proyeknya sebagai verifikasi."
+            )
+        elif problems == 0 and not regression:
             parts.append(
                 f"Ringkasan: {checked} file diperiksa, semua bersih, dan tidak ada pemakaian "
                 f"di file lain yang rusak karena perubahan ini. "

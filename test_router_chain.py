@@ -334,3 +334,32 @@ def test_jatah_bersama_dihitung_dan_habis_bersama():
             "429 RESOURCE_EXHAUSTED quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier"))
         assert router._blocked_reason(b, 0.0), "saudara jatah bersama harus ikut ditutup"
         assert router._blocked_reason(lain, 0.0) is None
+
+
+def test_tingkat_terkunci_yang_dilepas_menyebut_alasannya():
+    """
+    Uji bidding 24 Okt 2026: north-mini-code mencapai batas lokal 50 request/hari di
+    tengah giliran dan router pindah tanpa alasan apa pun di layar.
+    """
+    import tempfile
+    from core.model_router import Candidate, QuotaLedger, RouterProvider
+
+    class Stub:
+        def chat_stream(self, **_):
+            yield {"type": "content", "delta": "ok"}
+
+    def cand(name, rpd):
+        return Candidate(name=name, label=name, model=name, build=lambda: Stub(),
+                         rpd=rpd, tz="UTC")
+
+    events = []
+    with tempfile.TemporaryDirectory() as tmp:
+        terkunci, cadangan = cand("code", 1), cand("cadangan", 0)
+        router = RouterProvider([terkunci, cadangan],
+                                ledger=QuotaLedger(os.path.join(tmp, "q.json")),
+                                on_event=lambda kind, msg: events.append((kind, msg)))
+        list(router.chat_stream(messages=[], model=""))
+        assert router.active is terkunci
+        list(router.chat_stream(messages=[], model=""))
+    assert router.active is cadangan
+    assert ("warn", "code dilepas: batas 1 request/hari tercapai") in events

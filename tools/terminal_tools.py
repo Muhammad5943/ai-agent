@@ -6,10 +6,25 @@ import subprocess
 from tools.base import BaseTool, truncate_output
 from tools.diagnostics import summarize
 
+SIGPIPE_EXIT = 141
+
 # Pola perintah yang berpotensi merusak / tidak bisa dibatalkan.
 # Dipakai oleh layer permission di CLI untuk minta konfirmasi user.
+# `rm` hanya dikenali di posisi perintah (awal, setelah ; & | ( atau kutip, atau setelah
+# sudo/xargs/...), sehingga `git rm` — yang masih bisa dipulihkan dari index — dan kata
+# yang kebetulan berakhiran "rm" tidak ikut.
+_CMD_POS = r"(?:^|[;&|(`'\"]\s*|\b(?:sudo|xargs|nohup|time|exec|command)\s+)"
+
 DANGEROUS_PATTERNS: list[tuple[str, str]] = [
-    (r"\brm\s+(-[a-zA-Z]*\s+)*-?[a-zA-Z]*[rf]", "menghapus file/direktori secara rekursif atau paksa"),
+    # Flag harus benar-benar flag (token berawalan '-'). Pola lama `-?[a-zA-Z]*[rf]`
+    # menganggap `rm buffer.txt` paksa (kata "buf" berakhir 'f') tetapi meloloskan
+    # `rm notes.txt` sama sekali.
+    (_CMD_POS + r"rm\s+(?:\S+\s+)*?(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--recursive|--force)(?:\s|$)",
+     "menghapus file/direktori secara rekursif atau paksa"),
+    # `rm` tanpa flag sama permanennya untuk file yang belum di-commit. Tanpa pola ini,
+    # model yang ditolak saat `rm -f x` cukup mengulang `rm x` dan lolos di mode auto
+    # (uji bidding 24 Okt 2026).
+    (_CMD_POS + r"(?:rm|unlink|shred)\s+\S", "menghapus file secara permanen"),
     (r"\bsudo\b", "menjalankan perintah sebagai root"),
     (r"\bmkfs(\.|\s)", "memformat filesystem"),
     (r"\bdd\s+if=", "menulis langsung ke device/disk"),
@@ -49,6 +64,7 @@ def classify_command(command: str) -> str | None:
 # "membuka izin file sepenuhnya" (chmod 777) dan "membunuh proses secara paksa" (kill -9).
 HARD_STOP_REASONS: set[str] = {
     "menghapus file/direktori secara rekursif atau paksa",
+    "menghapus file secara permanen",
     "menjalankan perintah sebagai root",
     "memformat filesystem",
     "menulis langsung ke device/disk",
@@ -135,8 +151,12 @@ class RunTerminalCommandTool(BaseTool):
         try:
             workspace_abs = os.path.abspath(os.path.expanduser(workspace_path))
             executable = shutil.which("bash")
+            # pipefail: `bun test | head -50` dulu melaporkan Exit Code 0 walau test-nya
+            # gagal — status yang dilihat model adalah milik `head`. Model lalu mengira
+            # perintahnya sukses dan mengulang-ulang tanpa memahami kenapa hasilnya aneh.
+            script = f"set -o pipefail\n{command}" if executable else command
             result = subprocess.run(
-                command,
+                script,
                 shell=True,
                 cwd=workspace_abs,
                 stdout=subprocess.PIPE,
@@ -160,12 +180,19 @@ class RunTerminalCommandTool(BaseTool):
 
         # Ringkasan dihitung dari output UTUH, sebelum truncate_output membuang bagian
         # tengahnya — error yang jatuh di bagian terpotong tetap tercantum di sini.
-        summary = summarize(f"{stdout}\n{stderr}", workspace_abs) if result.returncode != 0 else ""
+        summary = (summarize(f"{stdout}\n{stderr}", workspace_abs)
+                   if result.returncode not in (0, SIGPIPE_EXIT) else "")
         # Dengan ringkasan di depan, output mentah tinggal rujukan detail; memotongnya
         # lebih pendek menghemat context tanpa kehilangan daftar error.
         out_limit, err_limit = (6000, 6000) if summary else (20000, 10000)
 
         parts = [f"Exit Code: {result.returncode}"]
+        if result.returncode == SIGPIPE_EXIT and "|" in command:
+            parts.append(
+                "(141 = SIGPIPE: perintah di hilir pipe — mis. head — berhenti membaca lebih "
+                "dulu. Ini BUKAN tanda perintah utamanya gagal; jalankan tanpa pipe bila "
+                "butuh exit code-nya.)"
+            )
         if summary:
             parts.append(f"\n{summary}")
         if stdout:
@@ -174,7 +201,7 @@ class RunTerminalCommandTool(BaseTool):
             parts.append(f"\n--- stderr ---\n{truncate_output(stderr, limit=err_limit)}")
         if not stdout and not stderr:
             parts.append("\n(tidak ada output)")
-        if result.returncode != 0 and not summary:
+        if result.returncode not in (0, SIGPIPE_EXIT) and not summary:
             parts.append(
                 "\n\n[Perintah gagal. Analisis pesan error di atas, perbaiki penyebabnya, lalu jalankan ulang.]"
             )

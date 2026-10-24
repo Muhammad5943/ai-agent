@@ -22,8 +22,23 @@ PYTHON_EXT = {".py", ".pyi"}
 JSON_EXT = {".json"}
 YAML_EXT = {".yml", ".yaml"}
 NODE_EXT = {".js", ".mjs", ".cjs"}
+# TypeScript/JSX diperiksa lewat transpiler Bun (`bun build --no-bundle`): hanya sintaks,
+# tanpa resolusi import dan tanpa type check — cepat dan tidak berisik di proyek yang
+# tsc-nya sudah penuh error lama. Tanpa ini file .ts dilewati diam-diam dan code_check
+# melaporkan "semua bersih" untuk proyek Bun yang tidak satu file pun diperiksa.
+TS_EXT = {".ts", ".tsx", ".mts", ".cts", ".jsx"}
 
-CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT
+CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT
+
+
+def checker_available(ext: str) -> bool:
+    """Apakah ada alat untuk memeriksa ekstensi ini di mesin sekarang."""
+    ext = ext.lower()
+    if ext in NODE_EXT:
+        return shutil.which("node") is not None
+    if ext in TS_EXT:
+        return shutil.which("bun") is not None
+    return ext in CHECKABLE_EXT
 
 
 def _context_lines(source: str, lineno: int, col: int | None, radius: int = 2) -> str:
@@ -107,6 +122,23 @@ def node_syntax_error(abs_path: str) -> str | None:
     return err[:1500] or "node --check gagal tanpa pesan."
 
 
+def ts_syntax_error(abs_path: str) -> str | None:
+    """Cek sintaks TypeScript/JSX lewat transpiler Bun bila bun tersedia."""
+    if not shutil.which("bun"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["bun", "build", "--no-bundle", abs_path],
+            capture_output=True, text=True, timeout=20,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode == 0:
+        return None
+    err = (proc.stderr or proc.stdout).strip()
+    return err[:1500] or "bun build --no-bundle gagal tanpa pesan."
+
+
 def check_file(abs_path: str, source: str | None = None) -> str | None:
     """
     Memeriksa sintaks satu file berdasarkan ekstensinya.
@@ -119,6 +151,8 @@ def check_file(abs_path: str, source: str | None = None) -> str | None:
 
     if ext in NODE_EXT:
         return node_syntax_error(abs_path)
+    if ext in TS_EXT:
+        return ts_syntax_error(abs_path)
 
     if source is None:
         try:

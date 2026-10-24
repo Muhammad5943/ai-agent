@@ -512,11 +512,15 @@ class RouterProvider(LLMProvider):
         for cand in self._order():
             now = time.time()
             reason = self._blocked_reason(cand, now)
+            if not reason and not self._throttle(cand, time.time()):
+                reason = "limit per-menit"
             if reason:
                 attempted.append(f"{cand.label} ({reason})")
-                continue
-            if not self._throttle(cand, time.time()):
-                attempted.append(f"{cand.label} (limit per-menit)")
+                # Tingkat yang dikunci giliran ini terpaksa dilepas (mis. batas harian
+                # lokal tercapai). Tanpa alasan ini, "↪ pindah ke" berikutnya terlihat
+                # seperti router melanggar kunci per giliran tanpa sebab.
+                if cand.name == self._sticky:
+                    self._emit("warn", f"{cand.label} dilepas: {reason}")
                 continue
 
             # Hanya diumumkan saat tingkatnya benar-benar berpindah dari pemakaian

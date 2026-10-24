@@ -13,8 +13,10 @@ tidak perlu langkah manual sama sekali.
 """
 
 import functools
+import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -71,7 +73,59 @@ def _has_root_test_files(workspace: str) -> bool:
     )
 
 
+def _dir_has_py_tests(path: str) -> bool:
+    """Direktori tests/ hanya tanda proyek pytest kalau memang berisi file .py."""
+    for _root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", "__pycache__", ".git")]
+        if any(name.endswith(".py") for name in files):
+            return True
+    return False
+
+
+_JS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def _js_test_command(workspace: str, scope: str) -> Optional[List[str]]:
+    """
+    Perintah test untuk proyek JS/TS, atau None bila bukan proyek JS.
+
+    Bun dikenali dari lockfile-nya atau dari script "test" yang memanggil bun. Tanpa ini
+    proyek Bun dengan folder tests/ dijalankan dengan pytest — "no tests ran" — dan
+    model yang bingung mulai menebak-nebak perintah sendiri.
+    """
+    pkg_path = os.path.join(workspace, "package.json")
+    if not os.path.exists(pkg_path):
+        return None
+    try:
+        with open(pkg_path, encoding="utf-8") as fh:
+            scripts = (json.load(fh) or {}).get("scripts") or {}
+    except (OSError, ValueError, AttributeError):
+        scripts = {}
+    test_script = str(scripts.get("test") or "").strip()
+    arg = f" {shlex.quote(scope)}" if scope else ""
+    uses_bun = test_script.startswith("bun ") or any(
+        os.path.exists(os.path.join(workspace, lock)) for lock in ("bun.lock", "bun.lockb"))
+    if uses_bun:
+        # `bun test <scope>` langsung, bukan `bun run test`: script bisa saja berisi
+        # opsi yang bentrok dengan argumen path.
+        return ["bash", "-lc", f"bun test{arg}"]
+    if test_script:
+        return ["bash", "-lc", f"npm test --silent{' --' + arg if arg else ''}"]
+    return None
+
+
 DEFAULT_TIMEOUT = 300
+
+# Berlaku untuk SEMUA runner. Dulu hanya kegagalan pytest yang membawanya, sehingga di
+# proyek Bun model bebas "memperbaiki" kegagalan dengan melonggarkan aturan bisnis
+# (`<` jadi `<=`) dan mengganti angka di test sampai lulus.
+FAILURE_GUIDANCE = (
+    "Perbaiki PENYEBABNYA di kode yang diuji. JANGAN melemahkan atau menghapus test "
+    "supaya lulus — kalau memang test-nya yang salah, katakan itu ke user lebih dulu. "
+    "Bila kode sudah memakai rumus yang benar tetapi angkanya tetap beda dari harapan "
+    "test, JANGAN menambahkan konstanta koreksi/offset agar cocok: biarkan test itu "
+    "gagal dan laporkan nilai harapan vs nilai yang benar beserta perhitungannya."
+)
 
 _LIB_MARKERS = ("site-packages", "dist-packages", "/usr/lib/python", "\\lib\\",
                 "/pytest/", "_pytest")
@@ -230,7 +284,12 @@ class RunTestsTool(BaseTool):
         }
 
     def preview(self, workspace_path: str, **kwargs) -> str:
-        return kwargs.get("command") or f"pytest {kwargs.get('scope', '')}".strip()
+        custom = str(kwargs.get("command") or "").strip()
+        scope = str(kwargs.get("scope") or "").strip()
+        cmd = self._build_command(workspace_path, scope, custom)
+        if not cmd:
+            return custom or f"pytest {scope}".strip()
+        return cmd[2] if cmd[:2] == ["bash", "-lc"] else " ".join(["pytest", *cmd[6:]])
 
     # ------------------------------------------------------------ runner
 
@@ -245,18 +304,23 @@ class RunTestsTool(BaseTool):
                 return [py, "-m", "pytest", "-q", "--no-header", "--tb=short"]
         if custom:
             return ["bash", "-lc", custom]
+        python_scope = scope.endswith(".py") or "::" in scope
+        js = _js_test_command(workspace, scope)
+        if js and not python_scope:
+            return js
         has_pytest = any(
             os.path.exists(os.path.join(workspace, name))
-            for name in ("pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini", "tests", "test")
+            for name in ("pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini")
+        ) or any(
+            _dir_has_py_tests(os.path.join(workspace, name)) for name in ("tests", "test")
         ) or _has_root_test_files(workspace)
-        py = python_bin(workspace)
-        if has_pytest or scope.endswith(".py") or "::" in scope:
-            cmd = [py, "-m", "pytest", "-q", "--no-header", "--tb=short"]
+        if has_pytest or python_scope:
+            cmd = [python_bin(workspace), "-m", "pytest", "-q", "--no-header", "--tb=short"]
             if scope:
                 cmd.append(scope)
             return cmd
-        if os.path.exists(os.path.join(workspace, "package.json")):
-            return ["bash", "-lc", "npm test --silent"]
+        if scope.endswith(_JS_EXTS):
+            return ["bash", "-lc", f"bun test {shlex.quote(scope)}"]
         if os.path.exists(os.path.join(workspace, "go.mod")):
             return ["bash", "-lc", "go test ./..."]
         return None
@@ -288,9 +352,12 @@ class RunTestsTool(BaseTool):
 
         if cmd[1:3] != ["-m", "pytest"]:
             status = "LULUS" if proc.returncode == 0 else f"GAGAL (exit {proc.returncode})"
+            # Petunjuk ditaruh SEBELUM output mentah: truncate_output memotong ekor, dan
+            # output bun/jest yang panjang akan ikut membuang petunjuk di belakangnya.
+            guidance = "" if proc.returncode == 0 else FAILURE_GUIDANCE + "\n\n"
             return truncate_output(
                 f"=== Hasil test: {status} ({elapsed:.1f} detik) ===\n"
-                f"Perintah: {' '.join(cmd)}\n\n{output.strip()}",
+                f"Perintah: {' '.join(cmd)}\n\n{guidance}{output.strip()}",
                 limit=8000,
             )
 
@@ -318,11 +385,5 @@ class RunTestsTool(BaseTool):
             lines.append("Kegagalan tidak bisa diurai dari keluaran pytest. Potongan mentah:")
             lines.append(output.strip()[-2000:])
 
-        lines.append(
-            "Perbaiki PENYEBABNYA di kode yang diuji. JANGAN melemahkan atau menghapus test "
-            "supaya lulus — kalau memang test-nya yang salah, katakan itu ke user lebih dulu. "
-            "Bila kode sudah memakai rumus yang benar tetapi angkanya tetap beda dari harapan "
-            "test, JANGAN menambahkan konstanta koreksi/offset agar cocok: biarkan test itu "
-            "gagal dan laporkan nilai harapan vs nilai yang benar beserta perhitungannya."
-        )
+        lines.append(FAILURE_GUIDANCE)
         return truncate_output("\n".join(lines), limit=10000)

@@ -717,6 +717,24 @@ def test_bash_star_dan_symlink_ke_startup_shell():
         shutil.rmtree(ws)
 
 
+def test_rm_tanpa_flag_juga_tanpa_undo():
+    """
+    Uji bidding 24 Okt 2026: `rm -f x` ditolak user, model langsung mengulang `rm x`
+    dan mode auto meloloskannya — pola lama hanya mengenali flag -r/-f.
+    """
+    for cmd in ("rm tests/repro.test.ts", "cd src && rm a.ts", "unlink a.ts"):
+        assert d("auto", "run_terminal_command", {"command": cmd}) == K, cmd
+        assert d("bypass", "run_terminal_command", {"command": cmd}) == A, cmd
+    # Bukan penghapusan permanen: index git masih menyimpan isinya.
+    for cmd in ("git rm --cached a.ts", "echo confirm", "grep -rf pola.txt src"):
+        assert d("auto", "run_terminal_command", {"command": cmd}) == A, cmd
+    # Pola lama menganggap "buf" pada buffer.txt sebagai flag -f.
+    from tools.terminal_tools import classify_command
+    assert classify_command("rm buffer.txt") == "menghapus file secara permanen"
+    assert classify_command("rm -R build") == "menghapus file/direktori secara rekursif atau paksa"
+    print("  ✓ rm tanpa flag ditahan di auto, git rm dan teks biasa lolos")
+
+
 TESTS = [
     test_konfigurasi_claude_terlarang_di_semua_mode,
     test_startup_shell_dan_sistem_terlarang_di_semua_mode,
@@ -727,6 +745,7 @@ TESTS = [
     test_selalu_izinkan_tidak_menembus_plan,
     test_plan_mode_tetap_boleh_membaca,
     test_hard_stop_vs_auto,
+    test_rm_tanpa_flag_juga_tanpa_undo,
     test_hard_stop_reasons_masih_valid,
     test_read_only_konsisten_dengan_mutates,
     test_tool_tak_dikenal_default_aman,
