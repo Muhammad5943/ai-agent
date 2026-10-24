@@ -113,7 +113,7 @@ class ViewImageTool(BaseTool):
         except OSError as e:
             return f"Error: gagal membaca gambar: {e}"
 
-        description = vision.describe_images(
+        description = vision.describe_b64_images(
             [b64], question=question,
             model=_settings["model"], base_url=_settings["base_url"],
         )

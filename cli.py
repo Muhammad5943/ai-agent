@@ -20,6 +20,10 @@ try:
     # terminal mengirim \e[Z untuk Shift+Tab, dan libedit (bawaan macOS) memakai
     # sintaks lain. Jalan utamanya tetap /mode next dan /m next.
     readline.parse_and_bind(r'"\e[Z": "/mode next\n"')
+    # Ctrl+V tanpa prompt_toolkit: readline tidak bisa memanggil Python saat tombol
+    # ditekan, jadi yang disisipkan hanya penanda; gambarnya diambil saat Enter
+    # (core/line_input.py). Dengan prompt_toolkit ikatan ini tidak dipakai.
+    readline.parse_and_bind(r'"\C-v": "[Gambar] "')
     readline.parse_and_bind("tab: complete")
     # Delimiter bawaan readline memuat '@' dan '/', sehingga completer tidak pernah
     # melihat awalan '@src/ap' utuh. Hanya spasi & kutip yang memisahkan kata.
@@ -31,6 +35,7 @@ from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, bu
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
 from core.openai_provider import window_for_model
+from core.line_input import ImageLineInput
 from core.mentions import expand_mentions, make_completer, slash_menu
 from core.permissions import (
     DEFAULT_MODE,
@@ -224,6 +229,24 @@ def get_clipboard_image_bytes(timeout_seconds: int = 3) -> bytes:
     )
 
 
+def get_clipboard_text(timeout_seconds: int = 2) -> str:
+    """Teks clipboard (untuk Ctrl+V saat isinya bukan gambar), atau "" bila tidak ada."""
+    for cmd in (["wl-paste", "--no-newline", "--type", "text/plain"],
+                ["xclip", "-selection", "clipboard", "-o"],
+                ["xsel", "-b", "-o"],
+                ["pbpaste"]):
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=timeout_seconds)
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+        if p.returncode == 0 and p.stdout:
+            return p.stdout.decode("utf-8", errors="replace")
+    return ""
+
+
 def save_pasted_image(data: bytes) -> str:
     """Menyimpan gambar clipboard ke disk agar bisa dirujuk ulang oleh tool view_image."""
     os.makedirs(IMAGE_DIR, exist_ok=True)
@@ -232,7 +255,9 @@ def save_pasted_image(data: bytes) -> str:
         ext = ".jpg"
     elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         ext = ".webp"
-    path = os.path.join(IMAGE_DIR, f"paste-{datetime.now().strftime('%Y%m%d-%H%M%S')}{ext}")
+    # Mikrodetik ikut di nama: dua screenshot yang ditempel dalam detik yang sama
+    # (Ctrl+V dua kali) dulu saling menimpa.
+    path = os.path.join(IMAGE_DIR, f"paste-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}{ext}")
     with open(path, "wb") as f:
         f.write(data)
     return path
@@ -422,7 +447,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   /compact     Ringkas sesi panjang   /context  Pemakaian context window
-  /paste       Tempel gambar clpboard /img <path>   Kirim file gambar
+  /paste       Tempel gambar (Ctrl+V) /img <path>   Kirim file gambar
   /mode        Mode izin & cara ganti /m next   Siklus mode berikutnya
   /            Menu singkat semua perintah (Tab melengkapi nama perintah)
   exit, quit   Keluar
@@ -484,6 +509,9 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   front matter [dim]name / description / triggers[/dim].
 
 [bold]Gambar (untuk debugging dari screenshot)[/bold]
+  [bold]Ctrl+V[/bold]                     Tempel screenshot dari clipboard ke baris input —
+                             muncul [dim]\[Gambar #1][/dim]; bisa beberapa kali, lalu ketik
+                             pertanyaan dan Enter. Alt+V bila terminal memakai Ctrl+V.
   /paste \[instruksi]        Ambil gambar dari clipboard lalu analisis
   /img <path> \[instruksi]   Analisis file gambar
   Tulis/drag path gambar di kalimat biasa juga otomatis terdeteksi, mis.
@@ -1043,18 +1071,28 @@ def main():
     skill_state: dict = {"forced": set()}
 
     # --- kemampuan melihat gambar ---
-    # Di mode auto, kandidat cloud yang di depan semuanya bisa melihat gambar; yang
-    # perlu dijaga hanya kasus turun ke model Ollama yang buta gambar, dan itu sudah
-    # ditangani lewat model vision terpisah.
-    is_ollama = args.provider == "ollama"
-    ollama_main = active_model() if (is_ollama or (router and active_is_local())) else None
-    model_sees_images = (
-        vision.supports_vision(ollama_main, OLLAMA_BASE_URL) if ollama_main else True
-    )
-    vision_model = args.vision_model or os.getenv("AJBOT_VISION_MODEL")
-    if not vision_model and not model_sees_images:
-        vision_model = vision.pick_vision_model(OLLAMA_BASE_URL)
-    image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_model)
+    # Dicek per pesan, bukan sekali di awal: di mode auto model aktif berpindah antar
+    # provider. Dulu semua model cloud dianggap bisa melihat gambar, padahal nemotron,
+    # gpt-oss, glm, dan model teks lain tidak — NIM menjawab gambar mentah dengan HTTP
+    # 500. Model yang buta gambar menerima deskripsi dari model vision lokal.
+    def model_sees_images() -> bool:
+        if active_is_local():
+            return vision.supports_vision(active_model(), OLLAMA_BASE_URL)
+        return vision.cloud_model_sees_images(active_model())
+
+    vision_pick = {"model": args.vision_model or os.getenv("AJBOT_VISION_MODEL"), "tried": False}
+
+    def blind_vision_model() -> str | None:
+        """Model vision Ollama untuk model utama yang buta gambar; dicari sekali saja."""
+        if not vision_pick["model"] and not vision_pick["tried"]:
+            vision_pick["tried"] = True
+            vision_pick["model"] = vision.pick_vision_model(OLLAMA_BASE_URL)
+            image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_pick["model"])
+        return vision_pick["model"]
+
+    if not model_sees_images():
+        blind_vision_model()
+    image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_pick["model"])
 
     # --- state UI streaming ---
     active_status: list = [None]
@@ -1759,7 +1797,7 @@ def main():
         )
         listing = "\n".join(f"- {p}" for _, p in loaded)
 
-        if model_sees_images:
+        if model_sees_images():
             content = [{"type": "text", "text": (
                 f"{instruction}\n\nFile gambar (sudah terlampir langsung di pesan ini — "
                 f"lihat sendiri, tidak perlu memanggil view_image):\n{listing}"
@@ -1775,6 +1813,7 @@ def main():
             return True
 
         # Jalur fallback: minta model vision mendeskripsikan gambarnya lebih dulu.
+        vision_model = blind_vision_model()
         if not vision_model:
             console.print(
                 f"[red]Model '{active_model()}' tidak bisa melihat gambar dan tidak ada model vision "
@@ -1787,7 +1826,7 @@ def main():
                       f"dianalisis dulu oleh '{vision_model}'...[/dim]")
         start_status(f"👁  {vision_model} membaca gambar...")
         try:
-            described = vision.describe_images(
+            described = vision.describe_b64_images(
                 [b64 for b64, _ in loaded], question=instruction,
                 model=vision_model, base_url=OLLAMA_BASE_URL,
             )
@@ -1816,7 +1855,7 @@ def main():
         console.print(f"[dim]Gambar clipboard disimpan ke {path}[/dim]")
         return attach_images([path], prompt)
 
-    def queue_user_message(text: str) -> bool:
+    def queue_user_message(text: str, images: list[str] | None = None) -> bool:
         """
         Menyiapkan satu pesan user, termasuk gambar.
 
@@ -1828,7 +1867,7 @@ def main():
         head, _, rest = stripped.partition(" ")
         head = head.lower()
 
-        if head in ("/paste", "/paste-image", "/pastepng"):
+        if head in ("/paste", "/paste-image", "/pastepng") and not images:
             return attach_clipboard_image(rest.strip())
 
         if head in ("/img", "/image", "/gambar"):
@@ -1851,6 +1890,8 @@ def main():
             console.print(f"[yellow]@ tidak ditemukan di workspace: {escape(', '.join(missing))}[/yellow]")
 
         paths, leftover = extract_image_paths(text, workspace_path)
+        # Gambar Ctrl+V lebih dulu: penandanya [Gambar #1], #2, ... mengikuti urutan itu.
+        paths = list(images or []) + [p for p in paths if p not in (images or [])]
         if paths:
             return attach_images(paths, leftover)
 
@@ -1871,8 +1912,8 @@ def main():
         return
 
     # ---------------------------------------------------------- interaktif
-    vision_note = "gambar: native" if model_sees_images else (
-        f"gambar: lewat {vision_model}" if vision_model else "gambar: tidak didukung"
+    vision_note = "gambar: native" if model_sees_images() else (
+        f"gambar: lewat {vision_pick['model']}" if vision_pick["model"] else "gambar: tidak didukung"
     )
     if router:
         ready = {r["name"]: r["ready"] for r in router.status_rows()}
@@ -1913,11 +1954,17 @@ def main():
 
     inject_repo_map()
 
+    completer = make_completer(workspace_path, MODE_SHORTCUTS)
     if readline:
         try:
-            readline.set_completer(make_completer(workspace_path, MODE_SHORTCUTS))
+            readline.set_completer(completer)
         except Exception:
             pass
+    reader = ImageLineInput(
+        grab_image=get_clipboard_image_bytes, save_image=save_pasted_image,
+        grab_text=get_clipboard_text, complete=completer,
+        notify=lambda msg: console.print(f"[yellow]{escape(msg)}[/yellow]"),
+    )
 
     while True:
         try:
@@ -1925,9 +1972,13 @@ def main():
             # mengingatkan Anda sedang berjalan tanpa rem, jadi penanda itu pindah ke
             # tempat yang pasti Anda lihat sebelum mengetik permintaan berikutnya.
             aktif = sesi_mode.mode
-            user_input = Prompt.ask(
-                f"\n[bold blue]You[/bold blue] [{aktif.style}]{aktif.label}[/{aktif.style}]"
-            ).strip()
+            with console.capture() as cap:
+                console.print(
+                    f"\n[bold blue]You[/bold blue] [{aktif.style}]{aktif.label}[/{aktif.style}]: ",
+                    end="",
+                )
+            user_input, pasted_images = reader.read(cap.get())
+            user_input = user_input.strip()
         except (KeyboardInterrupt, EOFError):
             console.print("\n[yellow]Sampai jumpa![/yellow]")
             break
@@ -2144,14 +2195,14 @@ def main():
         if low == "/vision":
             console.print(
                 f"[dim]Model utama : {active_model()} "
-                f"({'bisa melihat gambar' if model_sees_images else 'buta gambar'})\n"
-                f"Model vision: {vision_model or '(tidak ada / tidak diperlukan)'}\n"
+                f"({'bisa melihat gambar' if model_sees_images() else 'buta gambar'})\n"
+                f"Model vision: {(blind_vision_model() if not model_sees_images() else vision_pick['model']) or '(tidak ada / tidak diperlukan)'}\n"
                 f"Cara pakai  : /paste \\[instruksi]  •  /img <path> \\[instruksi]  •  "
                 f"tulis path gambar langsung di kalimat[/dim]"
             )
             continue
 
-        if not queue_user_message(user_input):
+        if not queue_user_message(user_input, pasted_images):
             continue
 
         console.print("\n[bold magenta]AJ-Bot[/bold magenta]:")

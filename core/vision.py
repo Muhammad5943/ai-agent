@@ -15,6 +15,7 @@ Dua kebutuhan yang dilayani:
 
 import base64
 import os
+import re
 import logging
 import requests
 from core.config import OLLAMA_BASE_URL
@@ -27,8 +28,11 @@ _logger = logging.getLogger(__name__)
 # Model vision fallback bila model utama tidak bisa melihat gambar
 VISION_MODEL = "gemma2:9b"
 
+# llava (generasi 1.x) sengaja di belakang gemma: diuji 24 Okt 2026 pada screenshot
+# terminal 1920x1080, llava:7b hanya menjawab "layar dengan teks", sedangkan gemma4:e4b
+# mengutip path dan isi teksnya (32 detik di GPU 8 GB).
 VISION_PREFERENCE = (
-    "qwen3-vl", "qwen2.5-vl", "llama3.2-vision", "llava", "gemma4", "gemma3",
+    "qwen3-vl", "qwen2.5-vl", "gemma4", "gemma3", "llama3.2-vision", "llava",
     "minicpm-v", "moondream", "granite3.2-vision",
 )
 
@@ -51,6 +55,23 @@ def supports_vision(model: str, base_url: str = OLLAMA_BASE_URL) -> bool:
     return "vision" in model_capabilities(model, base_url)
 
 
+# Model cloud yang terbukti menerima gambar. Daftar IZIN, bukan larangan: model yang
+# tidak dikenal diperlakukan buta gambar, karena salah menebak ke arah "bisa" berarti
+# gambar mentah dikirim ke model teks — NVIDIA NIM (nemotron) menjawabnya dengan
+# HTTP 500 dan giliran user hilang. Salah menebak ke arah "buta" hanya berarti gambar
+# dibaca dulu oleh model vision lokal.
+_CLOUD_VISION_PATTERNS = (
+    "gemini", "gpt-4o", "gpt-4.1", "gpt-5", "claude", "llama-4", "pixtral", "gemma-3",
+    "gemma3", "gemma-4", "gemma4", "-vl", "vision", "grok-4",
+)
+
+
+def cloud_model_sees_images(model: str) -> bool:
+    name = str(model or "").lower()
+    extra = [p.strip().lower() for p in os.getenv("AJBOT_CLOUD_VISION_MODELS", "").split(",") if p.strip()]
+    return any(p in name for p in (*_CLOUD_VISION_PATTERNS, *extra))
+
+
 def pick_vision_model(base_url: str = OLLAMA_BASE_URL) -> str | None:
     """Model vision terbaik yang benar-benar terpasang di Ollama, atau None."""
     installed: list[tuple[str, int]] = []
@@ -66,14 +87,19 @@ def pick_vision_model(base_url: str = OLLAMA_BASE_URL) -> str | None:
         installed = []
         _logger.warning(f"Unexpected error in vision module check: {e}")
 
-    def rank(item) -> tuple[int, int]:
+    def rank(item) -> tuple[int, float]:
         name, size = item
+        # Dalam satu keluarga, yang TERKECIL (jumlah parameter dari nama) dipilih: model ini
+        # dipakai interaktif, setiap Ctrl+V menunggu jawabannya. Dulu yang terbesar dipilih,
+        # dan di GPU 8 GB itu berarti gemma4:26b. Ukuran file bukan patokan — gemma4:e4b
+        # (9,6 GB, 32 detik) lebih cepat dari gemma4:12b (7,6 GB, 206 detik). Model lain
+        # tetap bisa dipaksa lewat --vision-model / AJBOT_VISION_MODEL.
+        params = re.search(r"[:_-]e?(\d+(?:\.\d+)?)b\b", name.lower())
+        weight = float(params.group(1)) if params else size / 1024 ** 3
         for i, prefix in enumerate(VISION_PREFERENCE):
             if name.startswith(prefix):
-                # Dalam satu keluarga, model yang lebih besar jauh lebih teliti
-                # membaca teks di screenshot — itu kegunaan utama fitur ini.
-                return i, -size
-        return len(VISION_PREFERENCE), -size
+                return i, weight
+        return len(VISION_PREFERENCE), weight
 
     chosen = None
     for name, _ in sorted(installed, key=rank):
@@ -176,6 +202,41 @@ def describe_images(
             results[img_path] = f"Error: {e}"
 
     return results
+
+
+def describe_b64_images(
+    images_b64: list[str],
+    question: str = "",
+    model: str | None = None,
+    base_url: str = OLLAMA_BASE_URL,
+    system: str = _VISION_SYSTEM,
+) -> str:
+    """
+    Deskripsi teks untuk gambar yang sudah di-base64 (hasil load_image), atau "Error: ...".
+
+    Dipakai CLI (gambar tempelan/Ctrl+V untuk model buta gambar) dan tool view_image.
+    Keduanya dulu memanggil describe_images, yang kontraknya path file → dict: base64
+    dianggap "bukan file gambar" dan dict-nya membuat CLI crash di `.startswith`.
+    Semua gambar dikirim dalam SATU permintaan supaya model bisa membandingkannya.
+    """
+    if not images_b64:
+        return "Error: tidak ada gambar."
+    model_name = model or pick_vision_model(base_url)
+    if not model_name:
+        return ("Error: tidak ada model vision di Ollama. Pasang salah satu, mis. "
+                "`ollama pull llava:7b` atau `ollama pull qwen2.5-vl:7b`.")
+    try:
+        response = requests.post(
+            f"{base_url.rstrip('/')}/api/generate",
+            json={"model": model_name, "prompt": question or DEFAULT_QUESTION, "system": system,
+                  "images": images_b64, "stream": False},
+            timeout=300,
+        )
+        response.raise_for_status()
+        text = (response.json().get("response") or "").strip()
+    except Exception as e:
+        return f"Error: model vision '{model_name}' gagal membaca gambar: {e}"
+    return text or f"Error: model vision '{model_name}' tidak memberi jawaban."
 
 
 def image_to_text(
