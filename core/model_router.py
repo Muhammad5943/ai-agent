@@ -740,6 +740,18 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         reasoning=3, latency_s=2.0, quota_per_model=True,
     )
 
+    # OpenRouter gpt-oss-120b: kandidat reasoning/tool-use kuat untuk coding agent.
+    # Jendela konteks 128k dikenali oleh window_for_model("gpt-oss").
+    specs["openrouter_gpt_oss"] = lambda: or_key and _openai_candidate(
+        "openrouter_gpt_oss", "OpenRouter gpt-oss-120b",
+        OR_URL, or_key,
+        os.getenv("AJBOT_OPENROUTER_GPT_OSS_MODEL", "openai/gpt-oss-120b:free"),
+        "OpenRouter",
+        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
+        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=3,
+    )
+
     # CATATAN: dulu ada spec "rafw007" di sini yang menaruh Ollama lokal di posisi
     # KEDUA rantai, di atas seluruh tingkat cloud. Dibuang, karena tiga hal sekaligus:
     #
@@ -1095,7 +1107,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # 'nvidia' (nemotron-3-super) di depan karena jawabannya lengkap dan 3-4x lebih cepat
     # daripada nemotron-3-ultra (20-37 detik lawan 30-134 detik) dengan skor yang sama.
     DEFAULT_CHAIN = (
-        "gemini,gemini_alt,gemini_alt2,gemini_alt3,openrouter_code,openrouter,openrouter_fast,"
+        "gemini,gemini_alt,gemini_alt2,gemini_alt3,openrouter_gpt_oss,openrouter_code,openrouter,openrouter_fast,"
         "nvidia,nvidia_ultra,deepseek,nvidia_lightning,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
