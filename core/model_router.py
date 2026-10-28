@@ -663,7 +663,8 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     """
     Menyusun rantai fallback dari env yang tersedia.
 
-    Urutan bawaan: Gemini → OpenRouter (model :free) → NVIDIA NIM → Ollama lokal.
+    Urutan bawaan: Gemini → NVIDIA NIM DeepSeek V4.1 Flash → Groq gpt-oss-120b
+    → NVIDIA NIM gpt-oss-120b → OpenRouter → NVIDIA NIM → Ollama lokal.
     Provider tanpa API key otomatis dilewati, jadi menaruh satu key baru di .env sudah
     cukup untuk mengaktifkan tingkat tersebut.
 
@@ -740,16 +741,16 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         reasoning=3, latency_s=2.0, quota_per_model=True,
     )
 
-    # OpenRouter gpt-oss-120b: kandidat reasoning/tool-use kuat untuk coding agent.
-    # Jendela konteks 128k dikenali oleh window_for_model("gpt-oss").
-    specs["openrouter_gpt_oss"] = lambda: or_key and _openai_candidate(
-        "openrouter_gpt_oss", "OpenRouter gpt-oss-120b",
-        OR_URL, or_key,
-        os.getenv("AJBOT_OPENROUTER_GPT_OSS_MODEL", "openai/gpt-oss-120b:free"),
-        "OpenRouter",
-        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
-        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
-        reasoning=3,
+    # NVIDIA NIM DeepSeek V4.1 Flash untuk reasoning dan coding agentic.
+    # Diletakkan tepat setelah Gemini 3.5 sesuai preferensi urutan pengguna.
+    specs["nvidia_deepseek_v41"] = lambda: nv_key and _openai_candidate(
+        "nvidia_deepseek_v41", "NVIDIA NIM DeepSeek V4.1 Flash",
+        NIM_URL, nv_key,
+        os.getenv("AJBOT_NVIDIA_DEEPSEEK_V41_MODEL", "deepseek-ai/deepseek-v4.1-flash"),
+        "NVIDIA NIM",
+        _int_env("AJBOT_NVIDIA_DEEPSEEK_V41_RPM", 20),
+        _int_env("AJBOT_NVIDIA_DEEPSEEK_V41_RPD", 0),
+        "UTC", reasoning=3,
     )
 
     # CATATAN: dulu ada spec "rafw007" di sini yang menaruh Ollama lokal di posisi
@@ -849,6 +850,19 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
         reasoning=1, latency_s=1.1,
+    )
+
+    # Groq Free Plan menjalankan gpt-oss-120b dan mendukung function calling.
+    # Batas provider saat ini: 30 RPM, 1.000 RPD, 8.000 TPM, 200.000 TPD.
+    groq_key = os.getenv("GROQ_API_KEY")
+    GROQ_URL = "https://api.groq.com/openai/v1"
+    specs["groq_gptoss"] = lambda: groq_key and _openai_candidate(
+        "groq_gptoss", "Groq gpt-oss-120b",
+        GROQ_URL, groq_key,
+        os.getenv("AJBOT_GROQ_GPT_OSS_MODEL", "openai/gpt-oss-120b"),
+        "Groq",
+        _int_env("AJBOT_GROQ_RPM", 30), _int_env("AJBOT_GROQ_RPD", 1000),
+        "UTC", reasoning=3,
     )
 
     gh_key = os.getenv("GITHUB_MODELS_TOKEN") or os.getenv("GITHUB_TOKEN")
@@ -1086,9 +1100,9 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     #    tetap berguna untuk membaca file. Mereka hanya diturunkan reasoning-nya supaya
     #    `for_role` tidak pernah menyerahkan tugas menyimpulkan kepada mereka.
     #
-    # 2. Kuota yang TERISI ULANG SETIAP HARI (Gemini, OpenRouter) di atas kredit NVIDIA
-    #    NIM yang jumlahnya tetap. Membakar kredit NIM lebih dulu berarti kehilangannya
-    #    selamanya, sementara kuota harian yang tidak terpakai hangus percuma.
+    # 2. Groq dan OpenRouter memakai kuota gratis yang terisi ulang; keduanya berada
+    #    sebelum tingkat NIM biasa. DeepSeek V4.1 Flash dimajukan tepat setelah Gemini,
+    #    sedangkan gpt-oss-120b NIM diletakkan setelah Groq sesuai preferensi pengguna.
     #
     # Yang DIKELUARKAN dari urutan bawaan, dan alasannya (spec-nya tetap ada supaya bisa
     # dipanggil lagi lewat AJBOT_CHAIN begitu hidup kembali):
@@ -1100,15 +1114,18 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # 'deepseek' tetap ada di urutan supaya key DeepSeek resmi (berbayar) langsung
     # terpakai begitu dipasang; tanpa key itu spec-nya mengembalikan None dan dilewati.
     #
-    # Revisi 13 Oktober 2026 — empat tingkat lagi keluar dari urutan bawaan karena mati:
-    #   nvidia_gptoss, nvidia_stepfun, nvidia_minimax — ketiganya membalas 410 Gone
+    # Revisi 13 Oktober 2026 — tiga tingkat lagi keluar dari urutan bawaan karena mati:
+    #   nvidia_stepfun, nvidia_minimax — keduanya membalas 410 Gone
     #   openrouter_minimax — 'minimax/minimax-m3:free' sudah hilang dari GET /v1/models
+    # Revisi 28 Oktober 2026 — nvidia_gptoss diaktifkan lagi lewat endpoint API trial
+    # NVIDIA NIM openai/gpt-oss-120b; model ini sebelumnya gagal lewat :free OpenRouter.
     # Urutan NIM disusun ulang dari pengukuran hari itu (batas output 16.000 token):
     # 'nvidia' (nemotron-3-super) di depan karena jawabannya lengkap dan 3-4x lebih cepat
     # daripada nemotron-3-ultra (20-37 detik lawan 30-134 detik) dengan skor yang sama.
     DEFAULT_CHAIN = (
-        "gemini,gemini_alt,gemini_alt2,gemini_alt3,openrouter_gpt_oss,openrouter_code,openrouter,openrouter_fast,"
-        "nvidia,nvidia_ultra,deepseek,nvidia_lightning,ollama"
+        "gemini,gemini_alt,gemini_alt2,gemini_alt3,nvidia_deepseek_v41,groq_gptoss,nvidia_gptoss,"
+        "openrouter_code,openrouter,openrouter_fast,nvidia,nvidia_ultra,deepseek,"
+        "nvidia_lightning,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
     # baik kosong ('AJBOT_CHAIN='), berisi spasi, atau hanya pemisah (',,'). os.getenv

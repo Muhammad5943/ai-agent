@@ -422,7 +422,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
 
 [bold]Opsi[/bold]
   -w, --workspace PATH   Direktori kerja (default: direktori sekarang)
-  -p, --provider NAME    auto | ollama | openrouter | nvidia (default: auto)
+  -p, --provider NAME    auto | ollama | openrouter | groq | nvidia (default: auto)
                          auto = pakai model cloud gratis dulu, turun ke Ollama
                          lokal saat kuotanya habis, naik lagi setelah reset harian
   -m, --model NAME       Nama model (di mode auto: model Ollama-nya saja)
@@ -869,7 +869,7 @@ def parse_args():
                         help="Prompt sekali jalan. Kosongkan untuk mode interaktif.")
     parser.add_argument("-w", "--workspace", default=".")
     parser.add_argument("-p", "--provider",
-                        choices=["auto", "ollama", "openrouter", "nvidia"], default="auto")
+                        choices=["auto", "ollama", "openrouter", "groq", "nvidia"], default="auto")
     parser.add_argument("-m", "--model", default=None)
     parser.add_argument("-t", "--temperature", type=float, default=None)
     parser.add_argument("--vision-model", default=None,
@@ -963,6 +963,16 @@ def build_provider(provider_name: str, model_name: str | None, think: bool = Fal
         model = model_name or "qwen/qwen-2.5-coder-32b-instruct"
         provider = OpenAIProvider(base_url="https://openrouter.ai/api/v1",
                                   api_key=api_key, provider_name="OpenRouter",
+                                  context_window=window_for_model(model))
+        return provider, model
+    if provider_name == "groq":
+        api_key = os.getenv("GROQ_API_KEY")
+        if not api_key:
+            console.print("[red]Error: GROQ_API_KEY belum diset.[/red]")
+            sys.exit(1)
+        model = model_name or "openai/gpt-oss-120b"
+        provider = OpenAIProvider(base_url="https://api.groq.com/openai/v1",
+                                  api_key=api_key, provider_name="Groq",
                                   context_window=window_for_model(model))
         return provider, model
     api_key = os.getenv("NVIDIA_API_KEY")

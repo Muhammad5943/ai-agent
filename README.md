@@ -3,6 +3,7 @@
 Asisten AI coding dengan dukungan:
 - ✅ **Rantai multi-provider** - Model cloud gratis dulu, Ollama lokal saat kuota habis
 - ✅ **Ollama Local** - Model 100% lokal tanpa API key
+- ✅ **Groq** - `openai/gpt-oss-120b` dengan free tier API
 - ✅ **OpenRouter** - Akses model premium & gratis
 - ✅ **NVIDIA NIM** - Model enterprise-grade
 - ✅ **File Attachment** - Upload gambar & file teks
@@ -16,14 +17,14 @@ Asisten AI coding dengan dukungan:
 lokal yang tidak terbatas — dan naik lagi sendiri setelah kuota harian direset.
 
 ```
-Gemini → OpenRouter (:free) → GitHub Models → NVIDIA NIM → DeepSeek → Ollama (lokal)
+Gemini → NVIDIA NIM DeepSeek V4.1 Flash → Groq gpt-oss-120b → NVIDIA NIM → OpenRouter → Ollama (lokal)
 ```
 
 Urutannya bukan selera, melainkan dua aturan:
 
-1. **Kuota yang terisi ulang tiap hari lebih dulu.** Gemini, OpenRouter, dan GitHub
-   direset tiap tengah malam — jatah yang tidak dipakai hangus percuma. Kredit NVIDIA
-   NIM jumlahnya tetap dan tidak pulih sendiri, jadi disimpan untuk belakangan.
+1. **Kuota gratis yang terisi ulang lebih dulu.** Gemini, Groq, dan OpenRouter dipakai
+   sebelum tingkat NVIDIA NIM biasa. DeepSeek V4.1 Flash NIM diprioritaskan setelah Gemini
+   sesuai urutan yang diminta; gpt-oss-120b NIM menjadi cadangan setelah Groq.
 2. **Yang cepat lebih dulu.** Diukur pada prompt uji yang sama:
 
    | Tingkat | Model | Waktu |
@@ -39,9 +40,15 @@ Urutannya bukan selera, melainkan dua aturan:
 ```bash
 aj-bot --quota      # sisa kuota tiap tingkat & kapan reset
 aj-bot -p ollama    # paksa lokal saja (mis. untuk kode klien yang tidak boleh keluar)
+aj-bot -p groq      # paksa Groq gpt-oss-120b
 ```
 
 Tingkat tanpa API key otomatis dilewati; isi key-nya di `.env` untuk mengaktifkan.
+Untuk Groq, tambahkan `GROQ_API_KEY=...`. Endpoint langsungnya
+`https://api.groq.com/openai/v1`, model bawaan `openai/gpt-oss-120b`.
+Free Plan Groq saat ini membatasi model ini ke 30 RPM, 1.000 permintaan/hari,
+8.000 token/menit, dan 200.000 token/hari; respons 429 akan membuat router turun
+ke kandidat berikutnya.
 
 Dua catatan tentang isi rantai:
 

@@ -20,7 +20,8 @@ from core.openai_provider import window_for_model  # noqa: E402
 # Key dikosongkan, bukan dihapus: core/config.py memanggil load_dotenv() saat import
 # dan selalu menemukan .env di direktori aplikasi, apa pun cwd-nya — jadi menghapus
 # variabelnya tidak cukup. String kosong bersifat falsy, dan itu yang dibaca build_chain.
-_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "NVIDIA_API_KEY",
+_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY",
+         "NVIDIA_API_KEY",
          "GITHUB_MODELS_TOKEN", "GITHUB_TOKEN", "DEEPSEEK_API_KEY",
          "AJBOT_DEEPSEEK_NIM_MODEL", "AJBOT_CHAIN")
 _ASLI = {k: os.getenv(k) for k in _KEYS}
@@ -66,7 +67,8 @@ def test_tingkat_tanpa_key_dilewati():
     assert chain_with(OPENROUTER_API_KEY="x") == [
         "openrouter_code", "openrouter", "openrouter_fast", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
-        "nvidia", "nvidia_ultra", "nvidia_lightning", "ollama"]
+        "nvidia_deepseek_v41", "nvidia_gptoss", "nvidia", "nvidia_ultra",
+        "nvidia_lightning", "ollama"]
     assert chain_with(GEMINI_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"]
     assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"], "alias GOOGLE_API_KEY"
     # GitHub Models dan nvidia_glm sama-sama membalas 410 dan sudah dikeluarkan dari
@@ -122,17 +124,20 @@ def test_tingkat_lokal_tidak_pernah_mendahului_cloud():
 def test_kuota_harian_sebelum_kredit_tetap():
     """
     Urutan bawaan mendahulukan kuota yang TERISI ULANG SETIAP HARI (Gemini, OpenRouter,
-    GitHub) di atas kredit NVIDIA NIM yang jumlahnya tetap. Membakar kredit NIM lebih
-    dulu berarti kehilangan tingkat itu selamanya, sementara kuota harian yang tidak
-    terpakai hangus percuma.
+    GitHub) di atas tingkat kredit NVIDIA NIM biasa. DeepSeek V4.1 Flash dan gpt-oss-120b
+    menjadi pengecualian atas preferensi pengguna.
     """
     rantai = chain_with(GEMINI_API_KEY="x", OPENROUTER_API_KEY="x",
                         NVIDIA_API_KEY="x")
     harian = [i for i, n in enumerate(rantai)
               if n.startswith(("gemini", "openrouter", "github"))]
-    kredit = [i for i, n in enumerate(rantai) if n.startswith(("nvidia", "deepseek"))]
+    kredit = [i for i, n in enumerate(rantai)
+              if n.startswith(("nvidia", "deepseek"))
+              and n not in ("nvidia_deepseek_v41", "nvidia_gptoss")]
     assert harian and kredit
     assert max(harian) < min(kredit), f"kredit NIM mendahului kuota harian: {rantai}"
+    assert rantai.index("nvidia_deepseek_v41") == rantai.index("gemini_alt3") + 1
+    assert rantai.index("nvidia_gptoss") == rantai.index("nvidia_deepseek_v41") + 1
     assert rantai.index("openrouter_code") < rantai.index("openrouter_fast"), (
         "model KODE harus di depan model tercepat — selisih 2,4 detik tidak sebanding "
         "dengan selisih kualitas patch"

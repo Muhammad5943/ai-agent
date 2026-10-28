@@ -14,7 +14,7 @@ def render_sidebar(ollama_provider) -> dict:
         
         provider = st.selectbox(
             "Pilih Provider API",
-            ["Ollama Local", "OpenRouter", "NVIDIA NIM"],
+            ["Ollama Local", "OpenRouter", "Groq", "NVIDIA NIM"],
             index=0,
             help="Pilih Ollama Local untuk model di laptop Anda tanpa API key"
         )
@@ -54,7 +54,15 @@ def render_sidebar(ollama_provider) -> dict:
             selected_model = st.selectbox("Pilih Model AI", OPENROUTER_MODELS)
             custom_model = st.text_input("Atau gunakan model kustom")
             config["model_name"] = custom_model if custom_model else selected_model
-            
+
+        elif provider == "Groq":
+            config["api_base"] = "https://api.groq.com/openai/v1"
+            default_key = os.getenv("GROQ_API_KEY", "")
+            config["api_key"] = st.text_input("API Key Groq", value=default_key, type="password")
+            selected_model = st.selectbox("Pilih Model Groq", ["openai/gpt-oss-120b"])
+            custom_model = st.text_input("Atau gunakan model kustom")
+            config["model_name"] = custom_model if custom_model else selected_model
+
         else:  # NVIDIA NIM
             config["api_base"] = "https://integrate.api.nvidia.com/v1"
             default_key = os.getenv("NVIDIA_API_KEY", "")

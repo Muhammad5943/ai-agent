@@ -21,7 +21,7 @@ apply_styling()
 
 # 3. Render Header
 st.markdown("<h1>Aj Bot Agent</h1>", unsafe_allow_html=True)
-st.markdown("<p style='color: #9ca3af; font-size: 1.1rem;'>AI Agent lokal bertenaga OpenRouter / NVIDIA NIM / Ollama dengan dukungan eksekusi tools & file attachment.</p>", unsafe_allow_html=True)
+st.markdown("<p style='color: #9ca3af; font-size: 1.1rem;'>AI Agent lokal bertenaga Groq / OpenRouter / NVIDIA NIM / Ollama dengan dukungan eksekusi tools & file attachment.</p>", unsafe_allow_html=True)
 
 # 4. Initialize session state
 init_session_state()
@@ -164,4 +164,4 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
 
 # Footer
 st.markdown("---")
-st.caption("🚀 Aj Bot Agent | Ollama Local • OpenRouter • NVIDIA NIM")
+st.caption("🚀 Aj Bot Agent | Ollama Local • Groq • OpenRouter • NVIDIA NIM")
