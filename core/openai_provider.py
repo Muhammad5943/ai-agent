@@ -15,7 +15,10 @@ GEMINI_DUMMY_SIGNATURE = "skip_thought_signature_validator"
 # Batas tunggu per-baca (bukan total): pada stream, jeda antar-chunk. Tanpa batas, SDK
 # memakai 600 detik dan mengulang 2x — satu request macet menahan agent 10–30 menit
 # sebelum router sempat turun ke tingkat berikutnya.
-HTTP_READ_TIMEOUT_S = float(os.getenv("AJBOT_HTTP_TIMEOUT", "180"))
+# NIM reasoning dapat diam lama sebelum stream menghasilkan token pertama.
+# Timeout harus cukup panjang untuk reasoning, tetapi koneksi yang benar-benar mati
+# tetap dibatasi AJBOT_HTTP_TIMEOUT (bawaan 300 detik).
+HTTP_READ_TIMEOUT_S = float(os.getenv("AJBOT_HTTP_TIMEOUT", "300"))
 HTTP_CONNECT_TIMEOUT_S = 15.0
 
 # Penanda error yang benar-benar berarti "model ini tidak mendukung tools/gambar".
@@ -42,6 +45,13 @@ def _extra_content_of(obj) -> dict | None:
     extra = getattr(obj, "model_extra", None) or {}
     value = extra.get("extra_content")
     return value if isinstance(value, dict) else None
+
+def glm_request_extra(model: str) -> dict:
+    """Parameter khusus GLM untuk menghasilkan jawaban coding lebih langsung."""
+    if "glm" not in (model or "").lower():
+        return {}
+    return {"chat_template_kwargs": {"enable_thinking": False}}
+
 
 def sanitize_messages_for_fallback(messages: list[dict]) -> list[dict]:
     """Mengubah format pesan agar aman digunakan pada model tanpa dukungan vision/tools."""
@@ -267,7 +277,8 @@ class OpenAIProvider(LLMProvider):
                     messages=messages,
                     tools=tools,
                     temperature=temperature,
-                    max_tokens=max_tokens
+                    max_tokens=max_tokens,
+                    extra_body=glm_request_extra(model) or None
                 )
             except Exception as e:
                 if needs_plain_retry(e):
@@ -276,7 +287,8 @@ class OpenAIProvider(LLMProvider):
                         model=model,
                         messages=fallback_msgs,
                         temperature=temperature,
-                        max_tokens=max_tokens
+                        max_tokens=max_tokens,
+                        extra_body=glm_request_extra(model) or None
                     )
                 else:
                     raise e
@@ -317,7 +329,8 @@ class OpenAIProvider(LLMProvider):
                     tools=tools,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                    stream=True
+                    stream=True,
+                    extra_body=glm_request_extra(model) or None
                 )
             except Exception as e:
                 if needs_plain_retry(e):
@@ -327,7 +340,8 @@ class OpenAIProvider(LLMProvider):
                         messages=fallback_msgs,
                         temperature=temperature,
                         max_tokens=max_tokens,
-                        stream=True
+                        stream=True,
+                        extra_body=glm_request_extra(model) or None
                     )
                 else:
                     raise e

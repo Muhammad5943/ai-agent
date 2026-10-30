@@ -20,3 +20,29 @@ yang sudah selesai tidak perlu dikerjakan ulang. Boleh diedit atau dihapus manua
 - **Permintaan**: saya hanya ingin mengetast kemampuan anda dalam memahami sebuah project
 - **Model**: gemini-3.8-flash
 - **Hasil**: Berdasarkan pembacaan langsung terhadap arsitektur, kode, dan riwayat yang ada di workspace ini, berikut adalah pemetaan lengkap mengenai **Project AI-Agent (AJ-Bot)**: --- ### 1. Identitas & Tujuan Utama Proyek Proyek ini adalah **AJ-Bot (`aj-bot`)**, sebuah **autonomous AI coding agent** berbasis CLI/Terminal dan Web (Streamlit UI) yang beroperasi langsung di workspace pengguna. Filosofinya ada…
+
+## 2026-10-29 10:42 · ⚠️ selesai
+- **Permintaan**: pasang model="z-ai/glm-5.3-flash" dari nvidia nim di rantai model aj-bot taruh setelah Gemini (cadangan 3)
+- **Model**: cohere/north-mini-code:free
+- **Tool**: grep ×4, read_file ×2
+- **Kesalahan**: grep → Error: 'grep' pada '.' dengan argumen yang sama sudah dipanggil 2 kali di giliran ini, jadi tidak dijalankan lagi. '.' TIDAK berubah sejak itu (setiap edit yang berhasil membuka izin baca lagi), jadi isi yang ada di per…
+- **Hasil**: ⚠️ Saya menghentikan giliran ini: pemanggilan tool yang sama terus diulang padahal sudah gagal, jadi tidak ada kemajuan. Lihat pesan error terakhir di atas — model terus memanggil `grep` dengan argumen yang hasilnya sudah ada di atas. Perjelas langkah berikutnya yang Anda inginkan (mis. file/fungsi yang harus diubah), atau minta saya menulis kesimpulan dari informasi yang sudah ada.
+
+## 2026-10-29 10:53 · ✅ selesai
+- **Permintaan**: Analisis core/model_router.py secara ringkas untuk test kemampuan reasoning. Temukan satu bug atau risiko teknis nyata yang belum diperbaiki, jelaskan lokasi, penyebab, dampak, dan berikan patch minimal dalam bentuk pseudocode. Jangan mengubah file apa pun.
+- **Model**: z-ai/glm-5.3-flash
+- **Hasil**: Error API: Request timed out.
+
+## 2026-10-29 11:18 · ⏹ dibatalkan
+- **Permintaan**: Gunakan alat untuk membaca dan debug bug nyata ini. Cari bug closure atau late binding di core/model_router.py dan jelaskan alasan mengapa bug itu terjadi. Berikan langkah reproduksi, dampak, dan patch minimal. Jangan mengubah file apa pun. Struktur jawaban: Temuan, Bukti, Reproduksi, Dampak, Patch.
+- **Model**: z-ai/glm-5.3-flash
+
+## 2026-10-29 11:18 · ✅ selesai
+- **Permintaan**: Gunakan alat untuk membaca dan debug bug nyata ini. Cari bug closure atau late binding di core/model_router.py dan jelaskan alasan mengapa bug itu terjadi. Berikan langkah reproduksi, dampak, dan patch minimal. Jangan mengubah file apa pun. Struktur jawaban: Temuan, Bukti, Reproduksi, Dampak, Patch.
+- **Model**: nvidia/nemotron-3-super-120b-a12b
+- **Hasil**: Error API: Error code: 404 - {'status': 404, 'title': 'Not Found', 'detail': "Function 'ac74040f-9fc9-4c5e-ac74-279ba5161d69': Not found for account 'fl4QqEMYeLFLknmEySYwLPbCzYYHfDS6elz5bKYWk5Q'"}
+
+## 2026-10-29 14:33 · ✅ selesai
+- **Permintaan**: apakah menjalankan aj-bot disini akan sama hasilnya jika saya menjalankan aj-bot di cli
+- **Model**: gemini-3.8-flash
+- **Hasil**: **Ya, pada dasarnya sama, namun ada sedikit perbedaan praktis pada antarmuka dan lingkungan eksekusi.** Secara arsitektur dan kapabilitas, keduanya menggunakan inti (core) agen, memori proyek, serta toolset yang sama: - **Core Engine & Tools:** Keduanya mengakses fungsi/alat yang sama (`read_file`, `edit_file`, `run_tests`, verifikasi AST, tracing, dll.). - **Logika & Reasoning:** Aturan kerja, p…

@@ -293,7 +293,15 @@ class RouterProvider(LLMProvider):
         self.cloud_min_output: int = 0
 
     def _output_limit(self, cand: Candidate, max_tokens: int) -> int:
-        return max_tokens if cand.local else max(max_tokens, self.cloud_min_output)
+        if cand.local:
+            return max_tokens
+        minimum = self.cloud_min_output
+        # Model GLM menghitung reasoning ke dalam anggaran keluaran. Pada batas 4096
+        # ia terpotong sebelum tool call atau patch selesai; 16000 memberi ruang yang
+        # cukup tanpa memaksa nilai tinggi pada seluruh provider cloud.
+        if "glm" in cand.model.lower():
+            minimum = max(minimum, 16_000)
+        return max(max_tokens, minimum)
 
     # ------------------------------------------------------------- lifecycle
 
@@ -663,8 +671,8 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     """
     Menyusun rantai fallback dari env yang tersedia.
 
-    Urutan bawaan: Gemini → NVIDIA NIM DeepSeek V4.1 Flash → Groq gpt-oss-120b
-    → NVIDIA NIM gpt-oss-120b → OpenRouter → NVIDIA NIM → Ollama lokal.
+    Urutan bawaan: Gemini → GLM-5.3-Flash / DeepSeek V4.1 Flash → Groq
+    → OpenRouter → NVIDIA NIM → Ollama lokal.
     Provider tanpa API key otomatis dilewati, jadi menaruh satu key baru di .env sudah
     cukup untuk mengaktifkan tingkat tersebut.
 
@@ -900,20 +908,15 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # repo map ikut terbawa, jadi ia akan penuh sejak langkah pertama — model kode kecil
     # ber-window 16k bukan pengganti yang setara untuk model 256k di atas.
 
-    # 'z-ai/glm-5.2' membalas 410 Gone per 30 Agustus 2026 ("The model 'z-ai/glm-5.2'
-    # has been deprecated"). Spec-nya ditinggalkan supaya AJBOT_NVIDIA_GLM_MODEL bisa
-    # diarahkan ke penggantinya tanpa menyentuh kode, tetapi ia DIKELUARKAN dari
-    # DEFAULT_CHAIN: tingkat mati bukan tingkat netral — router tetap menembaknya sekali
-    # tiap hari untuk menemukan bahwa ia mati, dan itu satu giliran agent yang tertahan.
-    # (Sebelumnya ia juga tercatat 258-276 detik per panggilan, jadi tidak ada yang
-    # hilang dengan menurunkannya.)
+    # GLM-5.2 sebelumnya membalas 410 Gone. NVIDIA NIM kini menyediakan penggantinya,
+    # GLM-5.3-Flash; kandidat ini kembali ke rantai tepat setelah Gemini cadangan 3.
     specs["nvidia_glm"] = lambda: nv_key and _openai_candidate(
-        "nvidia_glm", "NVIDIA NIM GLM-5.2",
+        "nvidia_glm", "NVIDIA NIM GLM-5.3-Flash",
         NIM_URL, nv_key,
-        os.getenv("AJBOT_NVIDIA_GLM_MODEL", "z-ai/glm-5.2"),
+        os.getenv("AJBOT_NVIDIA_GLM_MODEL", "z-ai/glm-5.3-flash"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_GLM_RPM", 20), _int_env("AJBOT_NVIDIA_GLM_RPD", 0),
-        "UTC", reasoning=1, latency_s=258.0,
+        "UTC", reasoning=3, latency_s=136.0,
     )
 
     # TINGKAT NIM UTAMA. Terukur 0,7-0,8 detik untuk tool calling — tercepat di SELURUH
@@ -1101,13 +1104,12 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     #    `for_role` tidak pernah menyerahkan tugas menyimpulkan kepada mereka.
     #
     # 2. Groq dan OpenRouter memakai kuota gratis yang terisi ulang; keduanya berada
-    #    sebelum tingkat NIM biasa. DeepSeek V4.1 Flash dimajukan tepat setelah Gemini,
-    #    sedangkan gpt-oss-120b NIM diletakkan setelah Groq sesuai preferensi pengguna.
+    #    sebelum tingkat NIM biasa. GLM-5.3-Flash dan DeepSeek V4.1 Flash dimajukan
+    #    tepat setelah Gemini, sedangkan gpt-oss-120b NIM diletakkan setelah Groq.
     #
     # Yang DIKELUARKAN dari urutan bawaan, dan alasannya (spec-nya tetap ada supaya bisa
     # dipanggil lagi lewat AJBOT_CHAIN begitu hidup kembali):
     #   github      — GitHub Models sedang dipensiunkan, membalas 410 sejak Agustus 2026
-    #   nvidia_glm  — z-ai/glm-5.2 membalas 410 Gone per 30 Agustus 2026
     # Tingkat mati bukan tingkat netral: router tetap menembaknya sekali per hari untuk
     # menemukan bahwa ia mati, dan itu satu giliran agent yang tertahan sia-sia.
     #
@@ -1117,13 +1119,14 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # Revisi 13 Oktober 2026 — tiga tingkat lagi keluar dari urutan bawaan karena mati:
     #   nvidia_stepfun, nvidia_minimax — keduanya membalas 410 Gone
     #   openrouter_minimax — 'minimax/minimax-m3:free' sudah hilang dari GET /v1/models
-    # Revisi 28 Oktober 2026 — nvidia_gptoss diaktifkan lagi lewat endpoint API trial
-    # NVIDIA NIM openai/gpt-oss-120b; model ini sebelumnya gagal lewat :free OpenRouter.
+    # Revisi 28 Oktober 2026 — nvidia_gptoss diaktifkan lagi lewat endpoint API trial.
+    # Revisi 29 Oktober 2026 — dikeluarkan lagi: ID-nya hilang dari /v1/models dan
+    # key ini membalas 410. Spec tetap ada untuk override AJBOT_CHAIN bila pulih.
     # Urutan NIM disusun ulang dari pengukuran hari itu (batas output 16.000 token):
     # 'nvidia' (nemotron-3-super) di depan karena jawabannya lengkap dan 3-4x lebih cepat
     # daripada nemotron-3-ultra (20-37 detik lawan 30-134 detik) dengan skor yang sama.
     DEFAULT_CHAIN = (
-        "gemini,gemini_alt,gemini_alt2,gemini_alt3,nvidia_deepseek_v41,groq_gptoss,nvidia_gptoss,"
+        "gemini,gemini_alt,gemini_alt2,gemini_alt3,nvidia_glm,nvidia_deepseek_v41,groq_gptoss,"
         "openrouter_code,openrouter,openrouter_fast,nvidia,nvidia_ultra,deepseek,"
         "nvidia_lightning,ollama"
     )

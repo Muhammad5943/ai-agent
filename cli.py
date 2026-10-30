@@ -910,8 +910,10 @@ def default_temperature(model: str) -> float:
     # pernah kena dan seluruh keluarga ini diam-diam berjalan di suhu 0,1 — persis suhu
     # yang membuat mereka mengulang tool call yang sama sampai giliran dihentikan.
     low = (model or "").lower().rsplit("/", 1)[-1]
-    if low.startswith(("gemma", "glm", "qwen3", "deepseek-r1", "minimax", "step-")):
+    if low.startswith(("gemma", "qwen3", "deepseek-r1", "minimax", "step-")):
         return 0.7
+    # GLM-N adalah model coding/reasoning yang stabil pada suhu rendah. Suhu 0.7
+    # membuat alat, diff, dan penalaran teknis lebih mudah berulang tanpa sebab.
     return 0.1
 
 

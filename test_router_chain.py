@@ -67,13 +67,12 @@ def test_tingkat_tanpa_key_dilewati():
     assert chain_with(OPENROUTER_API_KEY="x") == [
         "openrouter_code", "openrouter", "openrouter_fast", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
-        "nvidia_deepseek_v41", "nvidia_gptoss", "nvidia", "nvidia_ultra",
+        "nvidia_glm", "nvidia_deepseek_v41", "nvidia", "nvidia_ultra",
         "nvidia_lightning", "ollama"]
     assert chain_with(GEMINI_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"]
     assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"], "alias GOOGLE_API_KEY"
-    # GitHub Models dan nvidia_glm sama-sama membalas 410 dan sudah dikeluarkan dari
-    # urutan bawaan, tetapi spec-nya harus tetap bisa dipanggil lewat AJBOT_CHAIN —
-    # itu jalur pemulihannya kalau salah satu hidup lagi.
+    # GitHub Models membalas 410 dan dikeluarkan dari urutan bawaan; nvidia_glm
+    # memakai GLM-5.3-Flash dan sudah kembali diaktifkan.
     assert chain_with(GITHUB_TOKEN="x") == ["ollama"], "tingkat 410 tidak ikut bawaan"
     assert chain_with(GITHUB_TOKEN="x", AJBOT_CHAIN="github") == ["github", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x", AJBOT_CHAIN="nvidia_glm") == [
@@ -133,11 +132,11 @@ def test_kuota_harian_sebelum_kredit_tetap():
               if n.startswith(("gemini", "openrouter", "github"))]
     kredit = [i for i, n in enumerate(rantai)
               if n.startswith(("nvidia", "deepseek"))
-              and n not in ("nvidia_deepseek_v41", "nvidia_gptoss")]
+              and n not in ("nvidia_glm", "nvidia_deepseek_v41")]
     assert harian and kredit
     assert max(harian) < min(kredit), f"kredit NIM mendahului kuota harian: {rantai}"
-    assert rantai.index("nvidia_deepseek_v41") == rantai.index("gemini_alt3") + 1
-    assert rantai.index("nvidia_gptoss") == rantai.index("nvidia_deepseek_v41") + 1
+    assert rantai.index("nvidia_glm") == rantai.index("gemini_alt3") + 1
+    assert rantai.index("nvidia_deepseek_v41") == rantai.index("nvidia_glm") + 1
     assert rantai.index("openrouter_code") < rantai.index("openrouter_fast"), (
         "model KODE harus di depan model tercepat — selisih 2,4 detik tidak sebanding "
         "dengan selisih kualitas patch"

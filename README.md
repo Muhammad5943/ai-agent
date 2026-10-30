@@ -17,14 +17,14 @@ Asisten AI coding dengan dukungan:
 lokal yang tidak terbatas — dan naik lagi sendiri setelah kuota harian direset.
 
 ```
-Gemini → NVIDIA NIM DeepSeek V4.1 Flash → Groq gpt-oss-120b → NVIDIA NIM → OpenRouter → Ollama (lokal)
+Gemini → NVIDIA NIM GLM-5.3-Flash → NVIDIA NIM DeepSeek V4.1 Flash → Groq gpt-oss-120b → OpenRouter → NVIDIA NIM → Ollama (lokal)
 ```
 
 Urutannya bukan selera, melainkan dua aturan:
 
 1. **Kuota gratis yang terisi ulang lebih dulu.** Gemini, Groq, dan OpenRouter dipakai
-   sebelum tingkat NVIDIA NIM biasa. DeepSeek V4.1 Flash NIM diprioritaskan setelah Gemini
-   sesuai urutan yang diminta; gpt-oss-120b NIM menjadi cadangan setelah Groq.
+   sebelum tingkat NVIDIA NIM biasa. GLM-5.3-Flash dan DeepSeek V4.1 Flash NIM menjadi
+   pengecualian yang ditempatkan tepat setelah Gemini.
 2. **Yang cepat lebih dulu.** Diukur pada prompt uji yang sama:
 
    | Tingkat | Model | Waktu |
