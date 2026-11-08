@@ -1,6 +1,18 @@
 import os
 import re
 import sys
+
+if __name__ == "__main__":
+    # Sebelum import lain: exec ulang di dalam bwrap supaya script buatan agent
+    # (python x.py, ln -s, ...) tidak bisa menulis ke luar workspace. Lihat core/sandbox.py.
+    # Dimuat lewat path, bukan `from core.sandbox`: core/__init__.py meng-import semua
+    # provider, dan itu sia-sia dua kali (sebelum dan sesudah exec).
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location(
+        "ajbot_sandbox", os.path.join(os.path.dirname(os.path.abspath(__file__)), "core", "sandbox.py"))
+    _sb = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_sb)
+    _sb.reexec_in_sandbox(sys.argv[1:])
 import json
 import argparse
 import subprocess
@@ -1953,7 +1965,10 @@ def main():
         f"Log       : [dim]{escape(os.path.relpath(activity_file, workspace_path)) if activity_file else '(tidak aktif)'}[/dim]\n"
         f"Mode      : [{sesi_mode.mode.style}]{sesi_mode.mode.label}"
         f"[/{sesi_mode.mode.style}] [dim]— {sesi_mode.mode.hint}[/dim]\n"
-        f"Ketik [bold cyan]/help[/bold cyan] untuk bantuan, [bold red]exit[/bold red] untuk keluar.",
+        + ("Sandbox   : [green]🔒 bwrap[/green] [dim]— hanya workspace yang bisa ditulis[/dim]\n"
+           if os.getenv("AJBOT_IN_SANDBOX") == "1" else
+           "Sandbox   : [yellow]⚠ tidak aktif[/yellow] [dim]— script agent bisa menulis ke luar workspace[/dim]\n")
+        + f"Ketik [bold cyan]/help[/bold cyan] untuk bantuan, [bold red]exit[/bold red] untuk keluar.",
         title="🤖 AJ-Bot Coding Agent", border_style="green",
     ))
 
