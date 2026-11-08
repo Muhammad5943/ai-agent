@@ -48,6 +48,38 @@ def resolve_path(workspace_path: str, relative_path: str) -> str:
 validate_path = resolve_path
 
 
+def resolve_write_path(workspace_path: str, relative_path: str) -> str:
+    """
+    resolve_path untuk tool yang MENULIS: path aslinya (setelah semua symlink diikuti)
+    juga wajib di dalam workspace.
+
+    resolve_path hanya memeriksa teks path. `ln -s ~/.hermes x` lalu write_file('x/.env')
+    lolos pemeriksaan teks tetapi menulis ke ~/.hermes/.env. Membaca lewat symlink tetap
+    boleh (read_file memakai resolve_path); menulis tidak.
+    """
+    target = resolve_path(workspace_path, relative_path)
+    ws_real = os.path.realpath(os.path.expanduser(workspace_path))
+    real = os.path.realpath(target)
+    if real != ws_real and not real.startswith(ws_real + os.sep):
+        raise ValueError(
+            f"'{relative_path}' adalah/melewati symlink yang menunjuk ke {real}, di luar "
+            f"workspace — menulis ke sana tidak diperbolehkan. Edit file aslinya dari proyeknya sendiri."
+        )
+    # Hard link: isinya dipakai bersama dengan path lain yang bisa saja di luar workspace
+    # (mis. `ln ~/.bashrc x`). Tidak bisa diketahui di mana pasangannya, jadi tolak.
+    try:
+        st = os.stat(real)
+    except FileNotFoundError:
+        return target
+    if os.path.isfile(real) and st.st_nlink > 1:
+        raise ValueError(
+            f"'{relative_path}' adalah hard link ({st.st_nlink} nama untuk isi yang sama) — "
+            f"mengubahnya ikut mengubah salinan lain yang mungkin di luar workspace. "
+            f"Buat salinan biasa dulu bila memang perlu diedit."
+        )
+    return target
+
+
 def _rel(workspace_path: str, abs_path: str) -> str:
     try:
         return os.path.relpath(abs_path, os.path.abspath(os.path.expanduser(workspace_path)))
@@ -654,7 +686,7 @@ class WriteFileTool(BaseTool):
         if bad:
             return bad
         try:
-            target_file = resolve_path(workspace_path, relative_path)
+            target_file = resolve_write_path(workspace_path, relative_path)
             exists = os.path.exists(target_file)
 
             if exists and os.path.isdir(target_file):
@@ -800,7 +832,7 @@ class EditFileTool(BaseTool):
             return bad
 
         try:
-            target_file = resolve_path(workspace_path, relative_path)
+            target_file = resolve_write_path(workspace_path, relative_path)
 
             if not os.path.exists(target_file):
                 return f"Error: File '{relative_path}' tidak ditemukan. Gunakan write_file untuk membuat file baru."

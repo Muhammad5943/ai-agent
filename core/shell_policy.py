@@ -207,11 +207,70 @@ def _path_args(args: list[str]) -> list[str]:
 
 
 def _outside(paths: list[str], cwd: str, workspace: str) -> str | None:
+    # Teks path DAN path aslinya (symlink diikuti) harus di dalam: `echo x > link/f`
+    # dengan link → ~/.hermes tampak di dalam proyek kalau hanya teksnya yang diperiksa.
+    ws_real = os.path.realpath(workspace)
     for p in paths:
         if p in _DEVICE_OK:
             continue
-        if not _inside(_resolve(p, cwd), workspace):
+        resolved = _resolve(p, cwd)
+        if not _inside(resolved, workspace) or not _inside(os.path.realpath(resolved), ws_real):
             return p
+    return None
+
+
+def _link_flags(cmd: str, args: list[str]) -> tuple[bool, bool]:
+    """(membuat symlink, membuat hard link) untuk ln / cp."""
+    short = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+    if cmd == "ln":
+        symbolic = "s" in short or "--symbolic" in args
+        return symbolic, not symbolic
+    if cmd == "cp":
+        return ("s" in short or "--symbolic-link" in args,
+                "l" in short or "--link" in args)
+    return False, False
+
+
+def _target_dir(args: list[str]) -> str | None:
+    """Nilai -t / --target-directory (cp/ln/mv): tujuannya bukan argumen terakhir."""
+    for i, a in enumerate(args):
+        if a in ("-t", "--target-directory") and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith("--target-directory="):
+            return a.split("=", 1)[1]
+        if a.startswith("-t") and not a.startswith("--") and len(a) > 2:
+            return a[2:]
+    return None
+
+
+def _link_escape(cmd: str, args: list[str], cwd: str, ws: str) -> str | None:
+    """
+    Symlink/hard link ke luar proyek. Membaca di luar proyek boleh, tetapi tautan seperti
+    itu membuat tulisan berikutnya (write_file, redirect, tulisan aj-bot sendiri ke
+    .ajbot/) mendarat di luar proyek — `ln -s ~/.zshrc .ajbot/activity-log.md`.
+    """
+    symbolic, hard = _link_flags(cmd, args)
+    if not (symbolic or hard):
+        return None
+    tdir = _target_dir(args)
+    paths = [p for p in _path_args(args) if p != tdir]
+    if tdir:
+        sources, dest = paths, tdir
+    else:
+        sources, dest = paths[:-1], (paths[-1] if paths else ".")
+        if cmd == "ln" and len(paths) == 1:     # `ln -s ~/x` → tautan di cwd
+            sources, dest = paths, "."
+    dest_abs = _resolve(dest, cwd)
+    link_dir = dest_abs if os.path.isdir(dest_abs) or tdir else os.path.dirname(dest_abs)
+    for src in sources:
+        # Target symlink relatif dihitung dari folder tautannya, bukan dari cwd.
+        base = link_dir if (symbolic and cmd == "ln") else cwd
+        target = os.path.realpath(_resolve(src, base))
+        if not _inside(target, os.path.realpath(ws)):
+            kind = "symlink" if symbolic else "hard link"
+            return (f"`{cmd}` membuat {kind} ke {src}, di luar folder proyek — tulisan lewat "
+                    f"tautan itu akan mengubah file di luar proyek. Salin isinya (cp biasa) "
+                    f"bila hanya perlu dibaca")
     return None
 
 
@@ -483,9 +542,13 @@ def classify_shell(command: str, workspace: str = "") -> str | None:
 
         if cmd in _WRITERS_LAST_ARG:
             paths = _path_args(args)
-            bad = _outside(paths[-1:], cwd, ws)
+            tdir = _target_dir(args)
+            bad = _outside([tdir] if tdir else paths[-1:], cwd, ws)
             if bad:
                 return f"`{cmd}` menulis ke {bad}, di luar folder proyek"
+            link = _link_escape(cmd, args, cwd, ws)
+            if link:
+                return link
             continue
         if cmd in _WRITERS:
             bad = _outside(_path_args(args), cwd, ws)

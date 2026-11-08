@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -56,6 +58,113 @@ PROTECTED = [Path(p).expanduser() for p in (
     *filter(None, os.getenv("AJBOT_REMOTE_PROTECTED", "").split(":")),
 )]
 
+# ------------------------------------------------------------------ sandbox
+# Kebijakan aj-bot (core/shell_policy.py, tools/file_tools.py) adalah pencocokan teks:
+# ia tidak melihat isi `python x.py`, mengizinkan `cat ~/.ssh/...` & `ln -s <luar> x`,
+# dan tidak me-resolve symlink. Dari HP Anda tidak melihat apa yang dijalankan, jadi job
+# remote dikurung di level OS dengan bubblewrap — DAFTAR IZIN, bukan daftar larangan:
+#   - HOME diganti tmpfs kosong; hanya workspace (+ state aj-bot & cache paket) yang
+#     ditulis ke disk, toolchain dipasang read-only. Proyek lain, ~/.ssh, ~/.hermes, dsb.
+#     tidak terlihat sama sekali.
+#   - /run/user (ssh-agent, dbus, keyring), dbus sistem, docker/lxd socket disembunyikan
+#     (user ada di grup docker = setara root).
+#   - PID namespace sendiri: tidak bisa melihat/kill proses lain atau membaca /proc-nya.
+#   - env dibersihkan: token bot Telegram & key Hermes tidak ikut; aj-bot memuat key-nya
+#     sendiri dari $AJBOT_HOME/.env.
+# Jaringan tetap ada (provider LLM, npm/cargo/composer). Gagal tertutup: tanpa bwrap,
+# job ditolak kecuali AJBOT_REMOTE_SANDBOX=off di env gateway.
+
+SANDBOX = os.getenv("AJBOT_REMOTE_SANDBOX", "on").lower() not in ("off", "0", "false", "no")
+
+# Relatif ke HOME. Dipasang hanya bila ada.
+_HOME_RO = [".bun", ".cargo", ".rustup", ".nvm", ".dotnet", ".flutter", ".java", "go",
+            "bin", ".local/bin", ".local/lib", ".local/share/uv", ".local/share/composer",
+            "Android", ".gitconfig",
+            # Flutter SDK + JDK bawaan Android Studio (dicari Flutter lewat
+            # ~/.config/flutter/settings → android-studio-dir).
+            "development/flutter", ".config/flutter",
+            ".local/share/JetBrains/Toolbox/apps/android-studio",
+            # Browser untuk test e2e.
+            ".cache/ms-playwright", ".cache/puppeteer"]
+_HOME_RW = [".npm", ".gradle", ".pub-cache", ".cargo/registry", ".cargo/git",
+            ".bun/install/cache", "go/pkg/mod", ".cache/pip", ".cache/uv", ".cache/go-build",
+            ".cache/node-gyp", ".cache/composer", ".cache/typescript", ".aj-bot",
+            # flutter menulis stamp & artefak engine ke cache SDK-nya sendiri; tanpa ini
+            # setiap perintah flutter gagal "Read-only file system".
+            "development/flutter/bin/cache"]
+# PATH gateway (systemd) tidak memuat ini, jadi flutter/bun/go tidak ditemukan dari remote.
+_EXTRA_PATH = ["~/development/flutter/bin", "~/.bun/bin", "/usr/local/go/bin", "~/go/bin"]
+_HIDE = ["/run/user", "/run/dbus", "/media", "/mnt"]
+_HIDE_FILES = ["/run/docker.sock", "/var/run/docker.sock", "/var/snap/lxd/common/lxd/unix.socket",
+               "/run/snapd.socket", "/run/containerd/containerd.sock"]
+_ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ",
+             "NVM_DIR", "NVM_BIN", "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOROOT", "JAVA_HOME",
+             "ANDROID_HOME", "ANDROID_SDK_ROOT", "FLUTTER_ROOT", "BUN_INSTALL", "PNPM_HOME",
+             "DOTNET_ROOT"}
+
+
+def _extra(var: str) -> list[str]:
+    return [p for p in os.getenv(var, "").split(":") if p]
+
+
+def _sandbox_env() -> dict:
+    env = {k: v for k, v in os.environ.items()
+           if k in _ENV_KEEP or k.startswith(("LC_", "OLLAMA_"))
+           or (k.startswith("AJBOT_") and not k.startswith("AJBOT_REMOTE_"))}
+    # Entri ~/.hermes (venv Hermes) tidak terlihat di sandbox — buang supaya tidak membingungkan.
+    path = [d for d in env.get("PATH", "/usr/bin:/bin").split(":")
+            if d and not d.startswith(str(STATE_DIR.parent))]
+    for d in (os.path.expanduser(x) for x in _EXTRA_PATH):
+        if os.path.isdir(d) and d not in path:
+            path.append(d)
+    env["PATH"] = ":".join(path)
+    return env
+
+
+def _sandboxed(cmd: list[str], workspace: str) -> list[str]:
+    """Bungkus cmd dengan bwrap. Melempar RuntimeError bila sandbox wajib tapi tidak ada."""
+    if not SANDBOX:
+        return cmd
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise RuntimeError("bubblewrap (bwrap) tidak terpasang — job remote ditolak. "
+                           "Pasang: sudo apt install bubblewrap")
+    home = Path.home()
+    (AJBOT_HOME / ".sessions").mkdir(parents=True, exist_ok=True)
+    (AJBOT_HOME / ".images").mkdir(parents=True, exist_ok=True)
+    (home / ".aj-bot").mkdir(parents=True, exist_ok=True)
+
+    a = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp",
+         "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--die-with-parent"]
+    for d in _HIDE:
+        if Path(d).is_dir():
+            a += ["--tmpfs", d]
+    for f in sorted({os.path.realpath(f) for f in _HIDE_FILES}):   # /var/run → /run
+        if os.path.exists(f) and not os.path.isdir(f):
+            a += ["--ro-bind", "/dev/null", f]
+    a += ["--tmpfs", str(home)]
+
+    def bind(flag: str, p: Path):
+        nonlocal a
+        if p.exists():
+            a += [flag, str(p), str(p)]
+
+    for rel in _HOME_RO:
+        bind("--ro-bind", home / rel)
+    for p in _extra("AJBOT_REMOTE_RO"):
+        bind("--ro-bind", Path(p).expanduser())
+    bind("--ro-bind", AJBOT_HOME)
+    # Symlink ~/.local/bin/aj-bot → repo: target ikut terlihat karena repo di-bind.
+    for rel in _HOME_RW:
+        bind("--bind", home / rel)
+    for p in _extra("AJBOT_REMOTE_RW"):
+        bind("--bind", Path(p).expanduser())
+    bind("--bind", AJBOT_HOME / ".sessions")
+    bind("--bind", AJBOT_HOME / ".images")
+    bind("--bind", Path(workspace))
+    return a + ["--chdir", workspace, "--"] + cmd
+
+
 HELP = """🤖 aj-bot remote
 
 /aj <perintah>      jalankan aj-bot di workspace aktif
@@ -75,6 +184,17 @@ HELP = """🤖 aj-bot remote
 @path di perintah melampirkan file, mis.
 /aj jelaskan @src/app.py
 Percakapan berlanjut otomatis selama workspace sama.
+
+🔎 Cari path dengan @ (relatif ke workspace aktif):
+/aj @                isi root workspace
+/aj @src/            isi folder src
+/aj @auth            cari file/folder yang cocok "auth"
+Di perintah biasa, @ yang tidak lengkap dilengkapi otomatis
+bila hanya ada satu kandidat (mis. @AuthCon → @app/.../AuthController.php);
+bila banyak, job tidak dimulai dan kandidatnya ditampilkan.
+
+🔒 Job berjalan di sandbox (bubblewrap): hanya folder workspace yang
+bisa ditulis; folder lain di HOME, ~/.ssh, token, docker tidak terlihat.
 
 🔒 Tidak bisa jadi workspace: repo aj-bot (~/apps/ai-agent),
 ~/.hermes, ~/.claude*, ~/.openclaw, ~/.ssh, ~/.config, ~/.local."""
@@ -228,6 +348,158 @@ def _tail(path: Path, lines: int = 20) -> str:
         return ""
 
 
+# ------------------------------------------------------------------ @path
+# Telegram tidak bisa memunculkan popup saat mengetik (bukan seperti Tab di terminal),
+# jadi pelengkapan terjadi saat pesan dikirim. Root-nya selalu workspace aktif.
+# Regex & SKIP_DIRS disamakan dengan core/mentions.py milik aj-bot, supaya yang dianggap
+# sebutan di sini persis yang nanti dilampirkan aj-bot.
+
+MENTION_RE = re.compile(r'(?<![\w@])@(?:"(?P<q>[^"]+)"|(?P<raw>[^\s"\'`,;()]*))')
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "vendor", "dist", "build"}
+MAX_SCAN = 20_000      # entri maksimum yang ditelusuri per pencarian
+MAX_SHOW = 15          # kandidat yang ditampilkan per sebutan
+
+
+def _inside(p: Path, root: Path) -> bool:
+    return p == root or root in p.parents
+
+
+def _walk(root: Path):
+    """(path relatif, is_dir) untuk isi workspace, tanpa folder berat / tersembunyi."""
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        rel_dir = os.path.relpath(dirpath, root)
+        for name in dirnames:
+            seen += 1
+            yield (name if rel_dir == "." else f"{rel_dir}/{name}"), True
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            seen += 1
+            yield (name if rel_dir == "." else f"{rel_dir}/{name}"), False
+        if seen >= MAX_SCAN:
+            return
+
+
+def _list_dir(root: Path, rel: str) -> list[str]:
+    d = (root / rel).resolve()
+    if not d.is_dir() or not _inside(d, root):
+        return []
+    out = []
+    for p in sorted(d.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+        if p.name in SKIP_DIRS or p.name.startswith("."):
+            continue
+        r = os.path.relpath(p, root)
+        out.append(r + ("/" if p.is_dir() else ""))
+    return out
+
+
+def _subseq(needle: str, hay: str) -> bool:
+    it = iter(hay)
+    return all(c in it for c in needle)
+
+
+def _candidates(query: str, root: Path) -> tuple[list[str], bool]:
+    """
+    Kandidat untuk teks setelah '@', diurutkan dari yang paling meyakinkan.
+    Mengembalikan (kandidat, yakin) — yakin=False berarti hanya cocok fuzzy, sehingga
+    satu kandidat pun tidak dipakai otomatis.
+    """
+    q = query.rstrip(".,:!?")
+    if q in ("", ".", "./"):
+        return _list_dir(root, "."), True
+    if q.endswith("/") and (root / q).is_dir():
+        return _list_dir(root, q), True
+
+    ql = q.lower()
+    prefix, base_hit, substr, fuzzy = [], [], [], []
+    for rel, is_dir in _walk(root):
+        shown = rel + ("/" if is_dir else "")
+        rl = rel.lower()
+        name = rl.rsplit("/", 1)[-1]
+        if rl.startswith(ql):
+            prefix.append(shown)
+        elif name.startswith(ql.rsplit("/", 1)[-1]) and ("/" not in ql or ql.rsplit("/", 1)[0] in rl):
+            base_hit.append(shown)
+        elif ql in rl:
+            substr.append(shown)
+        elif _subseq(ql, rl):
+            fuzzy.append(shown)
+    for tier in (prefix, base_hit, substr):
+        if tier:
+            return sorted(tier, key=lambda s: (s.count("/"), len(s))), True
+    return sorted(fuzzy, key=lambda s: (s.count("/"), len(s))), False
+
+
+def _fmt_mention(rel: str) -> str:
+    return f'@"{rel}"' if " " in rel else f"@{rel}"
+
+
+def _complete_prompt(prompt: str, workspace: str) -> tuple[str, list[str], str | None]:
+    """
+    Lengkapi @sebutan di prompt.
+    Returns: (prompt baru, catatan pelengkapan otomatis, pesan pilihan bila ambigu/None)
+    """
+    root = Path(workspace).resolve()
+    notes: list[str] = []
+    ambiguous: list[tuple[str, list[str]]] = []
+
+    def repl(m: re.Match) -> str:
+        raw = m.group("q") if m.group("q") is not None else m.group("raw")
+        if not raw:
+            return m.group(0)
+        clean = raw.rstrip(".,:!?")
+        trail = raw[len(clean):] if m.group("q") is None else ""
+        target = (root / os.path.expanduser(clean)).resolve()
+        if target.exists() and _inside(target, root):
+            return m.group(0)
+        cands, sure = _candidates(clean, root)
+        if not cands:
+            return m.group(0)   # bukan path (mis. @staticmethod) — biarkan aj-bot yang menilai
+        if len(cands) == 1 and sure:
+            notes.append(f"@{clean} → {_fmt_mention(cands[0])}")
+            return _fmt_mention(cands[0]) + trail
+        ambiguous.append((clean, cands))
+        return m.group(0)
+
+    new = MENTION_RE.sub(repl, prompt)
+    if not ambiguous:
+        return new, notes, None
+    parts = ["🔎 Path belum pasti — job belum dimulai.",
+             f"📁 root: {_short(root)}", ""]
+    for q, cands in ambiguous:
+        parts.append(f"@{q} → {len(cands)} kandidat:")
+        parts += [f"`{_fmt_mention(c)}`" for c in cands[:MAX_SHOW]]
+        if len(cands) > MAX_SHOW:
+            parts.append(f"… +{len(cands) - MAX_SHOW} lagi, ketik lebih spesifik")
+        parts.append("")
+    parts.append("Ketuk kandidat untuk menyalin, lalu kirim ulang perintahnya.")
+    return new, notes, "\n".join(parts)
+
+
+def _browse(query: str, workspace: str) -> str:
+    """`/aj @...` tanpa teks lain: tampilkan isi folder / kandidat, tanpa menjalankan job."""
+    root = Path(workspace).resolve()
+    clean = query.rstrip(".,:!?")
+    target = (root / os.path.expanduser(clean)).resolve() if clean else root
+    if clean and not _inside(target, root):
+        return f"🔒 Di luar workspace ({_short(root)}): @{clean}"
+    if target.is_file():
+        return f"📄 `{_fmt_mention(os.path.relpath(target, root))}` ada.\nPakai: /aj jelaskan {_fmt_mention(os.path.relpath(target, root))}"
+    if target.is_dir() and clean and not clean.endswith("/"):
+        clean += "/"
+    cands, sure = _candidates(clean, root)
+    title = f"📂 {_short(target)}" if target.is_dir() else f"🔎 @{clean} di {_short(root)}"
+    if not cands:
+        return f"{title}\n(tidak ada yang cocok)"
+    lines = [f"`{_fmt_mention(c)}`" for c in cands[:40]]
+    if len(cands) > 40:
+        lines.append(f"… +{len(cands) - 40} lagi, ketik lebih spesifik")
+    hint = "" if sure else "\n(cocok samar — periksa lagi)"
+    return f"{title}\n" + "\n".join(lines) + hint
+
+
 # ------------------------------------------------------------------ job
 
 def _run_job(seq: int, workspace: str, mode: str, resume: bool, prompt: str, log: Path) -> None:
@@ -235,12 +507,15 @@ def _run_job(seq: int, workspace: str, mode: str, resume: bool, prompt: str, log
     if resume:
         cmd.append("-c")
     cmd += ["--", prompt]
-    env = dict(os.environ, NO_COLOR="1", TERM="dumb", COLUMNS="100", PYTHONUNBUFFERED="1")
+    env = dict(_sandbox_env() if SANDBOX else os.environ,
+               NO_COLOR="1", TERM="dumb", COLUMNS="100", PYTHONUNBUFFERED="1")
     started = time.time()
     status = "selesai ✅"
     with open(log, "w") as out:
-        out.write(f"$ {shlex.join(cmd)}\n\n")
+        out.write(f"$ {shlex.join(cmd)}\n"
+                  f"{'🔒 sandbox bwrap: hanya workspace yang bisa ditulis' if SANDBOX else '⚠ TANPA sandbox'}\n\n")
         out.flush()
+        cmd = _sandboxed(cmd, workspace)
         proc = subprocess.Popen(cmd, cwd=workspace, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.STDOUT, env=env, start_new_session=True)
         with _lock:
@@ -267,10 +542,6 @@ def _run_job(seq: int, workspace: str, mode: str, resume: bool, prompt: str, log
 
 
 def _start(prompt: str, workspace_override: str | None = None) -> str:
-    with _lock:
-        if _job:
-            return (f"⏳ Masih mengerjakan #{_job['seq']}: {_job['prompt'][:80]}\n"
-                    f"Tunggu, cek /aj log, atau /aj stop.")
     s = _state()
     workspace = s["workspace"]
     if workspace_override:
@@ -285,6 +556,23 @@ def _start(prompt: str, workspace_override: str | None = None) -> str:
     if not _resolve_dir(workspace, "/"):
         return (f"❌ Workspace {_short(workspace)} tidak bisa dipakai (tidak ada, atau HOME "
                 f"itu sendiri). Ganti dengan /aj ws <folder-proyek>.")
+
+    # `/aj @src/` atau `/aj @auth` saja = cari path, bukan perintah untuk aj-bot.
+    only = MENTION_RE.fullmatch(prompt.strip())
+    if only:
+        return _browse(only.group("q") or only.group("raw") or "", workspace)
+    prompt, completed, choose = _complete_prompt(prompt, workspace)
+    if choose:
+        return choose
+
+    with _lock:
+        if _job:
+            return (f"⏳ Masih mengerjakan #{_job['seq']}: {_job['prompt'][:80]}\n"
+                    f"Tunggu, cek /aj log, atau /aj stop.")
+    try:
+        _sandboxed(["true"], workspace)   # gagal tertutup sebelum job dimulai
+    except RuntimeError as e:
+        return f"🔒 {e}"
 
     try:
         last_ws = json.loads(SESSION_FILE.read_text()).get("workspace")
@@ -307,8 +595,11 @@ def _start(prompt: str, workspace_override: str | None = None) -> str:
         note = "\n⚠ Chat tujuan hasil belum diketahui — set AJBOT_REMOTE_CHAT_ID, lalu pantau dengan /aj log."
     else:
         note = ""
+    if completed:
+        note += "\n📎 Dilengkapi: " + ", ".join(completed)
     return (f"🚀 #{seq} dimulai di {_short(workspace)} "
-            f"(mode {s['mode']}{', lanjut percakapan' if resume else ', percakapan baru'}).\n"
+            f"(mode {s['mode']}{', lanjut percakapan' if resume else ', percakapan baru'}"
+            f"{', 🔒 sandbox' if SANDBOX else ', ⚠ tanpa sandbox'}).\n"
             f"Hasil dikirim ke sini saat selesai. Pantau: /aj log · batalkan: /aj stop{note}")
 
 
@@ -430,9 +721,16 @@ def _cmd_diff() -> str:
     ws = _state()["workspace"]
     if not ws:
         return "📁 Belum ada workspace. Pilih dulu: /aj ws <folder-proyek>"
+    # .git/config ditulis oleh agent; core.fsmonitor & kawan-kawan bisa menjalankan
+    # perintah. Jadi git juga dijalankan di sandbox, dengan hook berbahaya dimatikan.
+    git = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+           "-c", "diff.external=", "--no-pager"]
+    env = _sandbox_env() if SANDBOX else None
     try:
-        st = subprocess.run(["git", "status", "--short"], cwd=ws, capture_output=True, text=True, timeout=15)
-        df = subprocess.run(["git", "diff", "--stat"], cwd=ws, capture_output=True, text=True, timeout=15)
+        st = subprocess.run(_sandboxed(git + ["status", "--short"], ws), cwd=ws, env=env,
+                            capture_output=True, text=True, timeout=15)
+        df = subprocess.run(_sandboxed(git + ["diff", "--stat"], ws), cwd=ws, env=env,
+                            capture_output=True, text=True, timeout=15)
     except Exception as e:
         return f"❌ {e}"
     if st.returncode != 0:

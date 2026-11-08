@@ -31,7 +31,7 @@ import time
 
 from tools.base import BaseTool, truncate_output
 from tools.file_state import tracker
-from tools.file_tools import resolve_path
+from tools.file_tools import resolve_path, resolve_write_path
 from tools.test_runner import python_bin
 from tools.todo_tools import state as todo_state
 
@@ -306,7 +306,7 @@ class ReproduceBugTool(BaseTool):
 
     def _write_test(self, workspace: str, test_rel: str, test_code: str) -> str:
         try:
-            abs_path = resolve_path(workspace, test_rel)
+            abs_path = resolve_write_path(workspace, test_rel)
         except ValueError as e:
             return f"Error: {e}"
         rel = os.path.relpath(abs_path, workspace)
