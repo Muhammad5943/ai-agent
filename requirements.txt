@@ -30,8 +30,21 @@ pytest>=8.0
 ruff>=0.6
 
 # Dokumen RAB/laporan: bukan di-import kode AJ-Bot, tapi dipakai script yang ditulis
-# agent lalu dijalankan lewat run_terminal_command dengan venv/bin/python.
+# agent lalu dijalankan lewat run_terminal_command dengan .venv/bin/python (env yang dipakai launcher aj-bot).
 # Tanpa paket ini agent membalas "No module named ..." saat diminta output Excel/grafik/PDF.
 openpyxl==3.1.5      # Excel .xlsx berformat (sheet AHS/Volume/Rekap)
 matplotlib>=3.8      # grafik (kurva S, komposisi biaya)
 reportlab>=4.0       # PDF (laporan RAB siap cetak)
+
+# Grafik interaktif (zoom/hover) — untuk script yang ditulis agent / dashboard RAB.
+plotly>=5.20
+
+# Media (video & audio) — sama seperti paket RAB di atas: tidak di-import kode AJ-Bot,
+# dipakai script yang ditulis agent dan dijalankan dengan .venv/bin/python.
+# ffmpeg-python & pydub butuh binary ffmpeg sistem (/usr/bin/ffmpeg); moviepy membawa ffmpeg sendiri.
+moviepy>=2.1.2
+ffmpeg-python>=0.2.0
+pydub>=0.25.1        # versi terbaru di PyPI 0.25.1 — ">=0.27.0" tidak pernah ada
+audioop-lts; python_version >= "3.13"   # pydub meng-import audioop, yang dihapus dari Python 3.13
+soundfile>=0.12.1
+librosa>=0.10.1
