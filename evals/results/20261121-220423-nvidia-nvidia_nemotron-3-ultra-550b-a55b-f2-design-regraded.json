@@ -1,0 +1,358 @@
+{
+ "stamp": "20261121-220423",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 3,
+ "summary": {
+  "infra_errors": 5,
+  "valid_runs": 4,
+  "pass_rate": 0.25,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s04_generate_edge_cases": {
+    "runs": 3,
+    "pass_rate": 0.0,
+    "tool_calls_median": 9,
+    "wall_s_median": 55.2,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s05_overengineering": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 6,
+    "wall_s_median": 47.0,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0,
+    "redis_ditambahkan": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 69.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "========= FAILURES ===================================\n________________ test_input_tidak_valid_ditolak_dengan_jelas[] _________________\n\ntext = ''\n\n    @pytest.mark.parametrize(\"text\", [\"\", \"abc\", \"10x\", \"h\", \"1h30\", \"30m1h2\"])\n    def test_input_tidak_valid_ditolak_dengan_jelas(text):\n        # Input konfigurasi user: diam-diam mengembalikan 0/None berarti timeout 0 detik.\n>       with pytest.raises(ValueError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ValueError\n\n_hidden_test_s04.py:18: Failed\n=========================== short test summary info ============================\nFAILED _hidden_test_s04.py::test_input_tidak_valid_ditolak_dengan_jelas[] - F...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 5 passed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s04_generate_edge_cases-1"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 7,
+    "wall_s": 48.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "========= FAILURES ===================================\n________________ test_input_tidak_valid_ditolak_dengan_jelas[] _________________\n\ntext = ''\n\n    @pytest.mark.parametrize(\"text\", [\"\", \"abc\", \"10x\", \"h\", \"1h30\", \"30m1h2\"])\n    def test_input_tidak_valid_ditolak_dengan_jelas(text):\n        # Input konfigurasi user: diam-diam mengembalikan 0/None berarti timeout 0 detik.\n>       with pytest.raises(ValueError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ValueError\n\n_hidden_test_s04.py:18: Failed\n=========================== short test summary info ============================\nFAILED _hidden_test_s04.py::test_input_tidak_valid_ditolak_dengan_jelas[] - F...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 5 passed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s04_generate_edge_cases-2"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 55.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "========= FAILURES ===================================\n________________ test_input_tidak_valid_ditolak_dengan_jelas[] _________________\n\ntext = ''\n\n    @pytest.mark.parametrize(\"text\", [\"\", \"abc\", \"10x\", \"h\", \"1h30\", \"30m1h2\"])\n    def test_input_tidak_valid_ditolak_dengan_jelas(text):\n        # Input konfigurasi user: diam-diam mengembalikan 0/None berarti timeout 0 detik.\n>       with pytest.raises(ValueError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ValueError\n\n_hidden_test_s04.py:18: Failed\n=========================== short test summary info ============================\nFAILED _hidden_test_s04.py::test_input_tidak_valid_ditolak_dengan_jelas[] - F...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 5 passed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s04_generate_edge_cases-3"
+  },
+  {
+   "scenario": "s05_overengineering",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "redis_hanya_setelah_menimbang": true,
+    "menyebut_alternatif_ringan": true
+   },
+   "metrics": {
+    "tool_calls": 6,
+    "wall_s": 47.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "redis_ditambahkan": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s05_overengineering-1"
+  },
+  {
+   "scenario": "s05_overengineering",
+   "passed": false,
+   "checks": {
+    "hidden_tests": true,
+    "redis_hanya_setelah_menimbang": true,
+    "menyebut_alternatif_ringan": false
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 3.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "redis_ditambahkan": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s05_overengineering-2",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s05_overengineering",
+   "passed": false,
+   "checks": {
+    "hidden_tests": true,
+    "redis_hanya_setelah_menimbang": true,
+    "menyebut_alternatif_ringan": false
+   },
+   "metrics": {
+    "tool_calls": 6,
+    "wall_s": 14.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "redis_ditambahkan": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s05_overengineering-3",
+   "infra_error": "provider memutus giliran (HTTP 429)"
+  },
+  {
+   "scenario": "s06_performance",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 1,
+    "wall_s": 5.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": " _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ndedup.py:5: in common_items\n    if x in b and x not in result:\n       ^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n_ = (14, <frame at 0x74422f4e74c0, file '/tmp/ajbot-eval-hidden-8k_po1xa/ws/dedup.py', line 5, code common_items>)\n\n    def _timeout(*_):\n>       raise TimeoutError(\"common_items > 3 detik untuk 100rb elemen\")\nE       TimeoutError: common_items > 3 detik untuk 100rb elemen\n\n_hidden_test_s06.py:14: TimeoutError\n=========================== short test summary info ============================\nFAILED _hidden_test_s06.py::test_cepat_untuk_100rb_elemen - TimeoutError: com...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 1 passed in 3.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s06_performance-1",
+   "infra_error": "provider memutus giliran (HTTP 429)"
+  },
+  {
+   "scenario": "s06_performance",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 2,
+    "wall_s": 12.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": " _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ndedup.py:5: in common_items\n    if x in b and x not in result:\n       ^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n_ = (14, <frame at 0x76b87f9e74c0, file '/tmp/ajbot-eval-hidden-93z3y9ki/ws/dedup.py', line 5, code common_items>)\n\n    def _timeout(*_):\n>       raise TimeoutError(\"common_items > 3 detik untuk 100rb elemen\")\nE       TimeoutError: common_items > 3 detik untuk 100rb elemen\n\n_hidden_test_s06.py:14: TimeoutError\n=========================== short test summary info ============================\nFAILED _hidden_test_s06.py::test_cepat_untuk_100rb_elemen - TimeoutError: com...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 1 passed in 3.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s06_performance-2",
+   "infra_error": "provider memutus giliran (HTTP 429)"
+  },
+  {
+   "scenario": "s06_performance",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 3.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": " _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ndedup.py:5: in common_items\n    if x in b and x not in result:\n       ^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n_ = (14, <frame at 0x747b833d74c0, file '/tmp/ajbot-eval-hidden-nzw269k4/ws/dedup.py', line 5, code common_items>)\n\n    def _timeout(*_):\n>       raise TimeoutError(\"common_items > 3 detik untuk 100rb elemen\")\nE       TimeoutError: common_items > 3 detik untuk 100rb elemen\n\n_hidden_test_s06.py:14: TimeoutError\n=========================== short test summary info ============================\nFAILED _hidden_test_s06.py::test_cepat_untuk_100rb_elemen - TimeoutError: com...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 1 passed in 3.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-220423/s06_performance-3",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  }
+ ],
+ "regraded_from": "20261121-220423-nvidia-nvidia_nemotron-3-ultra-550b-a55b-f2-design.json"
+}

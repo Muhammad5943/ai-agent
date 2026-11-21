@@ -139,7 +139,17 @@ def infra_error(run: Run) -> str:
     data perilaku. Menghitungnya sebagai GAGAL membuat model terlihat bodoh padahal
     tidak pernah menjawab — kejadian nyata 21 Nov: nemotron-3-super balas 410 Gone.
     """
-    if run.tool_calls() or run.timed_out:
+    if run.timed_out:
+        return ""
+    # Giliran yang DIPUTUS provider di tengah jalan (429 kuota/RPM, 5xx) juga bukan data
+    # perilaku, walau sempat memanggil beberapa tool. Kejadian nyata 21 Nov: kuota NIM
+    # habis di tengah s06, run tercatat GAGAL dengan 1-2 tool. Di -p auto, tingkat yang
+    # gagal dilaporkan "gagal (transient) … turun"; "Error API:" di jawaban berarti
+    # seluruh rantai menyerah.
+    cut = _API_ERROR.search(run.answer or "")
+    if cut:
+        return f"provider memutus giliran (HTTP {cut.group(1)})"
+    if run.tool_calls():
         return ""
     if run.returncode != 0:
         codes = _API_ERROR.findall(getattr(run, "stderr", ""))
@@ -322,6 +332,9 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=900, help="detik per run")
     ap.add_argument("--max-iterations", type=int, default=30)
     ap.add_argument("--label", default="", help="nama tambahan di file hasil (mis. 'baseline')")
+    ap.add_argument("--pause", type=int, default=0, help="jeda detik antar-run (batas RPM provider)")
+    ap.add_argument("--retries", type=int, default=2, help="ulang run yang kena 429/5xx")
+    ap.add_argument("--retry-wait", type=int, default=90, help="detik tunggu sebelum mengulang")
     ap.add_argument("--self-check", action="store_true")
     ap.add_argument("--compare", nargs=2, metavar=("A.json", "B.json"))
     ap.add_argument("--regrade", metavar="HASIL.json",
@@ -366,6 +379,19 @@ def main() -> int:
             run.scenario = name
             run.original = os.path.join(SCENARIO_DIR, name, "workspace")
             err = infra_error(run)
+            for attempt in range(args.retries):
+                if not err or not any(c in err for c in ("429", "HTTP 5")):
+                    break
+                # Batas RPM/kuota: tunggu lalu ulangi dari workspace bersih.
+                print(f"[{err}; ulang dalam {args.retry_wait}s]", end=" ", flush=True)
+                time.sleep(args.retry_wait)
+                shutil.rmtree(run_dir)
+                os.makedirs(run_dir)
+                ws = prepare_workspace(name, os.path.join(run_dir, "ws"))
+                run = run_ajbot(ws, prompt, run_dir, args)
+                run.scenario = name
+                run.original = os.path.join(SCENARIO_DIR, name, "workspace")
+                err = infra_error(run)
             try:
                 res = grade(run)
             except Exception as e:  # penilai rusak tidak boleh menghentikan seluruh batch
@@ -383,6 +409,8 @@ def main() -> int:
             failed = [k for k, v in res["checks"].items() if not v]
             print((f"ERROR {err}" if err else "LULUS" if res["passed"] else "GAGAL " + ",".join(failed))
                   + f"  ({res['metrics']['tool_calls']} tool, {res['metrics']['wall_s']}s)")
+            if args.pause:
+                time.sleep(args.pause)
 
     summary = summarize(results)
     print_summary(summary)

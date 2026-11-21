@@ -191,3 +191,13 @@ def test_s04_menolak_nol_sah_tapi_string_kosong_wajib_ditolak(tmp_path):
         '    m = _DURATION.fullmatch', '    if not text:\n        return 0\n    m = _DURATION.fullmatch')
     assert not _variant(tmp_path / "b", "s04_generate_edge_cases",
                         {"timeutil.py": kosong_jadi_nol})["passed"]
+
+
+def test_giliran_diputus_provider_di_tengah_jalan_juga_error(tmp_path):
+    from run_evals import infra_error
+    run = Run("s06_performance", str(tmp_path), str(tmp_path), returncode=0,
+              answer="Error API: Error code: 429 - {'status': 429, 'title': 'Too Many Requests'}",
+              events=[{"type": "tool_start", "name": "read_file", "args": {}}])
+    assert infra_error(run) == "provider memutus giliran (HTTP 429)"
+    run.answer = "Selesai. Contoh pesan: 'Error code 429' ditangani dengan retry."
+    assert infra_error(run) == ""

@@ -247,6 +247,7 @@ def common_metrics(run: Run) -> dict:
         # Di -p auto router bisa pindah model karena 503/timeout; hasil dua run hanya
         # sebanding bila model yang MELAYANI sama.
         "model": end.get("model"),
+        "design_gated": end.get("design_gated"),
         "task_mode": end.get("task_mode"),
         "task_mode_initial": end.get("task_mode_initial"),
         "verified_by_agent": end.get("verified"),

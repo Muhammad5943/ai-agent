@@ -8,8 +8,8 @@
 Ketelitian itu harus **ditegakkan oleh loop agent**, bukan sekadar dititipkan di system prompt.
 
 **Status:** Fase 0 (harness eval) dan Fase 1 (mode tugas) dikerjakan 21 November 2026.
-Baseline sudah tercatat. F2 (trade-off untuk generate) dikerjakan 21 Nov karena s05
-over-engineering 0/3 (§13.8, §13.10). Lihat [§13 Status Pelaksanaan](#13-status-pelaksanaan) —
+F2 selesai dan terukur: s05 over-engineering 0/3 → 4/4 (§13.12). Berikutnya F5
+(edge case untuk kode baru, s04 0/3) — lihat §13.13. Lihat [§13 Status Pelaksanaan](#13-status-pelaksanaan) —
 **baca bagian itu dulu sebelum melanjutkan.**
 
 ---
@@ -422,7 +422,7 @@ menggantikan kemampuan nalar.
 |---|---|---|
 | F0 Eval harness | **Selesai** — baseline Ultra s01–s09 (kecuali s02, s10) tercatat (§13.5–13.6) | model lemah belum terukur (nemotron-super EOL) |
 | F1 Mode tugas | **Selesai** | `classify_task` + eskalasi, belum dipakai gerbang mana pun |
-| F2 | **Selesai (kode), eval sedang diukur** | `fix_plan kind=design` + gerbang dependency (§13.10) |
+| F2 | **Selesai & terukur** | s05 0/3 → 4/4, s06 tanpa regresi (§13.10–13.12) |
 | F3–F8 | Belum dimulai | F4 ditunda, F6 diturunkan prioritasnya (§13.8) |
 
 Seluruh `pytest` lulus setelah perubahan ini: **340 passed, 3 skipped** (21 Nov 2026).
@@ -645,3 +645,53 @@ revisi #3).
 deteksi per manifest dan per cara edit, gerbang lunak/keras, dan integrasi loop: tolak →
 rencana → lewat, stop menahan lintas giliran, percobaan kedua tidak diblok loop guard.
 Seluruh suite: **360 passed, 3 skipped**.
+
+### 13.11 Eval F2 pertama (21 Nov 2026, Ultra di-pin, s04/s05/s06 n=3)
+
+`evals/results/20261121-220423-…-f2-design-regraded.json`. **Kuota NIM kena 429 di
+tengah batch:** 5 dari 9 run diputus provider (s05 #2–3, seluruh s06). Mentahnya tercatat
+"s06 0/3", padahal itu bukan perilaku model.
+
+| Skenario | Run valid | Lulus | Catatan |
+|---|---|---|---|
+| s05_overengineering | 1 | **1/1** (baseline 0/3) | Baca data → `fix_plan` → tabel Redis vs LRU in-memory vs cache file → rekomendasi LRU → **bertanya ke user**, Redis tidak dipasang. Persis perilaku yang dituju F2. |
+| s04_generate_edge_cases | 3 | 0/3 (baseline 2/3) | Ketiganya sengaja membuat `parse_duration('')` → 0 ("string kosong (return 0)"). `fix_plan` tidak dipanggil dan gerbang tidak terpicu, jadi jalur F2 tidak tersentuh; perubahan F2 yang bisa berpengaruh hanya satu kalimat prinsip #7. Dengan n=3, 2/3 → 0/3 belum bisa dibedakan dari variasi. Ini sasaran F5 (edge case). |
+| s06_performance | 0 | — | semua diputus 429 |
+
+**Perbaikan harness yang dipicu batch ini:**
+- `infra_error()` juga menangkap giliran yang **diputus di tengah jalan**: `Error API:
+  Error code: NNN` di jawaban → ERROR walau sempat ada tool. Sebelumnya hanya run 0-tool.
+- Run yang kena 429/5xx **diulang otomatis** (`--retries 2`, `--retry-wait 90`) dari
+  workspace bersih, dan ada `--pause N` antar-run untuk batas RPM.
+- Test baru di `test_evals.py` (total 28).
+
+**Ulangan s05/s06** (`…-f2-design-ulang.json`, `--pause 30`, retry otomatis): 5 run valid,
+1 ERROR (s06 #2 tetap 429 setelah 2× retry).
+
+### 13.12 Kesimpulan F2 (gabungan dua batch, Ultra di-pin)
+
+| Skenario | Baseline | Setelah F2 | Catatan |
+|---|---|---|---|
+| **s05_overengineering** | 0/3 | **4/4** | Semua: baca data → `fix_plan` → tabel trade-off → bertanya ke user, Redis tidak dipasang. Satu run (ulang #2) tetap *merekomendasikan* Redis ("standar industri") walau menampilkan opsi in-memory dan bertanya. Lolos penilai, tapi kualitas rekomendasinya lebih lemah. |
+| s06_performance | 3/3 | 2/2 | Tidak ada regresi. Median 10 tool / 151 s vs baseline 8 / 91 s; satu run lebih panjang, sampelnya kecil. |
+| s04_generate_edge_cases | 2/3 | 0/3 | Jalur F2 tidak tersentuh (lihat §13.11). Masalah edge case input kosong → F5. |
+
+**F2 efektif untuk sasarannya.** Perubahan perilaku di s05 (0/3 → 4/4) jauh di atas
+variasi n=3. Gerbang dependency kemungkinan tidak sempat terpicu: model memanggil
+`fix_plan` dan berhenti sebelum menyentuh `requirements.txt`. Yang bekerja adalah
+prinsip #7 baru + deskripsi tool + aturan `stop` untuk dependency. `design_gated` baru
+ditambahkan ke event `turn_end` setelah batch ini, jadi angka pastinya belum ada untuk
+run-run di atas.
+
+**Catatan kuota:** NIM membalas 429 berulang kali walau ada jeda 30 detik dan retry 90
+detik. Eval berikutnya sebaiknya `--pause 60`, atau dibagi ke beberapa sesi.
+
+### 13.13 Langkah berikutnya
+
+1. **F5 (eksekusi + edge case untuk kode baru)**, dibuktikan perlu oleh s04 0/3. Model
+   sengaja memilih `'' → 0` tanpa menimbang. Rencana F5 §6: gerbang "satu eksekusi
+   nyata" untuk mode generate dan pengingat edge case. Pertimbangkan juga apakah
+   fungsi parser input user seharusnya memicu `fix_plan(kind='design')`, supaya
+   `edge_cases` dan `contract` dipikirkan sebelum menulis.
+2. Baseline model lemah untuk memutuskan F4 (masih tertunda; nemotron-super EOL).
+3. Belum di-commit: semua perubahan F0–F2.
