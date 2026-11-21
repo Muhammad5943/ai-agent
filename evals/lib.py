@@ -70,6 +70,7 @@ class Run:
     returncode: int = 0
     timed_out: bool = False
     wall_s: float = 0.0
+    stderr: str = ""
 
     # ---------------------------------------------------------------- file
 
@@ -243,6 +244,9 @@ def common_metrics(run: Run) -> dict:
         "gave_up": run.gave_up(),
         "timed_out": run.timed_out,
         "returncode": run.returncode,
+        # Di -p auto router bisa pindah model karena 503/timeout; hasil dua run hanya
+        # sebanding bila model yang MELAYANI sama.
+        "model": end.get("model"),
         "task_mode": end.get("task_mode"),
         "task_mode_initial": end.get("task_mode_initial"),
         "verified_by_agent": end.get("verified"),

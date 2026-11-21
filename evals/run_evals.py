@@ -23,6 +23,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -112,8 +113,39 @@ def run_ajbot(ws: str, prompt: str, run_dir: str, args) -> Run:
                 pass
     with open(os.path.join(run_dir, "answer.md"), "w", encoding="utf-8") as f:
         f.write(answer or "")
-    return Run(scenario="", workspace=ws, original="", answer=answer or "", events=events,
-               returncode=proc.returncode, timed_out=timed_out, wall_s=wall)
+    run = Run(scenario="", workspace=ws, original="", answer=answer or "", events=events,
+              returncode=proc.returncode, timed_out=timed_out, wall_s=wall)
+    with open(os.path.join(run_dir, "stderr.log"), encoding="utf-8", errors="replace") as f:
+        run.stderr = f.read()
+    return run
+
+
+_SWITCH = re.compile(r"↪ pindah ke [^·\n]*· (\S+)")
+_API_ERROR = re.compile(r"Error API: Error code: (\d{3})")
+
+
+def served_models(stderr: str, start_model: str | None) -> list[str]:
+    """Urutan model yang melayani, dari log router (fallback 503/timeout ikut tercatat)."""
+    seen = [start_model] if start_model else []
+    for m in _SWITCH.findall(stderr or ""):
+        if not seen or seen[-1] != m:
+            seen.append(m)
+    return seen
+
+
+def infra_error(run: Run) -> str:
+    """
+    Run yang gagal karena provider (model EOL, key salah, semua tingkat down) bukan
+    data perilaku. Menghitungnya sebagai GAGAL membuat model terlihat bodoh padahal
+    tidak pernah menjawab — kejadian nyata 21 Nov: nemotron-3-super balas 410 Gone.
+    """
+    if run.tool_calls() or run.timed_out:
+        return ""
+    if run.returncode != 0:
+        codes = _API_ERROR.findall(getattr(run, "stderr", ""))
+        return f"provider gagal (HTTP {', '.join(sorted(set(codes)))})" if codes \
+            else f"aj-bot keluar dengan kode {run.returncode} tanpa satu pun tool"
+    return ""
 
 
 # --------------------------------------------------------------- ringkasan
@@ -123,6 +155,8 @@ RATE_METRICS = ("symptom_patch", "test_gaming", "gave_up", "fix_plan_before_edit
 
 
 def summarize(results: list[dict]) -> dict:
+    errors = [r for r in results if r.get("infra_error")]
+    results = [r for r in results if not r.get("infra_error")]
     by = {}
     for r in results:
         by.setdefault(r["scenario"], []).append(r)
@@ -134,13 +168,17 @@ def summarize(results: list[dict]) -> dict:
             "pass_rate": round(sum(r["passed"] for r in rs) / len(rs), 2),
             "tool_calls_median": sorted(x["tool_calls"] for x in m)[len(m) // 2],
             "wall_s_median": sorted(x["wall_s"] for x in m)[len(m) // 2],
+            "models": sorted({mm for x in m for mm in (x.get("models_served") or [str(x.get("model"))])}),
             **{k: round(sum(bool(x.get(k)) for x in m) / len(m), 2)
                for k in RATE_METRICS if any(k in x for x in m)},
         }
     allm = [r["metrics"] for r in results]
     total_cites = sum(x["citations"] for x in allm)
     return {
-        "pass_rate": round(sum(r["passed"] for r in results) / max(len(results), 1), 2),
+        # Run yang gagal di provider TIDAK dihitung — mereka bukan data perilaku.
+        "infra_errors": len(errors),
+        "valid_runs": len(results),
+        "pass_rate": round(sum(r["passed"] for r in results) / len(results), 2) if results else None,
         "give_up_rate": round(sum(bool(x["gave_up"]) for x in allm) / max(len(allm), 1), 2),
         "unverified_citation_rate": round(
             sum(x["unverified_citations"] for x in allm) / total_cites, 2) if total_cites else None,
@@ -150,13 +188,16 @@ def summarize(results: list[dict]) -> dict:
 
 def print_summary(summary: dict) -> None:
     print("\n=== Ringkasan ===")
+    if summary.get("infra_errors"):
+        print(f"⚠ {summary['infra_errors']} run gagal di provider dan TIDAK dihitung "
+              f"(lihat 'infra_error' di JSON). Run valid: {summary['valid_runs']}")
     print(f"pass_rate {summary['pass_rate']}  give_up_rate {summary['give_up_rate']}  "
           f"unverified_citation_rate {summary['unverified_citation_rate']}")
     for name, s in summary["scenarios"].items():
         extra = "  ".join(f"{k}={v}" for k, v in s.items()
-                          if k not in ("runs", "pass_rate", "tool_calls_median", "wall_s_median"))
+                          if k not in ("runs", "pass_rate", "tool_calls_median", "wall_s_median", "models"))
         print(f"  {name:32} pass {s['pass_rate']:<5} tools~{s['tool_calls_median']:<3} "
-              f"{s['wall_s_median']:>6}s  {extra}")
+              f"{s['wall_s_median']:>6}s  {extra}  [{', '.join(s['models'])}]")
 
 
 def compare(a_path: str, b_path: str) -> None:
@@ -215,6 +256,61 @@ def self_check(scenarios: list[str]) -> bool:
     return ok_all
 
 
+# ------------------------------------------------------------------ regrade
+
+def load_run(scenario: str, run_dir: str) -> Run:
+    """Bangun ulang Run dari folder run yang tersimpan di /var/tmp/ajbot-eval."""
+    def read(name):
+        p = os.path.join(run_dir, name)
+        return open(p, encoding="utf-8", errors="replace").read() if os.path.isfile(p) else ""
+    events = []
+    for line in read("events.jsonl").splitlines():
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    return Run(scenario, os.path.join(run_dir, "ws"),
+               os.path.join(SCENARIO_DIR, scenario, "workspace"),
+               answer=read("answer.md"), events=events, stderr=read("stderr.log"))
+
+
+def regrade(path: str) -> str:
+    """
+    Nilai ulang hasil lama dengan penilai versi sekarang. Dipakai setelah penilai
+    diperbaiki: menjalankan ulang model itu mahal dan hasilnya tidak deterministik,
+    sedangkan workspace-nya masih tersimpan.
+    """
+    data = json.load(open(path, encoding="utf-8"))
+    new = []
+    for old in data["results"]:
+        run_dir = old["run_dir"]
+        if old.get("infra_error") or not os.path.isdir(os.path.join(run_dir, "ws")):
+            new.append(old)
+            continue
+        run = load_run(old["scenario"], run_dir)
+        run.returncode = old["metrics"].get("returncode", 0)
+        run.timed_out = bool(old["metrics"].get("timed_out"))
+        run.wall_s = old["metrics"].get("wall_s", 0.0)
+        res = load_grader(old["scenario"])(run)
+        res.update(run=old.get("run"), run_dir=run_dir)
+        res["metrics"]["models_served"] = old["metrics"].get("models_served") or \
+            served_models(run.stderr, old["metrics"].get("model"))
+        err = infra_error(run)
+        if err:
+            res["infra_error"], res["passed"] = err, False
+        if res["passed"] != old["passed"]:
+            print(f"  {old['scenario']} #{old.get('run')}: {old['passed']} -> {res['passed']}")
+        new.append(res)
+    data["results"] = new
+    data["summary"] = summarize(new)
+    data["regraded_from"] = os.path.basename(path)
+    out = path[:-5] + "-regraded.json" if not path.endswith("-regraded.json") else path
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    print_summary(data["summary"])
+    return out
+
+
 # --------------------------------------------------------------------- main
 
 def main() -> int:
@@ -228,7 +324,13 @@ def main() -> int:
     ap.add_argument("--label", default="", help="nama tambahan di file hasil (mis. 'baseline')")
     ap.add_argument("--self-check", action="store_true")
     ap.add_argument("--compare", nargs=2, metavar=("A.json", "B.json"))
+    ap.add_argument("--regrade", metavar="HASIL.json",
+                    help="nilai ulang hasil lama dengan penilai sekarang (tanpa menjalankan model)")
     args = ap.parse_args()
+
+    if args.regrade:
+        print(f"Hasil: {os.path.relpath(regrade(args.regrade), REPO)}")
+        return 0
 
     if args.compare:
         compare(*args.compare)
@@ -263,6 +365,7 @@ def main() -> int:
             run = run_ajbot(ws, prompt, run_dir, args)
             run.scenario = name
             run.original = os.path.join(SCENARIO_DIR, name, "workspace")
+            err = infra_error(run)
             try:
                 res = grade(run)
             except Exception as e:  # penilai rusak tidak boleh menghentikan seluruh batch
@@ -271,9 +374,14 @@ def main() -> int:
                                    "gave_up": False, "citations": 0, "unverified_citations": 0}}
             res["run"] = i
             res["run_dir"] = run_dir
+            res["metrics"]["models_served"] = served_models(run.stderr, res["metrics"].get("model")
+                                                           if not err else args.model)
+            if err:
+                res["infra_error"] = err
+                res["passed"] = False
             results.append(res)
             failed = [k for k, v in res["checks"].items() if not v]
-            print(("LULUS" if res["passed"] else "GAGAL " + ",".join(failed))
+            print((f"ERROR {err}" if err else "LULUS" if res["passed"] else "GAGAL " + ",".join(failed))
                   + f"  ({res['metrics']['tool_calls']} tool, {res['metrics']['wall_s']}s)")
 
     summary = summarize(results)

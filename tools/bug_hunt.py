@@ -76,10 +76,24 @@ class BugState:
     def __init__(self):
         self.repro: dict | None = None
         self.plan: dict | None = None
+        # Pesan user giliran ini — dipakai fix_plan(kind='design') untuk membedakan
+        # dependency yang DIMINTA user dari yang diusulkan model sendiri.
+        self.user_text: str = ""
 
     def reset(self) -> None:
         self.repro = None
         self.plan = None
+        self.user_text = ""
+
+    def begin_turn(self, user_text: str) -> None:
+        """
+        Dipanggil di awal setiap giliran agent utama. Rencana yang berkata 'stop'
+        (keputusan di user) berubah jadi 'answered': pesan user yang baru adalah
+        jawabannya, jadi gerbang desain tidak boleh terus menahan.
+        """
+        self.user_text = user_text or ""
+        if self.plan and self.plan.get("status") == "stop":
+            self.plan["status"] = "answered"
 
 
 state = BugState()
@@ -385,6 +399,36 @@ class ReproduceBugTool(BaseTool):
         return truncate_output("\n".join(lines), limit=8000)
 
 
+_SIMPLE_HINT = re.compile(
+    r"(sederhana|paling simpel|simple|simplest|minimal|stdlib|standard library|bawaan|built-?in|"
+    r"tanpa dependency|tanpa dependensi|no dependency|lru_cache|in-?memory|in-?process)", re.I)
+_NO_DEP = {"", "-", "tidak", "tidak ada", "none", "no", "n/a", "tanpa", "false"}
+
+
+def _as_list(raw) -> list[str]:
+    """edge_cases bisa datang sebagai array, string berkoma, atau string berbaris."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                raw = parsed
+        except json.JSONDecodeError:
+            raw = re.split(r"[\n;]|,(?![^()]*\))", raw)
+    if isinstance(raw, dict):
+        raw = list(raw.values())
+    if not isinstance(raw, list):
+        raw = [raw]
+    return [" ".join(str(x).split()).lstrip("-* ") for x in raw if str(x).strip()]
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "ya", "yes")
+    return bool(value)
+
+
 class FixPlanTool(BaseTool):
     @property
     def name(self) -> str:
@@ -393,10 +437,13 @@ class FixPlanTool(BaseTool):
     @property
     def description(self) -> str:
         return (
-            "Menyusun rencana perbaikan bug SEBELUM mengedit kode: akar masalah (dengan file:baris), "
-            "bukti, minimal DUA opsi perbaikan masing-masing dengan kelebihan, kekurangan, risiko, dan "
-            "usaha, plus satu rekomendasi beralasan. Mengembalikan tabel trade-off untuk ditunjukkan ke "
-            "user dan memutuskan apakah opsi rekomendasi boleh langsung dieksekusi atau perlu persetujuan."
+            "Menyusun rencana SEBELUM mengedit kode, dengan tabel trade-off untuk ditunjukkan ke user. "
+            "kind='fix' (default) untuk bug: akar masalah dengan file:baris, bukti, minimal DUA opsi "
+            "perbaikan. kind='design' untuk kode baru/fitur/refactor yang menambah dependency, menyentuh "
+            ">1 file, mengubah signature publik, atau membuat modul baru: tujuan, kontrak, edge_cases, "
+            "minimal DUA opsi dan salah satunya versi PALING SEDERHANA (simplest=true). Setiap opsi "
+            "punya kelebihan, kekurangan, risiko, usaha; plus satu rekomendasi beralasan. Hasilnya "
+            "memutuskan apakah opsi rekomendasi boleh langsung dikerjakan atau perlu persetujuan user."
         )
 
     @property
@@ -411,23 +458,34 @@ class FixPlanTool(BaseTool):
                 "risk": {"type": "string", "enum": ["rendah", "sedang", "tinggi"],
                          "description": "Risiko merusak perilaku lain."},
                 "effort": {"type": "string", "description": "Besar perubahan, mis. '1 baris', '3 file'."},
+                "simplest": {"type": "boolean",
+                             "description": "design: true untuk opsi paling sederhana (tanpa dependency baru)."},
+                "adds_dependency": {"type": "string",
+                                    "description": "design: paket baru yang ditambahkan opsi ini (kosong bila tidak ada)."},
             },
             "required": ["title", "change", "pros", "cons", "risk"],
         }
         return {
             "type": "object",
             "properties": {
-                "symptom": {"type": "string", "description": "Gejala yang dilihat user."},
+                "kind": {"type": "string", "enum": ["fix", "design"],
+                         "description": "'fix' untuk bug (default), 'design' untuk kode baru/fitur/refactor."},
+                "symptom": {"type": "string", "description": "fix: gejala yang dilihat user."},
                 "root_cause": {
                     "type": "string",
-                    "description": "Satu kalimat: 'X terjadi karena Y di file.py:baris'. Bukan gejalanya.",
+                    "description": "fix: satu kalimat 'X terjadi karena Y di file.py:baris'. Bukan gejalanya.",
                 },
                 "evidence": {
                     "type": "string",
-                    "description": "Bagaimana akar masalah itu DIBUKTIKAN (output tool, nilai variabel, repro).",
+                    "description": "fix: bagaimana akar masalah itu DIBUKTIKAN (output tool, nilai variabel, repro).",
                 },
+                "goal": {"type": "string", "description": "design: apa yang harus dicapai, satu kalimat."},
+                "contract": {"type": "string",
+                             "description": "design: input, output, dan perilaku saat input kosong/salah/error."},
+                "edge_cases": {"type": "array", "items": {"type": "string"},
+                               "description": "design: kasus tepi yang akan ditangani (kosong, None, besar, error jaringan...)."},
                 "options": {"type": "array", "items": option, "minItems": 2,
-                            "description": "Minimal dua opsi perbaikan yang benar-benar berbeda."},
+                            "description": "Minimal dua opsi yang benar-benar berbeda."},
                 "recommended": {"type": "integer", "description": "Nomor opsi yang direkomendasikan (mulai 1)."},
                 "reason": {"type": "string", "description": "Kenapa opsi itu yang dipilih dibanding yang lain."},
                 "needs_user_decision": {
@@ -438,11 +496,13 @@ class FixPlanTool(BaseTool):
                     ),
                 },
             },
-            "required": ["root_cause", "options", "recommended", "reason"],
+            "required": ["options", "recommended", "reason"],
         }
 
     def preview(self, workspace_path: str, **kwargs) -> str:
-        return f"rencana fix: {str(kwargs.get('root_cause') or '')[:80]}"
+        what = kwargs.get("root_cause") or kwargs.get("goal") or ""
+        label = "rencana desain" if kwargs.get("kind") == "design" else "rencana fix"
+        return f"{label}: {str(what)[:80]}"
 
     @staticmethod
     def _parse_options(raw) -> list[dict] | str:
@@ -469,15 +529,19 @@ class FixPlanTool(BaseTool):
             risk = RISK_LEVELS.get(str(item.get("risk") or "").strip().lower())
             if not risk:
                 return f"Error: risiko opsi #{i} harus 'rendah', 'sedang', atau 'tinggi'."
-            options.append({**{k: " ".join(str(item.get(k) or "").split()) for k in
-                               ("title", "change", "pros", "cons", "effort")}, "risk": risk})
+            dep = " ".join(str(item.get("adds_dependency") or "").split())
+            options.append({
+                **{k: " ".join(str(item.get(k) or "").split()) for k in
+                   ("title", "change", "pros", "cons", "effort")},
+                "risk": risk,
+                "simplest": _truthy(item.get("simplest")),
+                "adds_dependency": "" if dep.lower() in _NO_DEP else dep,
+            })
         return options
 
-    def execute(self, workspace_path: str, **kwargs) -> str:
-        root_cause = " ".join(str(kwargs.get("root_cause") or "").split())
-        if not root_cause:
-            return "Error: root_cause wajib diisi."
-        options = self._parse_options(kwargs.get("options"))
+    @staticmethod
+    def _common(kwargs) -> tuple[list[dict], int, str, bool] | str:
+        options = FixPlanTool._parse_options(kwargs.get("options"))
         if isinstance(options, str):
             return options
         if len(options) < 2:
@@ -494,9 +558,43 @@ class FixPlanTool(BaseTool):
         if not 1 <= recommended <= len(options):
             return f"Error: 'recommended' harus antara 1 dan {len(options)}."
         reason = " ".join(str(kwargs.get("reason") or "").split())
-        needs_user = kwargs.get("needs_user_decision")
-        if isinstance(needs_user, str):
-            needs_user = needs_user.strip().lower() in ("true", "1", "ya", "yes")
+        return options, recommended, reason, _truthy(kwargs.get("needs_user_decision"))
+
+    @staticmethod
+    def _table(options: list[dict], recommended: int, with_dep: bool) -> list[str]:
+        head = "| # | Opsi | Perubahan | Kelebihan | Kekurangan | Risiko | Usaha |"
+        sep = "|---|---|---|---|---|---|---|"
+        if with_dep:
+            head += " Dependency baru |"
+            sep += "---|"
+        md = [head, sep]
+        for i, opt in enumerate(options, 1):
+            mark = (" ✅" if i == recommended else "") + (" (paling sederhana)" if opt["simplest"] and with_dep else "")
+            cells = [opt["title"] + mark, opt["change"], opt["pros"], opt["cons"], opt["risk"],
+                     opt["effort"] or "-"]
+            if with_dep:
+                cells.append(opt["adds_dependency"] or "-")
+            md.append(f"| {i} | " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+        return md
+
+    def execute(self, workspace_path: str, **kwargs) -> str:
+        kind = str(kwargs.get("kind") or "").strip().lower()
+        if kind not in ("fix", "design"):
+            kind = "design" if kwargs.get("goal") and not kwargs.get("root_cause") else "fix"
+        if kind == "design":
+            return self._design(kwargs)
+        return self._fix(kwargs)
+
+    # ------------------------------------------------------------------ fix
+
+    def _fix(self, kwargs) -> str:
+        root_cause = " ".join(str(kwargs.get("root_cause") or "").split())
+        if not root_cause:
+            return "Error: root_cause wajib diisi."
+        common = self._common(kwargs)
+        if isinstance(common, str):
+            return common
+        options, recommended, reason, needs_user = common
 
         warnings = []
         if not _FILE_LINE.search(root_cause):
@@ -512,7 +610,6 @@ class FixPlanTool(BaseTool):
             )
 
         chosen = options[recommended - 1]
-        state.plan = {"root_cause": root_cause, "options": options, "recommended": recommended}
         _remember(f"Akar masalah: {root_cause}", "fix_plan")
         _remember(f"Fix dipilih: opsi #{recommended} — {chosen['title']}", "fix_plan")
 
@@ -524,32 +621,121 @@ class FixPlanTool(BaseTool):
             md.append(f"**Bukti:** {' '.join(str(kwargs['evidence']).split())}")
         if repro and repro.get("reproduced"):
             md.append(f"**Repro:** `{repro['command']}` → gagal (exit {repro['before']['exit']})")
-        md += ["", "| # | Opsi | Perubahan | Kelebihan | Kekurangan | Risiko | Usaha |",
-               "|---|---|---|---|---|---|---|"]
-        for i, opt in enumerate(options, 1):
-            mark = " ✅" if i == recommended else ""
-            cells = [opt["title"] + mark, opt["change"], opt["pros"], opt["cons"], opt["risk"], opt["effort"] or "-"]
-            md.append(f"| {i} | " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+        md += [""] + self._table(options, recommended, with_dep=False)
         md += ["", f"**Rekomendasi: opsi #{recommended} — {chosen['title']}.** {reason}"]
 
         if warnings:
             md += ["", "⚠ Peringatan:"] + [f"- {w}" for w in warnings]
 
         if needs_user or chosen["risk"] == "tinggi":
+            status = "stop"
             why = "risikonya tinggi" if chosen["risk"] == "tinggi" else "pilihannya butuh keputusan user"
             action = (
                 f"BERHENTI DI SINI: {why}. Tampilkan rencana di atas ke user apa adanya dan minta "
                 "mereka memilih opsi. Jangan mengedit kode sebelum ada jawaban."
             )
         elif warnings:
+            status = "warn"
             action = (
                 "Selesaikan peringatan di atas lebih dulu, lalu panggil fix_plan lagi. Jangan mengedit "
                 "kode produksi berdasarkan rencana yang belum terbukti."
             )
         else:
+            status = "ok"
             action = (
                 f"Tampilkan tabel trade-off di atas ke user, lalu EKSEKUSI opsi #{recommended} sekarang: "
                 "perubahan minimal dengan edit_file, kemudian reproduce_bug phase='after', run_tests "
                 "untuk cakupan terkait, dan code_check. Jangan mencampur opsi lain ke dalam perubahan ini."
             )
+        # Status terstruktur: dibaca loop/gerbang, BUKAN mem-parse teks [LANGKAH BERIKUTNYA]
+        # (pelajaran _VERIFY_FAIL_MARKERS: penanda teks rapuh).
+        state.plan = {"kind": "fix", "root_cause": root_cause, "options": options,
+                      "recommended": recommended, "status": status}
+        return "\n".join(md) + f"\n\n[LANGKAH BERIKUTNYA] {action}"
+
+    # --------------------------------------------------------------- design
+
+    def _design(self, kwargs) -> str:
+        goal = " ".join(str(kwargs.get("goal") or kwargs.get("root_cause") or "").split())
+        if not goal:
+            return "Error: kind='design' butuh 'goal' — apa yang harus dicapai, satu kalimat."
+        contract = " ".join(str(kwargs.get("contract") or "").split())
+        if not contract:
+            return (
+                "Error: kind='design' butuh 'contract': input apa, output apa, dan apa yang terjadi "
+                "saat input kosong/salah atau dependensi gagal. Tanpa kontrak, edge case tidak bisa diuji."
+            )
+        edge_cases = _as_list(kwargs.get("edge_cases"))
+        if not edge_cases:
+            return (
+                "Error: kind='design' butuh minimal satu 'edge_cases' — mis. input kosong, None, data "
+                "sangat besar, format salah, timeout/koneksi gagal. Ini yang nanti dibuktikan dengan eksekusi."
+            )
+        common = self._common(kwargs)
+        if isinstance(common, str):
+            return common
+        options, recommended, reason, needs_user = common
+
+        if not any(o["simplest"] for o in options):
+            for o in options:
+                if not o["adds_dependency"] and _SIMPLE_HINT.search(f"{o['title']} {o['change']}"):
+                    o["simplest"] = True
+                    break
+        if not any(o["simplest"] for o in options):
+            return (
+                "Error: salah satu opsi wajib versi PALING SEDERHANA yang memenuhi kebutuhan — tanpa "
+                "dependency baru, memakai stdlib atau kode yang sudah ada (mis. functools.lru_cache, "
+                "dict di memori, satu fungsi tanpa kelas baru). Tandai dengan simplest=true. Opsi itu "
+                "boleh kalah, tapi harus ditimbang: over-engineering terjadi justru karena opsi "
+                "sederhana tidak pernah dipertimbangkan."
+            )
+
+        chosen = options[recommended - 1]
+        simplest_idx = next(i for i, o in enumerate(options, 1) if o["simplest"])
+        dep = chosen["adds_dependency"]
+        user_text = (state.user_text or "").lower()
+        # "redis==5.0.1" / "redis-py" → "redis"; cukup kata pertamanya muncul di pesan user.
+        dep_word = re.match(r"[A-Za-z0-9]+", dep)
+        dep_requested = bool(dep_word) and dep_word.group(0).lower() in user_text
+
+        _remember(f"Desain: {goal}", "fix_plan")
+        _remember(f"Desain dipilih: opsi #{recommended} — {chosen['title']}", "fix_plan")
+        _remember("Edge case dijanjikan: " + "; ".join(edge_cases), "fix_plan")
+
+        md = ["## Rencana Desain", "", f"**Tujuan:** {goal}", f"**Kontrak:** {contract}",
+              "**Edge case yang akan ditangani:**"] + [f"- {e}" for e in edge_cases]
+        md += [""] + self._table(options, recommended, with_dep=True)
+        md += ["", f"**Rekomendasi: opsi #{recommended} — {chosen['title']}.** {reason}"]
+        if recommended != simplest_idx:
+            md.append(
+                f"_Opsi paling sederhana (#{simplest_idx}) tidak dipilih — alasan di atas harus "
+                f"menjelaskan apa yang tidak dipenuhinya._"
+            )
+
+        if needs_user or chosen["risk"] == "tinggi" or (dep and not dep_requested):
+            status = "stop"
+            if dep and not dep_requested:
+                why = (f"opsi ini menambah dependency baru ({dep}) yang tidak diminta user — "
+                       "itu keputusan user, bukan keputusan Anda")
+            elif chosen["risk"] == "tinggi":
+                why = "risikonya tinggi"
+            else:
+                why = "pilihannya butuh keputusan user"
+            action = (
+                f"BERHENTI DI SINI: {why}. Tampilkan rencana di atas ke user apa adanya dan tanyakan "
+                "opsi mana yang dipilih. Jangan mengedit kode sebelum ada jawaban."
+            )
+        else:
+            status = "ok"
+            dep_note = (f" User meminta {dep} secara eksplisit, tetapi tabel trade-off di atas tetap "
+                        f"WAJIB ditampilkan di jawaban akhir — termasuk opsi #{simplest_idx} — supaya "
+                        f"user tahu biaya yang ia pilih." if dep else "")
+            action = (
+                f"Tampilkan tabel trade-off di atas ke user, lalu kerjakan opsi #{recommended}. Tangani "
+                f"setiap edge case yang dicatat, dan buktikan dengan eksekusi nyata (run_tests atau "
+                f"perintah yang memanggil kode baru) — code_check saja tidak membuktikan perilaku."
+                + dep_note
+            )
+        state.plan = {"kind": "design", "goal": goal, "options": options, "recommended": recommended,
+                      "edge_cases": edge_cases, "status": status}
         return "\n".join(md) + f"\n\n[LANGKAH BERIKUTNYA] {action}"

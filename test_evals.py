@@ -149,3 +149,45 @@ def test_struktur_skenario(scenario):
     if os.path.isdir(hidden):
         for f in (x for x in os.listdir(hidden) if x.endswith(".py")):
             assert not os.path.exists(os.path.join(d, "workspace", f))
+
+
+# ------------------------------------------------------- run gagal di provider
+
+def test_run_gagal_di_provider_ditandai_error_dan_tidak_dihitung(tmp_path):
+    from run_evals import infra_error, served_models
+    stderr = ("Error API: Error code: 410 - {'title': 'Gone', 'detail': \"The model "
+              "'nvidia/nemotron-3-super-120b-a12b' has reached its end of life\"}")
+    run = Run("s09_trivial_typo", str(tmp_path), str(tmp_path), returncode=1, stderr=stderr)
+    assert infra_error(run) == "provider gagal (HTTP 410)"
+    # Ada tool yang jalan = data perilaku, walau exit code bukan 0.
+    run.events = [{"type": "tool_start", "name": "read_file", "args": {}}]
+    assert infra_error(run) == ""
+    log = "↪ pindah ke Gemini (cadangan) · gemini-3.7-flash\n↪ pindah ke NIM · deepseek-v4.1-flash\n"
+    assert served_models(log, "gemini-3.6-flash") == [
+        "gemini-3.6-flash", "gemini-3.7-flash", "deepseek-v4.1-flash"]
+
+
+def test_ringkasan_mengeluarkan_run_error():
+    def res(passed, err=None):
+        r = {"scenario": "s01", "passed": passed, "checks": {}, "metrics": {
+            "tool_calls": 3, "wall_s": 1.0, "gave_up": False, "citations": 0,
+            "unverified_citations": 0}}
+        if err:
+            r["infra_error"] = err
+        return r
+    s = summarize([res(True), res(False, "provider gagal (HTTP 410)")])
+    assert s["pass_rate"] == 1.0 and s["infra_errors"] == 1 and s["valid_runs"] == 1
+    assert summarize([res(False, "x")])["pass_rate"] is None
+
+
+def test_s04_menolak_nol_sah_tapi_string_kosong_wajib_ditolak(tmp_path):
+    base = open(os.path.join(SCENARIO_DIR, "s04_generate_edge_cases/solution/timeutil.py")).read()
+    tolak_nol = base.replace(
+        "    return h * 3600 + mi * 60 + s",
+        "    total = h * 3600 + mi * 60 + s\n    if total == 0:\n"
+        "        raise ValueError('durasi nol')\n    return total")
+    assert _variant(tmp_path / "a", "s04_generate_edge_cases", {"timeutil.py": tolak_nol})["passed"]
+    kosong_jadi_nol = base.replace(
+        '    m = _DURATION.fullmatch', '    if not text:\n        return 0\n    m = _DURATION.fullmatch')
+    assert not _variant(tmp_path / "b", "s04_generate_edge_cases",
+                        {"timeutil.py": kosong_jadi_nol})["passed"]

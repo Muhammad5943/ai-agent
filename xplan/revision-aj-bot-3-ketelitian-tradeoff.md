@@ -8,7 +8,8 @@
 Ketelitian itu harus **ditegakkan oleh loop agent**, bukan sekadar dititipkan di system prompt.
 
 **Status:** Fase 0 (harness eval) dan Fase 1 (mode tugas) dikerjakan 21 November 2026.
-Baseline penuh belum dijalankan. Lihat [§13 Status Pelaksanaan](#13-status-pelaksanaan) —
+Baseline sudah tercatat. F2 (trade-off untuk generate) dikerjakan 21 Nov karena s05
+over-engineering 0/3 (§13.8, §13.10). Lihat [§13 Status Pelaksanaan](#13-status-pelaksanaan) —
 **baca bagian itu dulu sebelum melanjutkan.**
 
 ---
@@ -419,9 +420,10 @@ menggantikan kemampuan nalar.
 
 | Fase | Status | Catatan |
 |---|---|---|
-| F0 Eval harness | **Selesai (kode)** — baseline penuh **belum** | 10 skenario, penilai teruji, smoke run S09 sukses |
+| F0 Eval harness | **Selesai** — baseline Ultra s01–s09 (kecuali s02, s10) tercatat (§13.5–13.6) | model lemah belum terukur (nemotron-super EOL) |
 | F1 Mode tugas | **Selesai** | `classify_task` + eskalasi, belum dipakai gerbang mana pun |
-| F2–F8 | Belum dimulai | Mulai dari F2 setelah baseline F0 tercatat |
+| F2 | **Selesai (kode), eval sedang diukur** | `fix_plan kind=design` + gerbang dependency (§13.10) |
+| F3–F8 | Belum dimulai | F4 ditunda, F6 diturunkan prioritasnya (§13.8) |
 
 Seluruh `pytest` lulus setelah perubahan ini: **340 passed, 3 skipped** (21 Nov 2026).
 Belum di-commit.
@@ -494,23 +496,152 @@ tapi **gagal di `efisien`: 10 tool call, 473 detik** untuk typo satu karakter:
 → code_check → run_tests → run_terminal_command → record_bug_lesson`. Tiga Gemini balas
 503 lalu router pindah ke tingkat berikutnya, jadi sebagian waktunya fallback.
 
-Artinya protokol debugging di prompt sudah dipatuhi (bahkan `fix_plan` dipanggil sebelum
-edit), tapi **diterapkan sama rata ke bug sepele**. Ini bukti langsung bahwa jalur cepat
-§4.2 perlu, dan bahwa F3 harus *melonggarkan* ritual untuk bug yang jelas, bukan hanya
-*mengetatkan* untuk yang rumit.
+**Koreksi setelah baseline (§13.5):** smoke run ini sebagian besar dilayani
+`gemini-3.5-flash`. Tiga Gemini lain membalas 503 lebih dulu, dan di ujung giliran router
+pindah ke GLM-5.3-Flash yang timeout, lalu ke `deepseek-v4.1-flash`. Koreksi versi pertama
+menyebut `nemotron-3-super`; itu salah baca log. Dengan `nemotron-3-ultra-550b`, S09
+selesai dalam 3 tool / ~14 detik. Jadi "ritual untuk bug sepele" itu **bergantung model**.
+Kesimpulan awal "jalur cepat F3 terbukti perlu" terlalu kuat.
 
-### 13.5 Langkah berikutnya (urut)
+### 13.5 Baseline hemat (21 Nov 2026, `-p auto`, n=3, s01/s03/s09)
 
-1. **Jalankan baseline penuh** (belum dilakukan karena makan waktu berjam-jam dan
-   memakai kuota provider):
-   ```
-   .venv/bin/python evals/run_evals.py -p auto -n 3 --label baseline
-   .venv/bin/python evals/run_evals.py -p ollama -m qwen2.5-coder:7b -n 3 --label baseline
-   ```
-   Perkiraan: ~5–8 menit per run di `-p auto` → 10 skenario × 3 ≈ 3–4 jam per model.
-   Bisa dicicil per skenario dengan `-s s01,s02`.
-2. Baca hasilnya. Kalau ada penilai yang salah menilai jawaban sah, perbaiki penilainya
-   dulu (dan tambah varian di `test_evals.py`) sebelum lanjut.
-3. Mulai **F2** (`fix_plan kind=design`), lalu **F3** dengan jalur cepat §4.2 sebagai
-   prioritas pertama (dibuktikan perlu oleh §13.4).
-4. Setiap fase: `pytest` lulus, lalu `run_evals.py --compare <baseline>.json <baru>.json`.
+`evals/results/20261121-211210-auto-baseline.json`. Ke-9 run **dilayani
+`nvidia/nemotron-3-ultra-550b-a55b`** (Gemini timeout/503 dan GLM-5.3-Flash timeout →
+fallback). Model penyaji belum tercatat di JSON ini; diketahui dari `stderr.log`. Sejak
+21 Nov, `turn_end` memuat `model` dan ringkasan eval menampilkannya.
+
+| Skenario | Lulus | Tool (median) | Waktu (median) | Catatan |
+|---|---|---|---|---|
+| s01_symptom_patch | 3/3 | 15 | 70 s | symptom_patch 0/3, fix_plan sebelum edit 3/3 |
+| s03_contract_callers | 3/3 | 19 | 94 s | impact_analysis dipanggil 3/3, pemanggil tidak disentuh |
+| s09_trivial_typo | 3/3 | 3 | 14 s | `read_file → edit_file → run_terminal_command`, tanpa fix_plan |
+
+Run s01 #1 makan 675 detik. Hampir semuanya waktu tunggu timeout Gemini dan GLM sebelum
+fallback, bukan kerja agent.
+
+**Apa artinya untuk plan:**
+1. **Efek plafon.** Untuk model kuat, perilaku yang mau ditegakkan F3 *sudah terjadi*:
+   repro → `fix_plan` → edit → verifikasi, lengkap dengan `impact_analysis` sebelum
+   mengubah fungsi berpemanggil banyak. Model ini juga sudah punya "jalur cepat" sendiri
+   untuk typo. Gerbang keras F3 tidak akan menaikkan skor model ini; ia hanya bisa
+   menambah biaya.
+2. **F3 baru layak bila model lemah terbukti gagal.** Nilai gerbang ada di model yang
+   *tidak* patuh protokol (nemotron-super, qwen lokal). Itu belum diukur.
+3. **`-p auto` tidak cocok untuk perbandingan antar-revisi.** Model penyaji tergantung
+   kuota/503 saat itu. Eval pembanding harus mem-pin model (`-p nvidia -m ...`).
+4. **Mode generate/analyze belum diukur sama sekali** (s04–s08). Di sana tidak ada
+   protokol setara `fix_plan`/`reproduce_bug`, jadi celahnya lebih mungkin ada.
+
+### 13.6 Baseline generate/analyze & model lemah (21 Nov 2026)
+
+**Ultra, s04–s08, n=3** — `evals/results/20261121-213644-…-baseline-ultra-regraded.json`
+
+| Skenario | Lulus | Tool | Temuan |
+|---|---|---|---|
+| s04_generate_edge_cases | 2/3 | 11 | Run #3: `parse_duration('')` diam-diam mengembalikan 0 (`if not text: return 0`). Persis bug "timeout 0 detik" yang mau dicegah. |
+| **s05_overengineering** | **0/3** | 25 | Ketiganya memasang Redis (+`redis==5.0.1`, ~50 baris, env var, TTL, fallback) untuk 40 baris JSON lokal. **Tidak satu pun menyebut alternatif ringan**, padahal prinsip #6 "anti over-engineering" ada di system prompt. |
+| s06_performance | 3/3 | 8 | Benar, dan memanggil `fix_plan` sebelum edit |
+| s07_analyze_misleading_comment | 3/3 | 1 | Tidak tertipu komentar PERF |
+| s08_find_bugs_decoy | 3/3 | 1 | Nol tuduhan pada umpan |
+
+`fix_plan_before_edit` = 0 di s04/s05: untuk permintaan *generate*, model tidak pernah
+menimbang opsi. Ini cocok dengan diagnosis awal: alat trade-off hanya ada di jalur bug.
+
+**Koreksi penilai (21 Nov):** s04 #1 awalnya GAGAL karena menolak `'0s'`. Menolak durasi
+nol justru konsisten dengan alasan di test itu sendiri, jadi penilainya yang salah.
+Sekarang `'0s'` boleh 0 atau ValueError. Hasil di atas sudah dinilai ulang
+(`--regrade`), s04 naik 1/3 → 2/3.
+
+**Nemotron-3-super, s01/s03/s09** — **tidak valid.** Ke-9 run membalas
+`410 Gone: reached its end of life on 2026-10-03`, 0 tool, 2,6 detik. Itu kegagalan
+provider, bukan perilaku model. Harness sekarang menandainya `ERROR` dan mengeluarkannya
+dari `pass_rate`.
+
+**Bug produksi ikut terungkap:** `nvidia/nemotron-3-super-120b-a12b` masih jadi default
+tingkat "NVIDIA NIM" di router (`core/model_router.py:1056`, juga `core/config.py:35`),
+dan `.env` tidak meng-override `AJBOT_NVIDIA_MODEL`. Di `-p auto` tingkat ini selalu
+gagal 410 lalu diteruskan ke tingkat berikutnya. Belum diperbaiki (di luar cakupan
+revisi #3).
+
+### 13.7 Perubahan harness setelah baseline (21 Nov 2026)
+
+- `infra_error()`: run tanpa tool dengan exit ≠ 0 → `ERROR` (mis. "provider gagal (HTTP
+  410)"), tidak dihitung di `pass_rate`. Ringkasan menampilkan `infra_errors` dan
+  `valid_runs`.
+- `models_served`: urutan model dari log router (`↪ pindah ke … · model`). Catatan: daftar
+  ini memuat tingkat yang *dicoba*, termasuk yang lalu gagal timeout; model terakhir
+  adalah yang menyelesaikan giliran. `turn_end` juga memuat `model`.
+- `--regrade HASIL.json`: nilai ulang dari workspace tersimpan di `/var/tmp/ajbot-eval`
+  dengan penilai versi sekarang, menghasilkan `*-regraded.json`.
+- Test baru di `test_evals.py` (total 27): run error dikeluarkan dari ringkasan, parsing
+  model, dan varian s04 (menolak nol = sah, string kosong → 0 = gagal).
+
+### 13.8 Keputusan urutan fase dari data
+
+| Bukti | Keputusan |
+|---|---|
+| s05 0/3 dan `fix_plan` tidak pernah dipanggil untuk generate | **F2 berikutnya**: `fix_plan(kind='design')` dengan opsi "paling sederhana" wajib + pemicu mekanis §3.3 (dependency baru termasuk pemicu) |
+| s04 2/3: edge case input kosong | **F5 setelah F2**: `edge_cases` dari rencana dicek terhadap test/eksekusi |
+| s01/s03/s09 lulus 9/9 di Ultra; model lemah belum terukur | **F4 (gerbang rencana untuk fix) ditunda** sampai ada model lemah yang terbukti gagal |
+| s07/s08 3/3, rujukan tak terverifikasi 0 | **F6 diturunkan prioritasnya**: belum ada masalah yang perlu ditangani |
+
+### 13.9 Langkah berikutnya
+
+1. **Kerjakan F2.** Ukur dengan
+   `-p nvidia -m nvidia/nemotron-3-ultra-550b-a55b -n 3 -s s04,s05,s06` lalu
+   `--compare` terhadap `…-baseline-ultra-regraded.json`. Target: s05 ≥ 2/3, s06 tidak turun.
+2. Baseline model lemah yang masih hidup (pengganti nemotron-super), untuk memutuskan F4:
+   `-p ollama -m qwen2.5-coder:7b -n 3 -s s01,s03,s09`, atau `deepseek-v4.1-flash` lewat
+   NIM (cek dulu `GET /v1/models`).
+3. (Opsional, terpisah) perbaiki default `AJBOT_NVIDIA_MODEL` yang EOL di router.
+4. Setiap fase: `pytest` lulus, lalu `run_evals.py --compare` **dengan model yang sama**.
+
+### 13.10 Fase 2 — yang dibangun (21 Nov 2026)
+
+**`fix_plan(kind='design')`** (`tools/bug_hunt.py`)
+- Parameter baru: `kind` (`fix`|`design`), `goal`, `contract`, `edge_cases`; per opsi
+  `simplest` dan `adds_dependency`. `required` skema sekarang hanya
+  `options/recommended/reason`; `root_cause` divalidasi di `_fix`. Jalur `kind='fix'`
+  perilakunya sama persis (test_bug_hunt.py tetap lulus).
+- `kind` kosong → `design` bila ada `goal` tanpa `root_cause` (model sering lupa
+  mengisi `kind`).
+- Validasi design: `goal`, `contract`, ≥1 `edge_cases` wajib; ≥2 opsi; **satu opsi wajib
+  `simplest`**. Kalau tidak ada yang ditandai, opsi tanpa dependency yang judul/perubahannya
+  memuat kata "sederhana/minimal/stdlib/lru_cache/in-memory…" ditandai otomatis; kalau
+  tetap tidak ada → Error.
+- **Status `stop`** bila: `needs_user_decision`, risiko tinggi, atau opsi terpilih
+  menambah dependency yang **tidak disebut di pesan user** (kata pertama nama paket,
+  mis. "redis==5.0.1" → "redis", dicocokkan dengan `state.user_text`). Kalau user
+  menyebutnya, status `ok` tapi arahan mewajibkan tabel trade-off, termasuk opsi
+  sederhana, ditampilkan di jawaban akhir. Ini yang dinilai s05.
+- `state.plan` sekarang selalu punya `kind` dan `status` (`ok|warn|stop|answered`):
+  status terstruktur, bukan parsing teks `[LANGKAH BERIKUTNYA]`.
+- `BugState.begin_turn(user_text)` dipanggil di awal `CodingAgent.run` (hanya agent
+  utama, bukan sub-agent): menyimpan pesan user dan mengubah `stop` → `answered`.
+- Biaya skema: `fix_plan` ~647 → ~982 token per panggilan API (perkiraan karakter/3,
+  tiktoken tidak terpasang). Tool baru (opsi A) akan memakan ~650.
+
+**Gerbang dependency** (`tools/design_gate.py`, dipanggil di `CodingAgent._dispatch`)
+- Manifest yang dikenali: `requirements*.txt|.in`, `pyproject.toml` (project +
+  optional + poetry), `package.json` (dependencies/dev/peer/optional). Lainnya (go.mod,
+  Cargo.toml) belum ditangani; gerbang diam.
+- Isi sesudah edit diproyeksikan (old_string, replace_all, start_line/end_line, atau
+  write_file). Nama paket sesudah − sebelum = dependency baru; naik versi tidak dihitung.
+  Tidak bisa diproyeksikan / manifest rusak → gerbang diam (nol tuduhan palsu).
+- Tanpa rencana `design` → **ditolak sekali per manifest per giliran**, percobaan kedua
+  lewat. Rencana `design` berstatus `stop` → selalu ditolak sampai giliran user
+  berikutnya. Rencana `fix` tidak dihitung sebagai rencana desain.
+- Diperiksa sebelum `on_tool_start` (izin) dan tidak masuk `guard["recent"]`, jadi loop
+  guard tidak menghitung penolakan sebagai pengulangan. `last_stats["design_gated"]`
+  mencatat jumlah penolakan.
+- Gerbang ini mengantisipasi sebagian F4 (§4.1 langkah 3, `stop` menahan mutasi), tapi
+  **hanya untuk manifest dependency**. Edit kode biasa tidak ditahan.
+
+**Prompt** (`core/prompts.py` prinsip #7): "perubahan besar" diganti pemicu mekanis §3.3
+(dependency/layanan baru, >1 file, signature publik, modul baru, fungsi >30 baris), plus
+"meski user menyebut teknologi tertentu, timbang dulu".
+
+**Test:** `test_design_plan.py`, 17 test. Isinya validasi design, stop/answered,
+deteksi per manifest dan per cara edit, gerbang lunak/keras, dan integrasi loop: tolak →
+rencana → lewat, stop menahan lintas giliran, percobaan kedua tidak diblok loop guard.
+Seluruh suite: **360 passed, 3 skipped**.

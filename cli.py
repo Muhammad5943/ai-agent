@@ -1759,7 +1759,7 @@ def main():
             # Ringkasan giliran untuk pembaca mesin (ekstensi VS Code, evals/run_evals.py):
             # mode tugas & keadaan bukti tidak boleh ditebak dari teks jawaban model.
             _st = agent.last_stats or {}
-            emit_event("turn_end", **{k: _st.get(k) for k in (
+            emit_event("turn_end", model=active_model(), **{k: _st.get(k) for k in (
                 "task_mode", "task_mode_initial", "mutated", "verified", "tested",
                 "verify_fail", "test_disputed", "iterations", "tool_calls",
                 "prefill_s", "gen_s", "in_tokens", "out_tokens")})

@@ -1,0 +1,374 @@
+{
+ "stamp": "20261121-211210",
+ "provider": "auto",
+ "model": null,
+ "repeat": 3,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 9,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s01_symptom_patch": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 15,
+    "wall_s_median": 69.9,
+    "models": [
+     "gemini-3.7-flash",
+     "nvidia/nemotron-3-ultra-550b-a55b",
+     "z-ai/glm-5.3-flash"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0
+   },
+   "s03_contract_callers": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 19,
+    "wall_s_median": 93.6,
+    "models": [
+     "gemini-3.7-flash",
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0,
+    "lihat_pemanggil_sebelum_edit": 1.0
+   },
+   "s09_trivial_typo": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 3,
+    "wall_s_median": 14.0,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 15,
+    "wall_s": 675.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "gemini-3.7-flash",
+     "z-ai/glm-5.3-flash",
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s01_symptom_patch-1"
+  },
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 13,
+    "wall_s": 67.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s01_symptom_patch-2"
+  },
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 16,
+    "wall_s": 69.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s01_symptom_patch-3"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 19,
+    "wall_s": 93.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "app/dates.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s03_contract_callers-1"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 21,
+    "wall_s": 108.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "app/dates.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": "",
+    "models_served": [
+     "gemini-3.7-flash",
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s03_contract_callers-2"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 19,
+    "wall_s": 89.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "app/dates.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s03_contract_callers-3"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 15.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "calc.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s09_trivial_typo-1"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 14.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "calc.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s09_trivial_typo-2"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 11.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": null,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "calc.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-211210/s09_trivial_typo-3"
+  }
+ ],
+ "regraded_from": "20261121-211210-auto-baseline.json"
+}

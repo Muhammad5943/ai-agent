@@ -807,6 +807,11 @@ class CodingAgent:
             "tested": False,
         }
         user_text = _last_user_text(messages) or ""
+        if self.role is None:
+            # Hanya agent utama: tugas sub-agent bukan pesan user, dan tidak boleh
+            # mengubah status 'stop' rencana desain jadi 'answered'.
+            from tools.bug_hunt import state as bug_state
+            bug_state.begin_turn(user_text)
         guard["mode"] = classify_text(user_text)
         guard["mode_initial"] = guard["mode"]
         guard["user_text"] = user_text
@@ -1172,6 +1177,7 @@ class CodingAgent:
             "test_disputed": bool(guard.get("test_disputed") and guard.get("verify_fail")),
             "bugfix": bugfix,
             "tested": bool(guard.get("tested")),
+            "design_gated": guard.get("design_gated", 0),
             "task_mode": guard.get("mode", "chat"),
             "task_mode_initial": guard.get("mode_initial", "chat"),
         }
@@ -1204,6 +1210,20 @@ class CodingAgent:
             if on_tool_end:
                 on_tool_end(tool_name, blocked)
             return blocked
+
+        # Gerbang desain (revisi #3 F2): dependency baru tanpa rencana trade-off ditolak
+        # sekali. Diperiksa SEBELUM izin user, supaya user tidak diminta menyetujui sesuatu
+        # yang toh akan ditolak; dan tidak masuk `recent`, supaya tidak dihitung sebagai
+        # pengulangan oleh loop guard saat model mencoba lagi setelah menyusun rencana.
+        if tool_name in MUTATING_TOOLS:
+            from tools.bug_hunt import state as bug_state
+            from tools.design_gate import check as design_check
+            gated = design_check(workspace_path, tool_name, tool_args, guard, bug_state.plan)
+            if gated:
+                guard["design_gated"] = guard.get("design_gated", 0) + 1
+                if on_tool_end:
+                    on_tool_end(tool_name, gated)
+                return gated
         guard["recent"].append(signature)
 
         if on_tool_start:

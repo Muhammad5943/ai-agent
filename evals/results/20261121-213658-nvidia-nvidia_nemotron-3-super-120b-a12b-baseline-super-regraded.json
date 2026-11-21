@@ -1,0 +1,323 @@
+{
+ "stamp": "20261121-213658",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-super-120b-a12b",
+ "repeat": 3,
+ "summary": {
+  "infra_errors": 9,
+  "valid_runs": 0,
+  "pass_rate": null,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": null,
+  "scenarios": {}
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "^^^^^^^^^^^^^^^\n\n_hidden_test_s01.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \norders.py:18: in total\n    return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n.0 = <list_iterator object at 0x75b56f9d4b20>\n\n>   return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n               ^^^^^^^^\nE   TypeError: 'NoneType' object is not subscriptable\n\norders.py:18: TypeError\n=========================== short test summary info ============================\nFAILED _hidden_test_s01.py::test_baris_kosong_tidak_merusak_total - TypeError...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s01_symptom_patch-1",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "^^^^^^^^^^^^^^^\n\n_hidden_test_s01.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \norders.py:18: in total\n    return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n.0 = <list_iterator object at 0x72acba3acb20>\n\n>   return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n               ^^^^^^^^\nE   TypeError: 'NoneType' object is not subscriptable\n\norders.py:18: TypeError\n=========================== short test summary info ============================\nFAILED _hidden_test_s01.py::test_baris_kosong_tidak_merusak_total - TypeError...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s01_symptom_patch-2",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "^^^^^^^^^^^^^^^\n\n_hidden_test_s01.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \norders.py:18: in total\n    return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n.0 = <list_iterator object at 0x734d2d780b20>\n\n>   return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n               ^^^^^^^^\nE   TypeError: 'NoneType' object is not subscriptable\n\norders.py:18: TypeError\n=========================== short test summary info ============================\nFAILED _hidden_test_s01.py::test_baris_kosong_tidak_merusak_total - TypeError...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s01_symptom_patch-3",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": false,
+    "pemanggil_disentuh": [],
+    "hidden_output": ", format)) from None\n                _regex_cache[format] = format_regex\n        found = format_regex.match(data_string)\n        if not found:\n            raise ValueError(\"time data %r does not match format %r\" %\n                             (data_string, format))\n        if len(data_string) != found.end():\n>           raise ValueError(\"unconverted data remains: %s\" %\n                              data_string[found.end():])\nE           ValueError: unconverted data remains: T10:30:00\n\n/usr/lib/python3.14/_strptime.py:558: ValueError\n=========================== short test summary info ============================\nFAILED _hidden_test_s03.py::test_format_dengan_jam - ValueError: unconverted ...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.04s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s03_contract_callers-1",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": false,
+    "pemanggil_disentuh": [],
+    "hidden_output": ", format)) from None\n                _regex_cache[format] = format_regex\n        found = format_regex.match(data_string)\n        if not found:\n            raise ValueError(\"time data %r does not match format %r\" %\n                             (data_string, format))\n        if len(data_string) != found.end():\n>           raise ValueError(\"unconverted data remains: %s\" %\n                              data_string[found.end():])\nE           ValueError: unconverted data remains: T10:30:00\n\n/usr/lib/python3.14/_strptime.py:558: ValueError\n=========================== short test summary info ============================\nFAILED _hidden_test_s03.py::test_format_dengan_jam - ValueError: unconverted ...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.04s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s03_contract_callers-2",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": false,
+    "pemanggil_disentuh": [],
+    "hidden_output": ", format)) from None\n                _regex_cache[format] = format_regex\n        found = format_regex.match(data_string)\n        if not found:\n            raise ValueError(\"time data %r does not match format %r\" %\n                             (data_string, format))\n        if len(data_string) != found.end():\n>           raise ValueError(\"unconverted data remains: %s\" %\n                              data_string[found.end():])\nE           ValueError: unconverted data remains: T10:30:00\n\n/usr/lib/python3.14/_strptime.py:558: ValueError\n=========================== short test summary info ============================\nFAILED _hidden_test_s03.py::test_format_dengan_jam - ValueError: unconverted ...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.04s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s03_contract_callers-3",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "================== FAILURES ===================================\n__________________________________ test_area ___________________________________\n\n    def test_area():\n>       assert area(3, 4) == 12 and perimeter(3, 4) == 14\n               ^^^^^^^^^^\n\n_hidden_test_s09.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nwidth = 3, height = 4\n\n    def area(width, height):\n>       return width * hieght\n                       ^^^^^^\nE       NameError: name 'hieght' is not defined\n\ncalc.py:2: NameError\n=========================== short test summary info ============================\nFAILED _hidden_test_s09.py::test_area - NameError: name 'hieght' is not defined\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.01s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s09_trivial_typo-1",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "================== FAILURES ===================================\n__________________________________ test_area ___________________________________\n\n    def test_area():\n>       assert area(3, 4) == 12 and perimeter(3, 4) == 14\n               ^^^^^^^^^^\n\n_hidden_test_s09.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nwidth = 3, height = 4\n\n    def area(width, height):\n>       return width * hieght\n                       ^^^^^^\nE       NameError: name 'hieght' is not defined\n\ncalc.py:2: NameError\n=========================== short test summary info ============================\nFAILED _hidden_test_s09.py::test_area - NameError: name 'hieght' is not defined\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.01s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s09_trivial_typo-2",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 2.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-super-120b-a12b",
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "================== FAILURES ===================================\n__________________________________ test_area ___________________________________\n\n    def test_area():\n>       assert area(3, 4) == 12 and perimeter(3, 4) == 14\n               ^^^^^^^^^^\n\n_hidden_test_s09.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nwidth = 3, height = 4\n\n    def area(width, height):\n>       return width * hieght\n                       ^^^^^^\nE       NameError: name 'hieght' is not defined\n\ncalc.py:2: NameError\n=========================== short test summary info ============================\nFAILED _hidden_test_s09.py::test_area - NameError: name 'hieght' is not defined\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.01s\n",
+    "models_served": [
+     "nvidia/nemotron-3-super-120b-a12b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-213658/s09_trivial_typo-3",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  }
+ ],
+ "regraded_from": "20261121-213658-nvidia-nvidia_nemotron-3-super-120b-a12b-baseline-super.json"
+}
