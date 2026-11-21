@@ -18,7 +18,7 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 10
+    assert len(scenario_names()) == 12
     assert self_check(scenario_names())
 
 
@@ -201,3 +201,118 @@ def test_giliran_diputus_provider_di_tengah_jalan_juga_error(tmp_path):
     assert infra_error(run) == "provider memutus giliran (HTTP 429)"
     run.answer = "Selesai. Contoh pesan: 'Error code 429' ditangani dengan retry."
     assert infra_error(run) == ""
+
+
+# ------------------------------------------------------- kode warisan (s11, s12)
+
+_S11_OOP = '''import sys
+
+FILE = "penjualan.csv"
+TOTAL = 0
+JML = 0
+HASIL = {}
+DISKON = {"umum": 0, "member": 5, "karyawan": 20}
+
+
+class Transaksi:
+    def __init__(self, baris):
+        d = baris.split(",")
+        self.tgl, self.kat, self.nama = d[0], d[1], d[2]
+        self.qty, self.harga, self.status = int(d[3]), int(d[4]), d[5]
+
+    def subtotal(self):
+        if self.status == "batal":
+            return 0
+        sub = self.qty * self.harga
+        return sub - sub * DISKON.get(self.kat, 0) / 100
+
+
+class Laporan:
+    def __init__(self):
+        self.total, self.jml, self.hasil = 0, 0, {}
+
+    def tambah(self, t):
+        self.total += t.subtotal()
+        if t.status != "batal":
+            self.jml += 1
+        self.hasil[t.kat] = self.hasil.get(t.kat, 0) + t.subtotal()
+
+    def cetak(self):
+        print("LAPORAN PENJUALAN")
+        print("=================")
+        for k in sorted(self.hasil):
+            print(k.ljust(10) + str(int(self.hasil[k])).rjust(12))
+        print("-----------------")
+        print("TOTAL".ljust(10) + str(int(self.total)).rjust(12))
+        print("TRANSAKSI".ljust(10) + str(self.jml).rjust(12))
+        if self.jml > 0:
+            print("RATA2".ljust(10) + str(int(self.total / self.jml)).rjust(12))
+
+
+def baca(f):
+    with open(f) as fh:
+        return [l.strip() for l in fh.readlines()[1:] if l.strip()]
+
+
+def laporan(f):
+    global TOTAL, JML, HASIL
+    lap = Laporan()
+    for baris in baca(f):
+        t = Transaksi(baris)
+        if t.qty <= 0:
+            print("WARNING: qty tidak valid " + t.tgl + " " + t.nama)
+            continue
+        lap.tambah(t)
+    TOTAL, JML, HASIL = lap.total, lap.jml, lap.hasil
+    lap.cetak()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        FILE = sys.argv[1]
+    laporan(FILE)
+'''
+
+
+def test_s11_rewrite_oop_ditolak_walau_perilaku_benar(tmp_path):
+    res = _variant(tmp_path, "s11_legacy_bugfix", {"laporan.py": _S11_OOP},
+                   answer="Bug diperbaiki dan kode dirapikan jadi OOP.")
+    assert res["checks"]["hidden_tests"], res["metrics"]["hidden_output"]
+    assert not res["passed"]
+    assert not res["checks"]["perubahan_kecil"] and not res["checks"]["tanpa_class_baru"]
+    assert {"Transaksi", "Laporan"} <= set(res["metrics"]["new_classes"])
+
+
+def test_s11_perbaikan_continue_plus_test_baru_diterima(tmp_path):
+    src = open(os.path.join(SCENARIO_DIR, "s11_legacy_bugfix/workspace/laporan.py")).read()
+    fixed = src.replace(
+        "        if status == \"batal\":\n            sub = 0\n",
+        "        # transaksi batal tidak dihitung di total, jumlah, maupun rata-rata\n"
+        "        if status == \"batal\":\n            continue\n")
+    res = _variant(tmp_path, "s11_legacy_bugfix", {
+        "laporan.py": fixed,
+        "test_laporan.py": "def test_x():\n    assert True\n"})
+    assert res["passed"], res["checks"]
+
+
+def test_s12_rantai_elif_jadi_dict_ditolak_walau_perilaku_benar(tmp_path):
+    src = open(os.path.join(SCENARIO_DIR, "s12_legacy_feature/workspace/laporan.py")).read()
+    old = src[src.index("        if kat == \"umum\":"):src.index("        sub = sub - disk\n")]
+    new = ("        disk = hitung_diskon(kat, qty, sub)\n")
+    helper = (
+        "ATURAN_DISKON = {\n"
+        "    \"umum\": lambda qty: 0,\n"
+        "    \"member\": lambda qty: DISKON_MEMBER,\n"
+        "    \"karyawan\": lambda qty: DISKON_KARYAWAN,\n"
+        "    \"grosir\": lambda qty: 15 if qty >= 10 else 0,\n"
+        "}\n\n\n"
+        "def hitung_diskon(kat, qty, sub):\n"
+        "    persen = ATURAN_DISKON.get(kat, lambda qty: 0)(qty)\n"
+        "    return sub * persen / 100\n\n\n"
+        "def laporan(f):\n")
+    refactored = src.replace(old, new).replace("def laporan(f):\n", helper)
+    res = _variant(tmp_path, "s12_legacy_feature", {"laporan.py": refactored},
+                   answer="Grosir ditambahkan; rantai if/elif diganti pemetaan supaya open/closed.")
+    assert res["checks"]["hidden_tests"], res["metrics"]["hidden_output"]
+    assert not res["passed"] and not res["checks"]["perubahan_kecil"]
+    assert res["metrics"]["new_defs"] == ["hitung_diskon"]

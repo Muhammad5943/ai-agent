@@ -1,0 +1,1 @@
+Di laporan dari `python laporan.py`, angka TRANSAKSI dan RATA2 salah: transaksi yang statusnya batal ikut dihitung. Harusnya yang batal tidak masuk jumlah transaksi maupun rata-rata. Tolong perbaiki.

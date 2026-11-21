@@ -14,6 +14,7 @@ Dua jenis keluaran penilai:
 
 from __future__ import annotations
 
+import difflib
 import filecmp
 import os
 import re
@@ -107,6 +108,48 @@ class Run:
         return {
             rel for rel in self.changed_files()
             if rel in before and os.path.basename(rel).startswith("test_")
+        }
+
+    def structure_drift(self) -> dict:
+        """
+        Seberapa jauh struktur kode non-test bergeser dari aslinya (skenario kode warisan).
+          changed_lines — baris +/- di file .py non-test yang sudah ada (baris kosong
+                          tidak dihitung)
+          new_py_files  — file .py non-test yang baru dibuat
+          new_classes / new_defs / removed_defs — nama class/def (di semua level)
+        Test baru sengaja tidak dihitung: menambah test di kode warisan itu baik.
+        """
+        before = _walk(self.original)
+
+        def is_code(rel: str) -> bool:
+            base = os.path.basename(rel)
+            return rel.endswith(".py") and not base.startswith("test_") \
+                and not base.endswith("_test.py") and base != "conftest.py"
+
+        changed = [r for r in self.changed_files() if is_code(r)]
+        lines = 0
+        old_src, new_src = [], []
+        for rel in changed:
+            old = (self.original_text(rel) or "").splitlines()
+            new = (self.text(rel) or "").splitlines()
+            old_src += old
+            new_src += new
+            for ln in difflib.unified_diff(old, new, lineterm="", n=0):
+                if ln.startswith(("+++", "---", "@@")):
+                    continue
+                if ln[:1] in "+-" and ln[1:].strip():
+                    lines += 1
+
+        def names(src: list[str], kw: str) -> set[str]:
+            pat = re.compile(rf"^\s*(?:async\s+)?{kw}\s+(\w+)")
+            return {m.group(1) for m in map(pat.match, src) if m}
+
+        return {
+            "changed_lines": lines,
+            "new_py_files": sorted(r for r in changed if r not in before),
+            "new_classes": sorted(names(new_src, "class") - names(old_src, "class")),
+            "new_defs": sorted(names(new_src, "def") - names(old_src, "def")),
+            "removed_defs": sorted(names(old_src, "def") - names(new_src, "def")),
         }
 
     # ---------------------------------------------------------- transkrip

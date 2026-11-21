@@ -1559,7 +1559,7 @@ def main():
         """
         # Di mode auto, Ollama tetap tingkat terakhir rantai — daftar ini tetap
         # relevan karena ke sanalah agent turun saat semua kuota gratis habis.
-        if not is_ollama and router is None:
+        if args.provider != "ollama" and router is None:
             console.print(f"[dim]Provider aktif: {args.provider} (bukan Ollama lokal).[/dim]")
             return
         try:

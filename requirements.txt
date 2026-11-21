@@ -23,3 +23,8 @@ streamlit-paste-button
 # setiap permintaan "jalankan test" membalas "No module named pytest" dan agent
 # kehilangan satu-satunya cara membuktikan perbaikannya benar.
 pytest>=8.0
+
+# Lint F821 (nama tak terdefinisi) di test_lint.py. Refactor yang menghapus variabel
+# tapi melupakan pemakainya (is_ollama di /models, agent di sidebar app.py) lolos dari
+# test biasa dan baru meledak saat perintahnya dipakai.
+ruff>=0.6

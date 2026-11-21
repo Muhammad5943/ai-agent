@@ -259,7 +259,7 @@ class LearningMemory:
 class IntelligentAssistant:
     """Wrapper untuk enhance agent dengan learning capabilities"""
     
-    def __init__(self, base_agent, memory: LearnityMemory):
+    def __init__(self, base_agent, memory: LearningMemory):
         self.agent = base_agent
         self.memory = memory
     

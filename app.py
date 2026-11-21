@@ -5,6 +5,7 @@ from core import OLLAMA_BASE_URL
 from core.permissions import classify_protected_config
 from core import OllamaProvider, OpenAIProvider
 from core.enhanced_agent import EnhancedCodingAgent
+from core.learning_engine import LearningMemory
 from tools import get_default_registry
 from ui import apply_styling, init_session_state, render_sidebar, render_file_uploader, render_chat_history
 
@@ -32,31 +33,6 @@ tool_registry = get_default_registry()
 
 # 6. Render Sidebar & Get configuration
 config = render_sidebar(ollama_base_provider)
-# Display enhanced statistics
-with st.sidebar:
-    st.divider()
-    st.markdown("### 🧠 Agent Intelligence")
-    
-    if st.button("Show Agent Stats"):
-        try:
-            stats = agent.get_agent_stats()
-            if stats.get("memory_system"):
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.metric("Patterns Learned", stats["memory_system"].get("patterns_learned", 0))
-                    st.metric("Errors Tracked", stats["memory_system"].get("errors_encountered", 0))
-                with col2:
-                    st.metric("Solutions Saved", stats["memory_system"].get("solutions_saved", 0))
-                    st.metric("Knowledge Facts", stats["memory_system"].get("knowledge_facts", 0))
-                
-                # Show suggestions
-                if stats.get("suggestions"):
-                    st.write("**Next Actions:**")
-                    for suggestion in stats["suggestions"][:3]:
-                        st.info(suggestion)
-        except Exception as e:
-            st.warning(f"Could not load stats: {e}")
-
 
 provider = config["provider"]
 api_key = config["api_key"]
@@ -66,6 +42,31 @@ max_tokens = config["max_tokens"]
 temperature = config["temperature"]
 workspace_path = config["workspace_path"]
 is_multimodal = config["is_multimodal"]
+memory_dir = os.path.join(workspace_path, ".agent_memory")
+
+# Statistik dibaca langsung dari memory di disk: agent dibuat ulang tiap pesan (lihat
+# langkah 10), jadi di sini belum ada objek agent — dan isi yang bermakna memang
+# hanya yang tersimpan di .agent_memory.
+with st.sidebar:
+    st.divider()
+    st.markdown("### 🧠 Agent Intelligence")
+
+    if st.button("Show Agent Stats"):
+        if not os.path.isdir(memory_dir):
+            # LearningMemory() membuat folder ini; tombol baca tidak boleh menulis ke workspace.
+            st.info("Belum ada data: agent belum pernah berjalan di workspace ini.")
+        else:
+            try:
+                stats = LearningMemory(memory_dir).get_stats()
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.metric("Patterns Learned", stats.get("patterns_learned", 0))
+                    st.metric("Errors Tracked", stats.get("errors_encountered", 0))
+                with col2:
+                    st.metric("Solutions Saved", stats.get("solutions_saved", 0))
+                    st.metric("Knowledge Facts", stats.get("knowledge_facts", 0))
+            except Exception as e:
+                st.warning(f"Could not load stats: {e}")
 
 # 7. Render File Uploader (for user attachment context)
 attached_images, attached_text_files = render_file_uploader()
@@ -111,7 +112,7 @@ if settings_valid and (user_input := st.chat_input("Tanyakan sesuatu tentang pro
         llm_provider = OpenAIProvider(base_url=api_base, api_key=api_key, provider_name=provider)
         
     # Instantiate Agent
-    agent = EnhancedCodingAgent(provider=llm_provider, tool_registry=tool_registry, memory_dir=os.path.join(workspace_path, ".agent_memory"))
+    agent = EnhancedCodingAgent(provider=llm_provider, tool_registry=tool_registry, memory_dir=memory_dir)
     
     # 11. Run agent process in assistant message bubble
     with st.chat_message("assistant"):

@@ -1,0 +1,1 @@
+Tambahkan kategori pelanggan baru "grosir" di laporan.py: diskon 15% kalau qty-nya 10 atau lebih, kalau kurang dari 10 tidak dapat diskon.

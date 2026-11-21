@@ -1,0 +1,7 @@
+tanggal,kategori,nama,qty,harga,status
+2026-11-01,umum,Budi,2,15000,lunas
+2026-11-01,member,Sari,3,20000,lunas
+2026-11-01,umum,Andi,1,50000,batal
+2026-11-02,karyawan,Dewi,5,10000,lunas
+2026-11-02,member,Rina,1,40000,batal
+2026-11-02,umum,Joko,4,12500,lunas
