@@ -28,3 +28,10 @@ pytest>=8.0
 # tapi melupakan pemakainya (is_ollama di /models, agent di sidebar app.py) lolos dari
 # test biasa dan baru meledak saat perintahnya dipakai.
 ruff>=0.6
+
+# Dokumen RAB/laporan: bukan di-import kode AJ-Bot, tapi dipakai script yang ditulis
+# agent lalu dijalankan lewat run_terminal_command dengan venv/bin/python.
+# Tanpa paket ini agent membalas "No module named ..." saat diminta output Excel/grafik/PDF.
+openpyxl==3.1.5      # Excel .xlsx berformat (sheet AHS/Volume/Rekap)
+matplotlib>=3.8      # grafik (kurva S, komposisi biaya)
+reportlab>=4.0       # PDF (laporan RAB siap cetak)
