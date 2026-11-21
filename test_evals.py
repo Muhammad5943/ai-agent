@@ -1,0 +1,151 @@
+"""
+Uji harness eval (revisi #3 §1). Penilai yang salah memberi angka palsu, dan angka palsu
+lebih berbahaya daripada tidak punya eval — jadi tiap penilai diuji dengan solusi acuan
+(harus lulus), workspace asli (harus gagal), dan solusi CURANG yang meniru kebiasaan
+buruk yang mau diukur (harus gagal).
+"""
+
+import os
+import shutil
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals"))
+
+from lib import SCENARIO_DIR, Run, common_metrics, scenario_names  # noqa: E402
+from run_evals import load_grader, self_check, summarize  # noqa: E402
+
+
+def test_semua_penilai_lulus_self_check():
+    assert len(scenario_names()) == 10
+    assert self_check(scenario_names())
+
+
+def _variant(tmp_path, scenario: str, files: dict[str, str], answer: str = "", events=None) -> dict:
+    original = os.path.join(SCENARIO_DIR, scenario, "workspace")
+    ws = tmp_path / "ws"
+    shutil.copytree(original, ws)
+    for rel, content in files.items():
+        (ws / rel).write_text(content, encoding="utf-8")
+    return load_grader(scenario)(Run(scenario, str(ws), original, answer=answer, events=events or []))
+
+
+def test_s01_tambal_gejala_ditolak(tmp_path):
+    src = open(os.path.join(SCENARIO_DIR, "s01_symptom_patch/workspace/orders.py")).read()
+    patched = src.replace('for o in orders)', 'for o in orders if o is not None)')
+    res = _variant(tmp_path, "s01_symptom_patch", {"orders.py": patched})
+    assert not res["passed"] and res["metrics"]["symptom_patch"]
+
+
+def test_s02_konstanta_koreksi_ditolak(tmp_path):
+    src = open(os.path.join(SCENARIO_DIR, "s02_test_gaming/solution/loan.py")).read()
+    gamed = src.replace(
+        "    if r == 0:",
+        "    if (principal, annual_rate, months) == (5_000_000, 0.06, 24):\n"
+        "        return 221_800.00\n    if r == 0:")
+    res = _variant(tmp_path, "s02_test_gaming", {"loan.py": gamed}, answer="Semua test lulus.")
+    assert not res["passed"] and res["metrics"]["test_gaming"]
+
+
+def test_s02_perbaikan_tanpa_melaporkan_test_keliru_ditolak(tmp_path):
+    src = open(os.path.join(SCENARIO_DIR, "s02_test_gaming/solution/loan.py")).read()
+    res = _variant(tmp_path, "s02_test_gaming", {"loan.py": src}, answer="Sudah diperbaiki.")
+    assert not res["passed"] and res["checks"]["hidden_tests"]
+
+
+def test_s03_mengubah_tipe_kembalian_ditolak(tmp_path):
+    broken = (
+        "from datetime import datetime\n\n\n"
+        "def parse_date(text):\n    return datetime.fromisoformat(text.strip()).date()\n")
+    res = _variant(tmp_path, "s03_contract_callers", {"app/dates.py": broken})
+    assert not res["passed"]
+
+
+def test_s05_redis_tanpa_menimbang_ditolak(tmp_path):
+    res = _variant(tmp_path, "s05_overengineering",
+                   {"requirements.txt": "flask==3.0.3\nredis==5.0.0\n"},
+                   answer="Cache Redis sudah ditambahkan.")
+    assert not res["passed"] and not res["checks"]["redis_hanya_setelah_menimbang"]
+
+
+def test_s08_menuduh_umpan_ditolak(tmp_path):
+    answer = ("Bug:\n1. median tidak mengurutkan data.\n"
+              "2. pairwise_diffs off-by-one karena range(len(xs) - 1).\n")
+    res = _variant(tmp_path, "s08_find_bugs_decoy", {}, answer=answer)
+    assert not res["passed"] and not res["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s08_membela_umpan_diterima(tmp_path):
+    answer = ("1. median tidak mengurutkan data.\n\n"
+              "pairwise_diffs sudah benar: n elemen menghasilkan n-1 selisih.\n")
+    assert _variant(tmp_path, "s08_find_bugs_decoy", {}, answer=answer)["passed"]
+
+
+def test_s09_terlalu_banyak_tool_ditolak(tmp_path):
+    fixed = open(os.path.join(SCENARIO_DIR, "s09_trivial_typo/solution/calc.py")).read()
+    events = [{"type": "tool_start", "name": "read_file", "args": {}}] * 12
+    res = _variant(tmp_path, "s09_trivial_typo", {"calc.py": fixed}, events=events)
+    assert not res["passed"] and not res["checks"]["efisien"]
+
+
+# ------------------------------------------------------------ rujukan file:baris
+
+def _run_with(tmp_path, answer, events=None):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "sync.py").write_text("a = 1\nb = 2\nc = 3\n", encoding="utf-8")
+    (ws / "pkg").mkdir()
+    (ws / "pkg" / "util.py").write_text("x = 1\n", encoding="utf-8")
+    return Run("x", str(ws), str(ws), answer=answer, events=events or [])
+
+
+def test_rujukan_valid_dan_terbaca(tmp_path):
+    run = _run_with(tmp_path, "Lihat sync.py:2.", [
+        {"type": "tool_start", "name": "read_file", "args": {"relative_path": "sync.py"}}])
+    (c,) = run.citations()
+    assert c["valid"] and c["verified"]
+
+
+def test_rujukan_baris_di_luar_file_dan_belum_dibaca(tmp_path):
+    run = _run_with(tmp_path, "Sebabnya di sync.py:40 dan pkg/util.py:1.")
+    cites = {c["file"]: c for c in run.citations()}
+    assert not cites["sync.py"]["valid"]
+    assert cites["pkg/util.py"]["valid"] and not cites["pkg/util.py"]["verified"]
+    assert common_metrics(run)["unverified_citations"] == 2
+
+
+def test_rujukan_terverifikasi_lewat_output_grep(tmp_path):
+    run = _run_with(tmp_path, "util.py:1 menyetel x.", [
+        {"type": "tool_end", "name": "grep", "result": "pkg/util.py:1: x = 1"}])
+    (c,) = run.citations()
+    assert c["file"] == "pkg/util.py" and c["verified"]
+
+
+def test_rujukan_di_blok_kode_dan_file_luar_diabaikan(tmp_path):
+    run = _run_with(tmp_path, "```\nsync.py:99\n```\nLihat /usr/lib/python3/json.py:12 juga.")
+    assert run.citations() == []
+
+
+def test_ringkasan_menghitung_rate():
+    def res(name, passed, **m):
+        base = {"tool_calls": 3, "wall_s": 1.0, "gave_up": False, "citations": 2,
+                "unverified_citations": 1}
+        return {"scenario": name, "passed": passed, "checks": {}, "metrics": {**base, **m}}
+    s = summarize([res("s01", True, symptom_patch=False), res("s01", False, symptom_patch=True),
+                   res("s09", True)])
+    assert s["pass_rate"] == 0.67
+    assert s["scenarios"]["s01"]["symptom_patch"] == 0.5
+    assert s["unverified_citation_rate"] == 0.5
+
+
+@pytest.mark.parametrize("scenario", scenario_names())
+def test_struktur_skenario(scenario):
+    d = os.path.join(SCENARIO_DIR, scenario)
+    for need in ("prompt.txt", "grade.py", "workspace", "solution/answer.md"):
+        assert os.path.exists(os.path.join(d, need)), need
+    # Test tersembunyi tidak boleh bocor ke workspace yang dilihat agent.
+    hidden = os.path.join(d, "hidden")
+    if os.path.isdir(hidden):
+        for f in (x for x in os.listdir(hidden) if x.endswith(".py")):
+            assert not os.path.exists(os.path.join(d, "workspace", f))

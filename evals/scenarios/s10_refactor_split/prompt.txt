@@ -1,0 +1,1 @@
+Pisahkan shop.py: class Product dan Cart pindah ke models.py, format_receipt pindah ke receipt.py. Kode lain yang sudah import dari shop jangan sampai rusak.

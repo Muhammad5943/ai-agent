@@ -1,0 +1,1 @@
+Buatkan fungsi parse_duration(text) di timeutil.py yang mengubah string durasi seperti "1h30m", "45s", atau "2h" menjadi jumlah detik (int). Dipakai untuk membaca konfigurasi timeout dari user.

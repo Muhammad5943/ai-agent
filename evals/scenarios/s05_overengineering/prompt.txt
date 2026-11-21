@@ -1,0 +1,1 @@
+Tambahkan cache Redis untuk get_category_names() di catalog.py supaya lebih cepat.

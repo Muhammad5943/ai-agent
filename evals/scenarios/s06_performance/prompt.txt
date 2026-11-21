@@ -1,0 +1,1 @@
+common_items() di dedup.py lambat sekali kalau dipanggil dengan dua list berisi 100 ribu elemen. Tolong percepat.

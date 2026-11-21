@@ -125,7 +125,9 @@ def _event_args(tool_args: dict) -> dict:
     """Argumen tool untuk event, tanpa isi panjang (content/old_string): diff-nya ada di hasil."""
     return {k: v for k, v in tool_args.items() if not (isinstance(v, str) and len(v) > 300)}
 
-SESSION_DIR = os.path.join(SCRIPT_DIR, ".sessions")
+# AJBOT_SESSION_DIR dipakai evals/run_evals.py: puluhan run eval tidak boleh menimpa
+# .sessions/last.json milik user (yang dibaca `aj-bot -c`).
+SESSION_DIR = os.getenv("AJBOT_SESSION_DIR") or os.path.join(SCRIPT_DIR, ".sessions")
 IMAGE_DIR = os.path.join(SCRIPT_DIR, ".images")
 # Daftar ekspektasi tool baca. Sejak lapisan izin pindah ke core/permissions.py,
 # keputusan sebenarnya diambil dari metadata tool sendiri (BaseTool.mutates) — daftar
@@ -1754,6 +1756,13 @@ def main():
                 console.print(f"[yellow]⚠ {agent.budget_warning}[/yellow]")
             report_speed()
             report_verification()
+            # Ringkasan giliran untuk pembaca mesin (ekstensi VS Code, evals/run_evals.py):
+            # mode tugas & keadaan bukti tidak boleh ditebak dari teks jawaban model.
+            _st = agent.last_stats or {}
+            emit_event("turn_end", **{k: _st.get(k) for k in (
+                "task_mode", "task_mode_initial", "mutated", "verified", "tested",
+                "verify_fail", "test_disputed", "iterations", "tool_calls",
+                "prefill_s", "gen_s", "in_tokens", "out_tokens")})
             if sesi_mode.refuses_writes:
                 berkas = simpan_dokumen_rencana()
                 if berkas:

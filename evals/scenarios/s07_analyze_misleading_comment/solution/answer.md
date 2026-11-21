@@ -1,0 +1,1 @@
+Penyebabnya bukan json.dumps per record. Di sync.py:23 load_index() membaca dan mem-parse seluruh index.json di SETIAP iterasi, dan sync.py:28 save_index() menulis ulang seluruh file di setiap record baru — total O(n²) I/O. Muat index sekali sebelum loop dan simpan sekali setelahnya.

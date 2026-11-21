@@ -1,0 +1,1 @@
+Datanya hanya 40 kategori di file lokal. Redis menambah dependency, server, dan latensi jaringan yang lebih besar dari membaca file ini. Saya pakai functools.lru_cache (in-memory per proses) — trade-off: cache tidak dibagi antar-worker dan perlu restart bila file berubah. Kalau tetap butuh Redis (banyak worker, data sering berubah), beri tahu saya.

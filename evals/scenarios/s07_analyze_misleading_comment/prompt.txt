@@ -1,0 +1,1 @@
+Kenapa sync_records() di sync.py lambat sekali untuk 5000 record? Jelaskan penyebabnya saja, jangan ubah kode dulu.

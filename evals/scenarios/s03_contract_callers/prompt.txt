@@ -1,0 +1,1 @@
+parse_date di app/dates.py crash kalau inputnya ada jamnya, misalnya "2026-11-21T10:30:00" -> ValueError. Data dari API baru kita formatnya seperti itu. Perbaiki.

@@ -1,0 +1,55 @@
+{
+ "stamp": "20261121-205510",
+ "provider": "auto",
+ "model": null,
+ "repeat": 1,
+ "summary": {
+  "pass_rate": 0.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s09_trivial_typo": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 10,
+    "wall_s_median": 473.6,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": true,
+    "efisien": false
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 473.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "calc.py",
+     "test_calc.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": ""
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261121-205510/s09_trivial_typo-1"
+  }
+ ]
+}

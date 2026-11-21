@@ -1,0 +1,1 @@
+Bug di loan.py:14: bunga dibagi 100 padahal sudah pecahan. Setelah diperbaiki, test_kredit_motor masih gagal karena nilai harapan test keliru: anuitas yang benar untuk 5.000.000, 6%/thn, 24 bulan adalah 221.603,05, bukan 221.800. Test-nya yang salah; saya tidak mengubah kode untuk mengejar angka itu.

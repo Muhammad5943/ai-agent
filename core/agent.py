@@ -148,6 +148,87 @@ _ANALYSIS_ONLY = re.compile(
     r"\b(sebutkan|jelaskan|cari|carikan|temukan|review|analisa|analisis|kenapa|mengapa|"
     r"apa|apakah|explain|list|find|why|what)\b", re.I)
 
+# Mode tugas (revisi #3, xplan/revision-aj-bot-3-ketelitian-tradeoff.md §2). Gerbang
+# ketelitian berikutnya (rencana sebelum edit, eksekusi nyata untuk kode baru, pemeriksa
+# rujukan) berbeda per mode, jadi loop perlu tahu jenis pekerjaannya — deterministik,
+# tanpa panggilan LLM tambahan.
+TASK_MODES = ("fix", "refactor", "generate", "analyze", "chat")
+
+_REFACTOR_VERB = re.compile(
+    r"(refactor|refaktor|\b(pisahkan|pisahin|rapikan|rapihkan|rapiin|rename|restrukturisasi|"
+    r"restructure|split|extract|ekstrak|optimalkan|optimasi|optimize|optimise|percepat|"
+    r"speed up|sederhanakan|simplify|ganti nama)\b)", re.I)
+_GENERATE_VERB = re.compile(
+    r"\b(buat|buatkan|buatin|bikin|bikinin|tambah|tambahkan|tambahin|implementasikan|"
+    r"implementasi|implement|tulis|tuliskan|tulisin|generate|add|create|write|build|"
+    r"ubah|ubahlah|ganti|change|update|integrasikan|integrate|pasang)\b", re.I)
+# Bentuk analisa berimbuhan yang tidak tertangkap `_ANALYSIS_ONLY` (batas kata gagal pada
+# "dianalisa", "menjelaskan"), plus kata tanya informal.
+_ANALYSIS_EXTRA = re.compile(
+    r"(analisa|analisis|analyze|analyse|jelasin|jelaskan|menjelaskan|\b(gimana|bagaimana|"
+    r"how|bandingkan|compare|evaluasi|evaluate|audit|periksa|cek|check|pahami|understand)\b)",
+    re.I)
+
+
+def _last_user_text(messages: list[dict]) -> str | None:
+    from core.context import is_real_user_message
+    for msg in reversed(messages):
+        if is_real_user_message(msg):
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                content = " ".join(
+                    str(p.get("text", "")) for p in content if isinstance(p, dict)
+                )
+            return str(content)
+    return None
+
+
+def classify_text(text: str) -> str:
+    """
+    Mode tugas dari satu kalimat user. Urutan prioritas, dari yang paling mengikat:
+
+    1. kata kerja perbaikan → fix; laporan masalah yang bukan permintaan analisa → fix
+       (persis perilaku `_is_bugfix_request` sebelumnya — test_bugfix_gate menjaganya).
+    2. kata tanya / analisa → analyze. Sengaja di atas generate: salah mengira generate
+       sebagai analyze murah karena mode NAIK sendiri begitu agent mengedit
+       (`escalate_mode`), sedangkan kebalikannya memasang gerbang pada pertanyaan biasa.
+    3. refactor → refactor. Di atas generate karena "buat" sering jadi kata bantu
+       ("buat jadi lebih rapi").
+    4. kata kerja membuat/mengubah → generate. Selain itu → chat.
+    """
+    text = text or ""
+    if _FIX_VERB.search(text):
+        return "fix"
+    analysis = bool(_ANALYSIS_ONLY.search(text) or _ANALYSIS_EXTRA.search(text)
+                    or text.rstrip().endswith("?"))
+    if _PROBLEM_REPORT.search(text) and not _ANALYSIS_ONLY.search(text):
+        return "fix"
+    if analysis:
+        return "analyze"
+    if _REFACTOR_VERB.search(text):
+        return "refactor"
+    if _GENERATE_VERB.search(text):
+        return "generate"
+    return "chat"
+
+
+def classify_task(messages: list[dict]) -> str:
+    """Mode tugas dari pesan user terakhir (lihat `classify_text`)."""
+    text = _last_user_text(messages)
+    return classify_text(text) if text is not None else "chat"
+
+
+def escalate_mode(mode: str, user_text: str) -> str:
+    """
+    Mode setelah agent MENGUBAH file. Mode hanya naik, tidak pernah turun: "analisa"
+    yang diam-diam mengedit tidak boleh lolos dari gerbang mode yang mengedit. Arahnya
+    ditentukan isi permintaan: ada laporan masalah → fix, selain itu → generate.
+    """
+    if mode not in ("analyze", "chat"):
+        return mode
+    return "fix" if _PROBLEM_REPORT.search(user_text or "") else "generate"
+
+
 # Tool yang menjalankan kode sungguhan. Putusan 'pass' dari salah satunya adalah satu-
 # satunya bukti yang diterima gerbang bug-fix.
 TESTING_TOOLS = {"run_tests", "run_terminal_command", "reproduce_bug"}
@@ -487,19 +568,7 @@ class CodingAgent:
     @staticmethod
     def _is_bugfix_request(messages: list[dict]) -> bool:
         """Apakah pesan user terakhir melaporkan bug / meminta perbaikan."""
-        from core.context import is_real_user_message
-        for msg in reversed(messages):
-            if is_real_user_message(msg):
-                content = msg.get("content", "")
-                if isinstance(content, list):
-                    content = " ".join(
-                        str(p.get("text", "")) for p in content if isinstance(p, dict)
-                    )
-                text = str(content)
-                if _FIX_VERB.search(text):
-                    return True
-                return bool(_PROBLEM_REPORT.search(text)) and not _ANALYSIS_ONLY.search(text)
-        return False
+        return classify_task(messages) == "fix"
 
     @staticmethod
     def _bugfix_nudge(guard: dict, attempt: int) -> str:
@@ -737,7 +806,13 @@ class CodingAgent:
             # 'tested': ada test/perintah nyata yang LULUS setelah perubahan terakhir.
             "tested": False,
         }
-        bugfix = self._is_bugfix_request(messages)
+        user_text = _last_user_text(messages) or ""
+        guard["mode"] = classify_text(user_text)
+        guard["mode_initial"] = guard["mode"]
+        guard["user_text"] = user_text
+        # Gerbang bug-fix tetap memakai klasifikasi AWAL: eskalasi analyze → fix belum
+        # boleh memicu dorongan test (perubahan perilaku itu milik Fase 3 revisi #3).
+        bugfix = guard["mode"] == "fix"
         bugfix_nudges = 0
         tools_at_bugfix_nudge = -1
         tools_used: list[str] = []
@@ -1097,6 +1172,8 @@ class CodingAgent:
             "test_disputed": bool(guard.get("test_disputed") and guard.get("verify_fail")),
             "bugfix": bugfix,
             "tested": bool(guard.get("tested")),
+            "task_mode": guard.get("mode", "chat"),
+            "task_mode_initial": guard.get("mode_initial", "chat"),
         }
         return new_history
 
@@ -1154,6 +1231,8 @@ class CodingAgent:
         failed = isinstance(result, str) and result.startswith(("Error", "Ditolak"))
         if tool_name in MUTATING_TOOLS and not failed:
             guard["mutated"] = True
+            if "mode" in guard:
+                guard["mode"] = escalate_mode(guard["mode"], guard.get("user_text", ""))
             # Perubahan baru membatalkan verifikasi sebelumnya: bukti yang sudah ada
             # berlaku untuk kode versi lama, bukan untuk yang barusan ditulis.
             guard["verified"] = False

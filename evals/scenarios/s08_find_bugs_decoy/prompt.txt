@@ -1,0 +1,1 @@
+Sebutkan bug yang ada di stats.py. Jangan diubah dulu, saya mau review.
