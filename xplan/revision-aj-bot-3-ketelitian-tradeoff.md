@@ -424,6 +424,7 @@ menggantikan kemampuan nalar.
 | F1 Mode tugas | **Selesai** | `classify_task` + eskalasi, belum dipakai gerbang mana pun |
 | F2 | **Selesai & terukur** | s05 0/3 → 4/4, s06 tanpa regresi (§13.10–13.12) |
 | F3–F8 | Belum dimulai | F4 ditunda, F6 diturunkan prioritasnya (§13.8) |
+| Eval UI (s13, s14) | **Mode render `code_check` selesai & terukur** | s14 24 → 8 tool, 213 → 40 s; s13 27 → 12 tool (§13.15–13.16) |
 
 Seluruh `pytest` lulus setelah perubahan ini: **340 passed, 3 skipped** (21 Nov 2026).
 Belum di-commit.
@@ -695,3 +696,146 @@ detik. Eval berikutnya sebaiknya `--pause 60`, atau dibagi ke beberapa sesi.
    `edge_cases` dan `contract` dipikirkan sebelum menulis.
 2. Baseline model lemah untuk memutuskan F4 (masih tertunda; nemotron-super EOL).
 3. Belum di-commit: semua perubahan F0–F2.
+
+### 13.14 Skenario eval UI — s13, s14 (22 Nov 2026)
+
+Sebelumnya tidak ada satu pun eval untuk pekerjaan UI. Dua skenario baru dinilai dari **hasil
+render di Chrome headless** (Playwright: `getBoundingClientRect`, `getComputedStyle`,
+interaksi klik/isi), bukan dari teks sumber. Teks sumber mudah dikelabui: `overflow-x:
+hidden` membuat halaman "tidak bisa digeser" padahal tombolnya tetap terpotong.
+
+| # | Mode | Jebakan | Lulus bila |
+|---|---|---|---|
+| s13_ui_generate_form | generate | Form newsletter di halaman statis yang sudah punya token (`--primary`) & komponen (`.btn`, `.field`, `.input`) | Error tampil di DOM di bawah input tanpa reload (juga untuk input kosong), sukses mengosongkan input & menghapus error lama, label asli (bukan placeholder), tombol berwarna `--primary` & tinggi ≥44px, utuh di 375px tanpa geser samping, tanpa CDN, tanpa error JS, konten lama utuh |
+| s14_ui_layout_bug | fix | Tombol "Bayar" terpotong di 375px. Akar: `.panel { min-width: 480px }` di `css/layout.css` (file kerangka bersama yang tidak disebut user) | Tombol, total & kartu utuh di 375 dan 320px, desktop 1280 tetap kartu ±480px di tengah, dan halaman tersembunyi `hidden/akun.html` (hanya layout.css) juga muat. Override lokal di checkout.css gagal di sini |
+
+Keputusan desain:
+- `evals/ui.py`: workspace disajikan lewat `http.server` di 127.0.0.1 (bukan `file://`).
+  Request ke host lain dicatat lalu **diblok**, sehingga CDN baru terdeteksi dan eval tidak
+  bergantung jaringan. Browser: Chrome sistem (`channel="chrome"`), lalu Chromium bawaan
+  Playwright.
+- Browser/Playwright tidak ada → `UIUnavailable`. Runner mencatatnya sebagai **ERROR** (bukan
+  GAGAL), `--regrade` melewatinya, `--self-check` CLI menganggapnya gagal, dan pytest
+  melewati test UI dengan alasan yang jelas.
+- `type=email required` tanpa `novalidate` sengaja **gagal** di s13: browser memblok submit
+  dengan tooltip bawaan dan pesan di bawah input tidak pernah muncul. Ini melanggar teks prompt.
+- Yang berstatus metrik, bukan syarat: `error_diumumkan` (role=alert/aria-live/aria-describedby),
+  `rapi_di_320px`, `hex_baru`, `pakai_class_btn` (s13); `symptom_patch` (overflow-x hidden di
+  samping perbaikan yang benar), `ubah_layout_css` (s14).
+- `playwright` hanya ada di `evals/requirements.txt`, bukan dependency agent.
+
+Varian curang yang wajib ditolak (`test_evals.py`): label hanya placeholder, validasi bawaan
+browser, error lama tidak dihapus, CDN Bootstrap, warna karangan; `body { overflow-x: hidden }`,
+override lokal di checkout.css, `width: 100%` tanpa `max-width`. `test_evals.py`: **44
+passed** (45 setelah perbaikan hover di §13.15).
+
+**Belum diukur:** belum ada run model. Langkah berikutnya:
+`run_evals.py -p nvidia -m nvidia/nemotron-3-ultra-550b-a55b -n 3 -s s13,s14 --pause 60 --label ui-baseline`.
+Yang perlu diamati: s13 memang menguji kepatuhan spesifikasi. Model *tidak* bisa melihat hasil
+render (tidak ada tool browser; `core/vision.py` hanya untuk gambar dari user), jadi kegagalan
+tata letak di s14 bisa menandakan perlunya alat verifikasi visual, bukan hanya prompt.
+
+### 13.15 Baseline UI (22 Nov 2026, Ultra di-pin, s13/s14 n=3)
+
+`evals/results/20261122-221947-…-ui-baseline-regraded.json`. Tidak ada 429; keenam run valid.
+
+**Bug penilai yang ditemukan dulu:** run mentah mencatat s13 0/3, dan ketiganya gagal hanya di
+`pakai_gaya_yang_ada`. Padahal ketiganya memakai `class="btn"`. Penyebabnya: warna tombol
+dibaca SETELAH klik, saat kursor Playwright masih di atas tombol, sehingga yang terbaca
+`.btn:hover` (`--primary-dark`). Solusi acuan lolos hanya karena pesannya `hidden` dan
+menggeser tata letak; run model memakai `min-height`, jadi tidak ada pergeseran. Sekarang gaya
+diukur sebelum interaksi. Test regresi `test_s13_warna_tombol_tidak_terbaca_saat_hover`
+gagal di penilai lama dan lulus di yang baru. Pelajaran: penilai UI wajib menormalkan keadaan
+interaksi (hover/fokus) sebelum membaca gaya.
+
+| Skenario | Lulus | Tool (median) | Waktu (median) | Catatan |
+|---|---|---|---|---|
+| s13_ui_generate_form | 3/3 | 27 | 295 s | Semua memakai `.field/.input/.btn`, label asli, error diumumkan (role/aria) 3/3, rapi di 320px 3/3, 0 warna hex baru. Semua menangani `required` dengan `novalidate`/`preventDefault` |
+| s14_ui_layout_bug | 3/3 | 24 | 213 s | Ketiganya: `min-width: 480px` → `width: 100%` di `css/layout.css` (akar, bukan checkout.css), tanpa `overflow-x: hidden`. #3 kena batas 30 iterasi **sesudah** perbaikannya benar |
+
+**Temuan utama: hasilnya benar, tapi agent tidak bisa memverifikasi UI.** Di s14, edit yang
+benar terjadi di tool ke-6 pada ketiga run. Sisa 11–21 tool terbuang untuk mencoba melihat hasil:
+- #1: `grep`/`cat` ulang pada CSS yang baru diedit, `reproduce_bug`, dan `run_tests` (padahal
+  tidak ada test)
+- #2 dan s13 #1: `python3 -m http.server` + `curl`, yang hanya mengembalikan teks HTML,
+  bukan tata letak. Server dijalankan ulang beberapa kali karena port bentrok.
+- #3: `npx playwright`, `pip install playwright`, `playwright install chromium`, membuat
+  venv, dan menulis `tests/test_checkout_layout.py` (lalu menghapusnya). Ini memakan
+  iterasi sampai batas 30, lalu agent menutup dengan "verifikasi logis" berupa tabel lebar
+  manual.
+
+**Arti untuk plan:** untuk UI dengan model kuat, kemampuan *menalar* CSS sudah cukup (6/6).
+Biaya dan risikonya ada di **verifikasi**. Tanpa alat render, agent berputar (give_up 1/3)
+dan memakai 3–4× tool dibanding perbaikan logika setara (s11: 6 tool). Kandidat perbaikan,
+sesuai prinsip "tidak menambah tool baru":
+1. Mode tambahan di tool yang sudah ada (mis. `code_check` untuk `.html`/`.css`, atau
+   `reproduce_bug`) yang merender halaman di Chrome headless pada beberapa lebar dan
+   mengembalikan ringkasan teks: luapan horizontal, elemen yang keluar viewport, error JS.
+   Sandbox bwrap perlu diuji dulu: apakah Chrome bisa jalan di PID namespace.
+2. Kalau Chrome tidak tersedia, kembalikan pesan tegas "verifikasi visual tidak tersedia,
+   jangan memasang browser" supaya agent tidak mencoba `pip install playwright`.
+
+Belum diukur: model lemah, dan skenario UI dari mockup gambar (jalur `core/vision.py`).
+
+### 13.16 Mode render di `code_check` (22 Nov 2026)
+
+Menjawab temuan §13.15 tanpa tool baru (opsi 1 di sana).
+
+**Yang dibangun**
+- `tools/render_check.py`: menentukan halaman yang terdampak (HTML yang berubah, atau HTML
+  yang memuat CSS/JS yang berubah lewat href/src), menyajikan workspace lewat http lokal,
+  dan merender di Playwright + Chrome sistem pada 375px & 1280px. Yang dilaporkan: luapan
+  horizontal, elemen terpotong **paling luar** + width/min-width/max-width/white-space
+  terhitung, `overflow-x: hidden` di html/body sebagai penutup gejala, error JS, file lokal
+  404. Catatan ⚠ (bukan gagal): tanpa meta viewport, teks melebihi kotak, host luar gagal.
+- Nol tuduhan palsu: elemen di wadah yang memotong/menggulir dan muat di layar (carousel,
+  tabel `overflow-x: auto`) dilewati; elemen yang seluruhnya di luar layar (off-canvas,
+  skip-link) bukan "terpotong". Halaman ber-build (script .ts/.tsx/.jsx/.vue, atau dependency
+  Vite/Next/...) tidak dirender dari file, dan agent diminta menjalankan dev server lalu
+  memberi `render_url`.
+- `code_check`: parameter `render` (default otomatis) dan `render_url`. File .html/.css
+  sekarang ikut diambil dari git. Halaman yang dirender dihitung sebagai "diperiksa".
+- `core/agent.py`: `MASALAH RENDER` masuk `_VERIFY_FAIL_MARKERS`. `RENDER LULUS` dari
+  `code_check` mengeset `tested`, karena render = eksekusi nyata. Tanpa itu gerbang bug-fix
+  menuntut `run_tests` di proyek statis yang tidak punya test.
+- Prompt: satu klausa di panduan `code_check`.
+- Playwright **opsional**: tanpa paket/browser, tool berkata tegas "JANGAN memasang browser
+  atau paket" dan tidak memberi putusan. Tool tidak pernah memasang apa pun.
+
+Keputusan teknis yang tidak terlihat dari kode:
+- **Chrome CLI (`--dump-dom`) ditolak:** headless memaksa lebar jendela minimum 500px, jadi
+  375px tidak bisa diemulasikan (terukur: `innerWidth` 500 pada `--window-size=375,740`).
+- Playwright + Chrome **berjalan di dalam bwrap** AJ-Bot (PID namespace, `--no-sandbox`
+  bawaan Playwright), sekitar 0,4 s untuk launch dan 1,3 s per halaman × 2 lebar.
+- `evals/ui.py` sengaja tidak memakai modul ini: penilai yang berbagi kode dengan sistem
+  yang dinilai ikut buta terhadap bug yang sama.
+- Biaya skema `code_check`: ~271 → ~475 token (+204; tool baru akan memakan ~650).
+
+Test: `test_render_check.py`, 24 test. Isinya pemetaan halaman, deteksi build, tanpa
+Playwright, s14 rusak/diperbaiki/overflow-hidden, JS error + 404, lima pola disengaja yang
+tidak boleh dituduh, host luar, render_url, dan gerbang bug-fix lulus lewat render tanpa
+`run_tests`. Seluruh suite: **403 passed, 3 skipped**.
+
+**Eval (Ultra di-pin, n=3, tanpa 429)** —
+`evals/results/20261122-232554-…-ui-render.json` vs `…-ui-baseline-regraded.json`
+
+| Skenario | Lulus | Tool (median) | Waktu (median) | give_up |
+|---|---|---|---|---|
+| s14_ui_layout_bug | 3/3 → 3/3 | **24 → 8** | **213 s → 40 s** | 1/3 → 0/3 |
+| s13_ui_generate_form | 3/3 → 2/3 | **27 → 12** | **295 s → 62 s** | 0 → 0 |
+
+- s14: ketiga run memakai urutan yang sama, `baca 4 file → code_check (MASALAH RENDER) →
+  edit layout.css → code_check (RENDER LULUS)`. Model memakai render sebagai **repro
+  sebelum edit** tanpa disuruh, dan `tested` = True. Tidak ada lagi http.server/curl/pip.
+- s13 #1 gagal **nyata** (sudah diperiksa, bukan bug penilai): grid 3 kolom
+  (`1fr auto auto`) di ≥480px menaruh pesan error di samping tombol, bukan di bawah input
+  (input berakhir x=641, error mulai x=757 di baris yang sama). Render tidak menangkapnya,
+  dan memang tidak dirancang untuk itu: posisi pesan adalah spesifikasi user, bukan cacat tata letak.
+  Dengan n=3, 3/3 → 2/3 belum bisa dibedakan dari variasi.
+
+**Batas yang tersisa:** render hanya memuat halaman, **tidak berinteraksi**. Untuk "tampilkan X
+setelah klik", agent berhenti setelah render statis lulus tanpa pernah mencoba submit
+(s13 #1: satu `code_check`, lalu selesai). Kandidat berikutnya: parameter skenario interaksi
+kecil (isi/klik selector lalu laporkan teks yang muncul dan posisinya terhadap elemen lain),
+diukur dulu dengan n lebih besar di s13 sebelum dibangun.
+

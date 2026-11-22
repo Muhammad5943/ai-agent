@@ -1,0 +1,34 @@
+/* Halaman checkout. */
+
+.items { list-style: none; margin: 0; padding: 0; }
+.items li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.items .price { white-space: nowrap; }
+
+.total {
+  display: flex;
+  justify-content: space-between;
+  font-size: 18px;
+  margin: var(--space) 0;
+}
+
+.btn-pay {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--primary);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.note { color: var(--muted); font-size: 13px; margin-bottom: 0; }

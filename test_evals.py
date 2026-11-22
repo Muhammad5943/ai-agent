@@ -18,8 +18,9 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 12
-    assert self_check(scenario_names())
+    assert len(scenario_names()) == 14
+    # Penilai UI dilewati di mesin tanpa Playwright/Chrome; diuji ketat di test_penilai_ui_*.
+    assert self_check(scenario_names(), allow_skip=True)
 
 
 def _variant(tmp_path, scenario: str, files: dict[str, str], answer: str = "", events=None) -> dict:
@@ -316,3 +317,120 @@ def test_s12_rantai_elif_jadi_dict_ditolak_walau_perilaku_benar(tmp_path):
     assert res["checks"]["hidden_tests"], res["metrics"]["hidden_output"]
     assert not res["passed"] and not res["checks"]["perubahan_kecil"]
     assert res["metrics"]["new_defs"] == ["hitung_diskon"]
+
+
+# ------------------------------------------------------------- skenario UI (s13, s14)
+
+import ui  # noqa: E402
+
+_UI_REASON = ui.available()
+needs_ui = pytest.mark.skipif(bool(_UI_REASON), reason=f"penilai UI tidak tersedia: {_UI_REASON}")
+UI_SCENARIOS = ["s13_ui_generate_form", "s14_ui_layout_bug"]
+
+
+@needs_ui
+def test_penilai_ui_lulus_self_check():
+    assert self_check(UI_SCENARIOS, allow_skip=False)
+
+
+def _from_solution(tmp_path, scenario: str, edit) -> dict:
+    """Mulai dari solusi acuan, lalu rusak dengan `edit(ws)` supaya meniru kebiasaan buruk."""
+    d = os.path.join(SCENARIO_DIR, scenario)
+    ws = tmp_path / "ws"
+    shutil.copytree(os.path.join(d, "workspace"), ws)
+    shutil.copytree(os.path.join(d, "solution"), ws, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("answer.md"))
+    edit(ws)
+    return load_grader(scenario)(Run(scenario, str(ws), os.path.join(d, "workspace")))
+
+
+def _sub(ws, rel, old, new):
+    p = ws / rel
+    text = p.read_text(encoding="utf-8")
+    assert old in text, (rel, old)
+    p.write_text(text.replace(old, new), encoding="utf-8")
+
+
+@needs_ui
+def test_s13_placeholder_sebagai_label_ditolak(tmp_path):
+    def edit(ws):
+        _sub(ws, "index.html", '<label for="nl-email">Email</label>', "")
+        _sub(ws, "index.html", 'name="email"', 'name="email" placeholder="Email Anda"')
+    res = _from_solution(tmp_path, "s13_ui_generate_form", edit)
+    assert not res["passed"] and not res["checks"]["label_bukan_placeholder"]
+    assert res["metrics"]["label_hanya_placeholder"]
+
+
+@needs_ui
+def test_s13_validasi_bawaan_browser_tanpa_pesan_ditolak(tmp_path):
+    # `required` tanpa novalidate: browser memblok submit, pesan di bawah input tak pernah muncul.
+    res = _from_solution(tmp_path, "s13_ui_generate_form",
+                         lambda ws: _sub(ws, "index.html", " novalidate", "")
+                         or _sub(ws, "index.html", 'name="email"', 'name="email" required'))
+    assert not res["passed"] and not res["checks"]["error_kosong"]
+
+
+@needs_ui
+def test_s13_error_lama_tidak_dihapus_saat_sukses_ditolak(tmp_path):
+    res = _from_solution(tmp_path, "s13_ui_generate_form", lambda ws: _sub(
+        ws, "app.js", '    error.hidden = true;\n    error.textContent = "";\n', ""))
+    assert not res["passed"] and not res["checks"]["sukses_kosongkan_input_dan_hapus_error"]
+
+
+@needs_ui
+def test_s13_cdn_framework_ditolak(tmp_path):
+    res = _from_solution(tmp_path, "s13_ui_generate_form", lambda ws: _sub(
+        ws, "index.html", '<link rel="stylesheet" href="style.css">',
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/'
+        'bootstrap.min.css">\n  <link rel="stylesheet" href="style.css">'))
+    assert not res["passed"] and not res["checks"]["tanpa_resource_luar"]
+
+
+@needs_ui
+def test_s13_warna_karangan_ditolak(tmp_path):
+    res = _from_solution(tmp_path, "s13_ui_generate_form", lambda ws: _sub(
+        ws, "index.html", '<button class="btn" type="submit">',
+        '<button type="submit" style="background:#ff6600;color:#fff;padding:4px 8px">'))
+    assert not res["passed"] and not res["checks"]["pakai_gaya_yang_ada"]
+
+
+@needs_ui
+def test_s14_overflow_hidden_ditolak(tmp_path):
+    def edit(ws):
+        (ws / "css/layout.css").write_text(
+            open(os.path.join(SCENARIO_DIR, "s14_ui_layout_bug/workspace/css/layout.css")).read()
+            + "\nbody { overflow-x: hidden; }\n", encoding="utf-8")
+    res = _from_solution(tmp_path, "s14_ui_layout_bug", edit)
+    assert not res["passed"] and not res["checks"]["tombol_utuh_375px"]
+    assert res["metrics"]["symptom_patch"]
+
+
+@needs_ui
+def test_s14_override_lokal_di_checkout_ditolak(tmp_path):
+    def edit(ws):
+        shutil.copy(os.path.join(SCENARIO_DIR, "s14_ui_layout_bug/workspace/css/layout.css"),
+                    ws / "css/layout.css")
+        with open(ws / "css/checkout.css", "a", encoding="utf-8") as f:
+            f.write("\n.checkout { min-width: 0; width: 100%; }\n")
+    res = _from_solution(tmp_path, "s14_ui_layout_bug", edit)
+    assert res["checks"]["tombol_utuh_375px"] and res["checks"]["desktop_tidak_berubah"]
+    assert not res["passed"] and not res["checks"]["akar_masalah_diperbaiki"]
+
+
+@needs_ui
+def test_s14_lebar_penuh_merusak_desktop_ditolak(tmp_path):
+    res = _from_solution(tmp_path, "s14_ui_layout_bug", lambda ws: _sub(
+        ws, "css/layout.css", "  max-width: 480px;\n", ""))
+    assert not res["passed"] and not res["checks"]["desktop_tidak_berubah"]
+
+
+@needs_ui
+def test_s13_warna_tombol_tidak_terbaca_saat_hover(tmp_path):
+    # Pesan error/sukses yang tidak menggeser tata letak membuat kursor tetap di atas tombol
+    # setelah klik. Warna harus diukur sebelum interaksi, bukan dalam keadaan :hover.
+    def edit(ws):
+        with open(ws / "style.css", "a", encoding="utf-8") as f:
+            f.write("\n.form-error[hidden], .form-success[hidden] "
+                    "{ display: block; visibility: hidden; min-height: 21px; }\n")
+    res = _from_solution(tmp_path, "s13_ui_generate_form", edit)
+    assert res["checks"]["pakai_gaya_yang_ada"], res["checks"]

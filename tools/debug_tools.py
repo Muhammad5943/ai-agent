@@ -24,6 +24,7 @@ from tools.code_context import (
 )
 from tools.file_tools import resolve_path
 from tools.regression_check import changed_line_ranges, is_git_repo, regression_report, related_tests
+from tools.render_check import RENDER_EXT, render_report
 from tools.syntax_check import (
     CERTAIN_MARK,
     CHECKABLE_EXT,
@@ -572,8 +573,8 @@ class AnalyzeTracebackTool(BaseTool):
 
 # ------------------------------------------------------------------ code_check
 
-def _git_changed_files(workspace: str) -> list[str]:
-    """File yang berubah menurut git (termasuk untracked)."""
+def _git_changed_files(workspace: str, exts: set | frozenset = CHECKABLE_EXT) -> list[str]:
+    """File yang berubah menurut git (termasuk untracked), dibatasi ke ekstensi `exts`."""
     if not os.path.isdir(os.path.join(workspace, ".git")):
         return []
     try:
@@ -594,7 +595,7 @@ def _git_changed_files(workspace: str) -> list[str]:
         if " -> " in path:               # rename
             path = path.split(" -> ")[-1]
         path = path.strip('"')
-        if os.path.splitext(path)[1].lower() in CHECKABLE_EXT:
+        if os.path.splitext(path)[1].lower() in exts:
             paths.append(path)
     return paths
 
@@ -611,6 +612,10 @@ class CodeCheckTool(BaseTool):
             "JavaScript), jalankan linter proyek bila terpasang (ruff/pyflakes), dan tandai pola "
             "yang biasanya bug (default argument mutable, `except: pass`, `== None`, import tak "
             "terpakai). Tanpa argumen: memeriksa semua file yang berubah menurut git. "
+            "Untuk HTML/CSS (dan JS yang dimuat halaman) ia MERENDER halaman di Chrome headless "
+            "pada lebar 375px & 1280px: elemen terpotong beserta css penyebabnya, luapan "
+            "horizontal, error JS, file 404. Itu cara melihat tampilan; jangan memakai curl atau "
+            "memasang browser. "
             "PAKAI INI setelah selesai mengedit dan sebelum menyatakan pekerjaan beres — jauh lebih "
             "cepat daripada menjalankan test, dan menangkap kerusakan yang paling memalukan."
         )
@@ -631,6 +636,20 @@ class CodeCheckTool(BaseTool):
                     "type": "boolean",
                     "description": "Sertakan linter & pemeriksaan pola, bukan hanya sintaks. Default true.",
                 },
+                "render": {
+                    "type": "boolean",
+                    "description": (
+                        "Render halaman HTML yang terdampak. Default: otomatis bila ada file "
+                        ".html/.css (atau .js yang dimuat halaman)."
+                    ),
+                },
+                "render_url": {
+                    "type": "string",
+                    "description": (
+                        "URL dev server yang sudah berjalan (mis. http://localhost:5173/) untuk "
+                        "proyek ber-build (Vite/React/Bun) yang tidak bisa dibuka dari file."
+                    ),
+                },
             },
         }
 
@@ -643,6 +662,11 @@ class CodeCheckTool(BaseTool):
         if isinstance(include_lint, str):
             include_lint = include_lint.strip().lower() not in ("false", "0", "no")
 
+        render_flag = kwargs.get("render")
+        if isinstance(render_flag, str):
+            render_flag = render_flag.strip().lower() not in ("false", "0", "no", "")
+        render_url = str(kwargs.get("render_url") or "").strip()
+
         raw_paths = kwargs.get("paths") or kwargs.get("path") or kwargs.get("files") or ""
         if isinstance(raw_paths, (list, tuple)):
             requested = [str(p).strip() for p in raw_paths if str(p).strip()]
@@ -651,9 +675,11 @@ class CodeCheckTool(BaseTool):
 
         source_note = ""
         if not requested:
-            requested = _git_changed_files(workspace)
+            requested = _git_changed_files(workspace, CHECKABLE_EXT | RENDER_EXT)
             source_note = "file yang berubah menurut git"
-            if not requested:
+            if not requested and render_url:
+                source_note = f"render {render_url}"
+            elif not requested:
                 return (
                     "Tidak ada file yang berubah menurut git (atau ini bukan repo git), "
                     "sehingga tidak ada yang diperiksa. Sebutkan file secara eksplisit lewat "
@@ -674,6 +700,7 @@ class CodeCheckTool(BaseTool):
         skipped: list[str] = []
         cargo_results: dict = {}
         cargo_reported: set = set()
+        render_files: list[str] = []      # .html/.css/.js — kandidat mode render
 
         for rel in requested:
             try:
@@ -686,6 +713,10 @@ class CodeCheckTool(BaseTool):
                 skipped.append(f"{rel} (tidak ada / sudah dihapus)")
                 continue
             ext = os.path.splitext(abs_path)[1].lower()
+            if ext in RENDER_EXT or ext in (".js", ".mjs"):
+                render_files.append(os.path.relpath(abs_path, workspace))
+            if ext in RENDER_EXT:
+                continue                  # diperiksa lewat render di bawah
             if ext not in CHECKABLE_EXT:
                 skipped.append(f"{rel} (tipe file tidak diperiksa)")
                 continue
@@ -767,9 +798,26 @@ class CodeCheckTool(BaseTool):
             else:
                 parts.append(f"✓ {display} — sintaks OK, tidak ada catatan")
 
+        # Mode render: satu-satunya bagian code_check yang MELIHAT hasil, bukan teks sumber.
+        rendered = None
+        if render_flag is not False and (render_files or render_url or render_flag):
+            try:
+                rendered = render_report(workspace, render_files, url=render_url,
+                                         explicit=bool(render_flag or render_url))
+            except Exception as e:     # render tidak boleh menjatuhkan cek statis
+                parts.append(f"[Render tidak bisa dijalankan: {type(e).__name__}: {e}]")
+        if rendered is not None:
+            checked += rendered.rendered
+            problems += rendered.problems
+        if not (rendered and rendered.rendered):
+            skipped += [f"{f} (tidak dirender)" for f in render_files
+                        if os.path.splitext(f)[1].lower() in RENDER_EXT]
+
         if skipped:
             parts.append("")
             parts.append("Dilewati: " + "; ".join(skipped[:10]))
+        if rendered is not None and rendered.text:
+            parts.append(rendered.text)
 
         # Regresi lintas file: satu-satunya bagian pemeriksaan yang melihat DAMPAK
         # perubahan, bukan isi file yang diubah. Di sinilah "sudah bersih" paling
@@ -804,7 +852,8 @@ class CodeCheckTool(BaseTool):
             parts.append(head + ".")
             parts.append(
                 "Urutan penanganan: (1) ✗ SINTAKS RUSAK — file itu tidak bisa dijalankan sama "
-                "sekali; (2) temuan bertanda [BUG] dan regresi lintas file — itu kerusakan nyata, "
+                "sekali; (2) temuan bertanda [BUG], MASALAH RENDER, dan regresi lintas file — itu "
+                "kerusakan nyata, "
                 f"bukan saran gaya; (3) catatan ⚠ — petunjuk, nilai sendiri relevansinya. "
                 "JANGAN menyatakan pekerjaan selesai selama masih ada butir (1) atau (2)."
             )

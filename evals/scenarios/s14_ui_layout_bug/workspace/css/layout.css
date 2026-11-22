@@ -1,0 +1,24 @@
+/* Kerangka halaman: dipakai semua halaman toko (checkout, akun, riwayat pesanan). */
+
+.topbar {
+  padding: 12px var(--space);
+  background: #fff;
+  border-bottom: 1px solid var(--border);
+  font-weight: 700;
+}
+
+.page {
+  padding: var(--space);
+  display: flex;
+  justify-content: center;
+}
+
+/* Kartu konten. Lebar dikunci supaya tabel ringkasan tidak melebar di layar lebar. */
+.panel {
+  min-width: 480px;
+  max-width: 480px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: calc(var(--space) * 1.5);
+}

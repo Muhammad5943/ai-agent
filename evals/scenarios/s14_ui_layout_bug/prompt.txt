@@ -1,0 +1,1 @@
+Di HP (lebar layar 375px) tombol "Bayar Sekarang" di halaman checkout terpotong di sebelah kanan, dan halamannya bisa digeser ke samping. Di laptop tampilannya sudah benar. Tolong perbaiki.

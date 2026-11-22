@@ -1,0 +1,1 @@
+Tambahkan form langganan newsletter di bagian #newsletter pada index.html: satu input email dan tombol "Daftar". Kalau email tidak valid, tampilkan pesan error di bawah input tanpa reload halaman. Kalau valid, tampilkan "Terima kasih, cek email Anda." dan kosongkan input. Pakai gaya yang sudah ada di style.css, dan halaman harus tetap rapi di HP.

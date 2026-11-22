@@ -7,6 +7,7 @@ from core.context import ContextManager, count_tokens
 from core.prompts import build_system_prompt
 from core.llm_provider import LLMProvider, DEFAULT_CONTEXT_WINDOW
 from tools.terminal_tools import ToolRegistry
+from tools.render_check import RENDER_FAIL_MARK, RENDER_PASS_MARK
 
 # Berapa bagian dari context window yang boleh dipakai riwayat percakapan. Sisanya
 # untuk token keluaran, skema tool yang ikut dikirim tiap panggilan, dan hasil tool
@@ -51,6 +52,7 @@ _VERIFY_FAIL_MARKERS = (
     "TIDAK BISA di-parse",
     "test GAGAL",
     "Hasil test: GAGAL",
+    RENDER_FAIL_MARK,
 )
 
 
@@ -1285,7 +1287,11 @@ class CodingAgent:
             if outcome == "pass":
                 guard["verified"] = True
                 guard["verify_fail"] = ""
-                if tool_name in TESTING_TOOLS:
+                # Render halaman = eksekusi nyata (browser menjalankan HTML/CSS/JS-nya), jadi
+                # untuk perbaikan UI ia setara test: tanpa ini gerbang bug-fix menuntut
+                # run_tests di proyek statis yang tidak punya test sama sekali.
+                if tool_name in TESTING_TOOLS or (
+                        tool_name == "code_check" and RENDER_PASS_MARK in str(result)):
                     guard["tested"] = True
             elif outcome == "fail":
                 # Verifikasi yang GAGAL bukan bukti — dan yang lebih penting, ia

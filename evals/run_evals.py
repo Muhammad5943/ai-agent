@@ -12,6 +12,11 @@ Pemakaian:
     .venv/bin/python evals/run_evals.py -p auto -n 3          # semua skenario, 3x
     .venv/bin/python evals/run_evals.py -p ollama -m qwen2.5-coder:7b -s s01,s09
     .venv/bin/python evals/run_evals.py --compare evals/results/A.json evals/results/B.json
+    .venv/bin/python evals/run_evals.py -p nvidia -m ... -s s13,s14   # skenario UI
+
+Skenario UI (s13+) dinilai di Chrome headless lewat Playwright:
+    .venv/bin/pip install -r evals/requirements.txt
+Chrome sistem dipakai bila ada; kalau tidak: .venv/bin/playwright install chromium
 
 Perilaku model tidak deterministik: angka dari satu run per skenario tidak berarti.
 Pakai -n 3 atau lebih sebelum menyimpulkan sebuah revisi lebih baik/buruk.
@@ -37,6 +42,7 @@ REPO = os.path.dirname(EVALS_DIR)
 sys.path.insert(0, EVALS_DIR)
 
 from lib import SCENARIO_DIR, Run, scenario_names  # noqa: E402
+from ui import UIUnavailable  # noqa: E402
 
 AJBOT_PY = os.path.join(REPO, ".venv", "bin", "python")
 CLI = os.path.join(REPO, "cli.py")
@@ -223,47 +229,58 @@ def compare(a_path: str, b_path: str) -> None:
 
 # --------------------------------------------------------------- self-check
 
-def self_check(scenarios: list[str]) -> bool:
+def self_check(scenarios: list[str], allow_skip: bool = False) -> bool:
     """
     Penilai yang salah lebih berbahaya daripada tidak ada eval: ia memberi angka palsu.
     Tiap penilai wajib MENOLAK workspace asli (tanpa perbaikan, jawaban kosong) dan
     MENERIMA solusi acuan (`solution/` ditimpakan + `solution/answer.md`).
+
+    Penilai UI butuh Playwright + browser. Tanpa itu skenarionya DILEWATI; dengan
+    allow_skip=False (CLI) lewatan dihitung gagal supaya tidak ada yang lolos diam-diam.
     """
     ok_all = True
     for name in scenarios:
-        grade = load_grader(name)
-        original = os.path.join(SCENARIO_DIR, name, "workspace")
-        sol = os.path.join(SCENARIO_DIR, name, "solution")
-        tmp = tempfile.mkdtemp(prefix="ajbot-eval-self-")
         try:
-            untouched = os.path.join(tmp, "untouched")
-            shutil.copytree(original, untouched)
-            r0 = grade(Run(name, untouched, original, answer=""))
-            fixed = os.path.join(tmp, "fixed")
-            shutil.copytree(original, fixed)
-            answer = ""
-            for f in os.listdir(sol):
-                src = os.path.join(sol, f)
-                if f == "answer.md":
-                    answer = open(src, encoding="utf-8").read()
-                elif os.path.isdir(src):
-                    shutil.copytree(src, os.path.join(fixed, f), dirs_exist_ok=True)
-                else:
-                    shutil.copy(src, os.path.join(fixed, f))
-            r1 = grade(Run(name, fixed, original, answer=answer))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        # Skenario analisa: workspace tak tersentuh memang benar — yang membuatnya gagal
-        # adalah jawaban kosong. Keduanya tetap harus ditolak.
-        good = (not r0["passed"]) and r1["passed"]
-        ok_all &= good
-        status = "OK " if good else "SALAH"
-        print(f"[{status}] {name:32} asli={'lulus' if r0['passed'] else 'gagal'} "
-              f"solusi={'lulus' if r1['passed'] else 'gagal'}")
-        if not good:
-            print("        asli  :", r0["checks"])
-            print("        solusi:", r1["checks"], r1["metrics"].get("hidden_output", "")[-400:])
+            ok_all &= _self_check_one(name)
+        except UIUnavailable as e:
+            print(f"[LEWAT] {name:32} {e}")
+            ok_all &= allow_skip
     return ok_all
+
+
+def _self_check_one(name: str) -> bool:
+    grade = load_grader(name)
+    original = os.path.join(SCENARIO_DIR, name, "workspace")
+    sol = os.path.join(SCENARIO_DIR, name, "solution")
+    tmp = tempfile.mkdtemp(prefix="ajbot-eval-self-")
+    try:
+        untouched = os.path.join(tmp, "untouched")
+        shutil.copytree(original, untouched)
+        r0 = grade(Run(name, untouched, original, answer=""))
+        fixed = os.path.join(tmp, "fixed")
+        shutil.copytree(original, fixed)
+        answer = ""
+        for f in os.listdir(sol):
+            src = os.path.join(sol, f)
+            if f == "answer.md":
+                answer = open(src, encoding="utf-8").read()
+            elif os.path.isdir(src):
+                shutil.copytree(src, os.path.join(fixed, f), dirs_exist_ok=True)
+            else:
+                shutil.copy(src, os.path.join(fixed, f))
+        r1 = grade(Run(name, fixed, original, answer=answer))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    # Skenario analisa: workspace tak tersentuh memang benar — yang membuatnya gagal
+    # adalah jawaban kosong. Keduanya tetap harus ditolak.
+    good = (not r0["passed"]) and r1["passed"]
+    status = "OK " if good else "SALAH"
+    print(f"[{status}] {name:32} asli={'lulus' if r0['passed'] else 'gagal'} "
+          f"solusi={'lulus' if r1['passed'] else 'gagal'}")
+    if not good:
+        print("        asli  :", r0["checks"])
+        print("        solusi:", r1["checks"], r1["metrics"].get("hidden_output", "")[-400:])
+    return good
 
 
 # ------------------------------------------------------------------ regrade
@@ -301,7 +318,12 @@ def regrade(path: str) -> str:
         run.returncode = old["metrics"].get("returncode", 0)
         run.timed_out = bool(old["metrics"].get("timed_out"))
         run.wall_s = old["metrics"].get("wall_s", 0.0)
-        res = load_grader(old["scenario"])(run)
+        try:
+            res = load_grader(old["scenario"])(run)
+        except UIUnavailable as e:
+            print(f"  {old['scenario']} #{old.get('run')}: dilewati ({e})")
+            new.append(old)
+            continue
         res.update(run=old.get("run"), run_dir=run_dir)
         res["metrics"]["models_served"] = old["metrics"].get("models_served") or \
             served_models(run.stderr, old["metrics"].get("model"))
@@ -394,6 +416,12 @@ def main() -> int:
                 err = infra_error(run)
             try:
                 res = grade(run)
+            except UIUnavailable as e:
+                # Browser penilai tidak ada: bukan data perilaku model.
+                err = err or f"penilai UI tidak bisa jalan: {e}"
+                res = {"scenario": name, "passed": False, "checks": {},
+                       "metrics": {"tool_calls": len(run.tool_calls()), "wall_s": round(run.wall_s, 1),
+                                   "gave_up": False, "citations": 0, "unverified_citations": 0}}
             except Exception as e:  # penilai rusak tidak boleh menghentikan seluruh batch
                 res = {"scenario": name, "passed": False, "checks": {"grader_error": False},
                        "metrics": {"error": repr(e), "tool_calls": 0, "wall_s": run.wall_s,

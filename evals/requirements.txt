@@ -1,0 +1,3 @@
+# Hanya untuk penilai skenario UI (s13+). Agent tidak membutuhkannya.
+# Browser: Google Chrome sistem; tanpa Chrome jalankan `.venv/bin/playwright install chromium`.
+playwright>=1.48
