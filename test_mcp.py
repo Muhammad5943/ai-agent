@@ -149,6 +149,7 @@ def test_variabel_kosong_dilaporkan_tanpa_menjalankan_server(ws, manager):
     m = manager({"figma": stdio_server()})
     assert m.tools == []
     assert "FIGMA_API_KEY kosong" in m.report() and ".env proyek" in m.report()
+    assert "/mcp reload" in m.report()
 
 
 def test_konfigurasi_rusak_terbaca(ws):

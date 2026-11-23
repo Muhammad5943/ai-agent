@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 from core.secret_files import scrubbed_env
 
@@ -95,6 +96,29 @@ def classify_hard_stop(command: str) -> str | None:
     return reason if reason in HARD_STOP_REASONS else None
 
 
+# `perintah &` yang output-nya tidak diarahkan tetap memegang pipa stdout milik tool, jadi
+# subprocess.run menunggu sampai proses background itu SELESAI — untuk dev server artinya
+# timeout. Eval s16 (23 Nov 2026): `npm run dev -- --port 5173 &` tertahan 30 detik.
+_BG_LINE = re.compile(r"(?<![&|>])&[ \t]*$")
+_DEV_SERVER = re.compile(r"\b(run\s+(dev|start|serve)|vite|next\s+dev|nuxt\s+dev|"
+                         r"webpack\s+serve|ng\s+serve)\b")
+
+
+def detach_background(command: str) -> tuple[str, list[str]]:
+    """Arahkan output tiap baris `... &` tanpa redirect ke log di .ajbot/. (perintah, log)."""
+    logs: list[str] = []
+    lines = command.split("\n")
+    for i, line in enumerate(lines):
+        if not _BG_LINE.search(line) or ">" in line:
+            continue
+        log = os.path.join(".ajbot", f"bg-{int(time.time() * 1000)}-{len(logs)}.log")
+        lines[i] = _BG_LINE.sub(f"> {log} 2>&1 &", line)
+        logs.append(log)
+    if logs:
+        lines.insert(0, "mkdir -p .ajbot")
+    return "\n".join(lines), logs
+
+
 class RunTerminalCommandTool(BaseTool):
     @property
     def name(self) -> str:
@@ -143,6 +167,7 @@ class RunTerminalCommandTool(BaseTool):
         command = kwargs.get("command") or kwargs.get("cmd") or kwargs.get("shell_command")
         if not command:
             return "Error: parameter 'command' wajib diisi."
+        command, bg_logs = detach_background(command)
 
         try:
             timeout = int(kwargs.get("timeout") or 120)
@@ -192,6 +217,13 @@ class RunTerminalCommandTool(BaseTool):
         out_limit, err_limit = (6000, 6000) if summary else (20000, 10000)
 
         parts = [f"Exit Code: {result.returncode}"]
+        if bg_logs:
+            parts.append(
+                "Proses background berjalan; output-nya diarahkan ke "
+                + ", ".join(bg_logs) + " (baca dengan read_file atau `tail`)."
+                + (" Untuk dev server frontend pakai tool `dev_server` — ia memberi URL dan "
+                   "tidak perlu dinyalakan ulang setelah edit." if _DEV_SERVER.search(command)
+                   else ""))
         if result.returncode == SIGPIPE_EXIT and "|" in command:
             parts.append(
                 "(141 = SIGPIPE: perintah di hilir pipe — mis. head — berhenti membaca lebih "

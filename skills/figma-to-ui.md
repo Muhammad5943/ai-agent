@@ -44,11 +44,18 @@ Blok konteks menyebut stack & file tema yang SUDAH ada. Aturan:
   Vue: SFC `<script setup>`, props + slot. Ikuti gaya file yang sudah ada (TS/JS, struktur folder).
 
 ## 4. Verifikasi, jangan hanya membaca ulang kode
-1. `code_check` dengan `render_url` dev server (proyek Vite/Next/Nuxt) atau path HTML, plus
-   `screenshot=true`. Laporan render menunjukkan luapan/terpotong di 375px dan 1280px.
+0. Selesaikan kode dulu sampai `code_check` statis bersih — render tidak memperbaiki salah ketik.
+1. Proyek ber-build (Vite/Next/Nuxt): `dev_server` SEKALI. Ia memakai package manager proyek
+   (lihat blok konteks — jangan npm di proyek bun), menginstal dependency bila perlu, dan
+   memberi URL. Jangan `npm run dev &` sendiri, jangan menyalakan ulang setelah edit: dev
+   server memuat ulang perubahan otomatis. Lalu `code_check(render_url=URL, screenshot=true)`;
+   untuk HTML biasa `code_check(paths=[...], render=true, screenshot=true)`. Laporan render
+   menunjukkan luapan/terpotong di 375px dan 1280px.
 2. `view_image` screenshot hasil render dan frame acuan Figma; bandingkan susunan, urutan,
    warna, dan jarak. Sebutkan selisih yang tersisa secara spesifik ("gap kartu 16px, desain 24px").
-3. Perbaiki di token/komponen, render ulang. Selesai bila struktur & token cocok dan render bersih.
+3. Perbaiki di token/komponen, render ulang (URL yang sama). Selesai bila struktur & token cocok
+   dan render bersih — dua sampai tiga putaran render sudah cukup; sisa selisih kecil dilaporkan,
+   bukan dikejar sampai batas iterasi habis.
 
 Laporan akhir: komponen yang dibuat, token yang ditambahkan (di file mana), dan selisih yang
 sengaja dibiarkan beserta alasannya (mis. font berlisensi tidak tersedia → fallback).

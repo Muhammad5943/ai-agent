@@ -66,6 +66,12 @@ def get_default_registry(include_extras: bool = True,
         pass
 
     try:
+        from tools.dev_server import DevServerTool
+        registry.register(DevServerTool())
+    except Exception:
+        pass
+
+    try:
         from tools.memory_tools import RememberProjectTool
         registry.register(RememberProjectTool())
     except Exception:

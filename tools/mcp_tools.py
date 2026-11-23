@@ -231,6 +231,9 @@ class MCPManager:
                              f"{st.server_info.get('version', '')}".rstrip())
             if st.error:
                 lines.append(f"    error : {st.error}")
+                if st.cfg.missing_vars:
+                    lines.append("    → isi nilainya di .env proyek, lalu ketik /mcp reload "
+                                 "(tidak perlu keluar dari sesi)")
             for name in st.tools:
                 tool = next((t for t in self.tools if t.name == name), None)
                 flag = "baca" if tool and not tool.mutates else "TULIS (perlu izin)"

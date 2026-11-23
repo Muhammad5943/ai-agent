@@ -67,6 +67,19 @@ class FrontendStack:
     versions: dict[str, str] = field(default_factory=dict)
     token_files: list[str] = field(default_factory=list)  # file tempat token desain berada
     typescript: bool = False
+    package_manager: str = ""          # bun | pnpm | yarn | npm
+    pm_source: str = ""                # dari mana diketahui (lockfile, packageManager, README)
+    scripts: dict[str, str] = field(default_factory=dict)
+    deps_installed: bool = False       # node_modules sudah ada
+
+    @property
+    def project_dir(self) -> str:
+        """Folder package.json, relatif workspace ('' = root)."""
+        return os.path.dirname(self.package_json)
+
+    @property
+    def dev_script(self) -> str:
+        return next((s for s in ("dev", "start", "serve") if s in self.scripts), "")
 
     @property
     def found(self) -> bool:
@@ -104,6 +117,35 @@ def _find_package_json(workspace: str) -> str:
     return ""
 
 
+# Urutan = prioritas bila beberapa lockfile ada sekaligus (sisa migrasi): lockfile bun/pnpm/
+# yarn lebih spesifik daripada package-lock.json yang sering tercipta tak sengaja oleh npm.
+_LOCKFILES = (("bun.lockb", "bun"), ("bun.lock", "bun"), ("pnpm-lock.yaml", "pnpm"),
+              ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
+_README_PM = re.compile(r"\b(bun|pnpm|yarn|npm)\s+(?:install|i|run|add|dev)\b")
+
+
+def detect_package_manager(workspace: str, project_dir: str, pkg: dict) -> tuple[str, str]:
+    """
+    (package manager, sumbernya). Kenapa perlu: eval s16 (23 Nov 2026) — README proyek
+    menyebut `bun install`, agent memakai npm dan meninggalkan package-lock.json baru.
+    """
+    base = os.path.join(workspace, project_dir)
+    for lock, pm in _LOCKFILES:
+        if os.path.isfile(os.path.join(base, lock)):
+            return pm, lock
+    declared = str(pkg.get("packageManager") or "")
+    if declared:
+        return declared.split("@", 1)[0], f"packageManager: {declared}"
+    for name in ("README.md", "readme.md", "README"):
+        path = os.path.join(base, name)
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                m = _README_PM.search(f.read(20_000))
+            if m:
+                return m.group(1), f"README ({m.group(0)})"
+    return "", ""
+
+
 def detect_frontend_stack(workspace: str) -> FrontendStack:
     stack = FrontendStack()
     rel = _find_package_json(workspace)
@@ -131,6 +173,11 @@ def detect_frontend_stack(workspace: str) -> FrontendStack:
             stack.ui.append(ui)
             stack.versions[ui] = deps[hit]
     stack.typescript = "typescript" in deps
+    if isinstance(pkg.get("scripts"), dict):
+        stack.scripts = {str(k): str(v) for k, v in pkg["scripts"].items()}
+    stack.package_manager, stack.pm_source = detect_package_manager(
+        workspace, os.path.dirname(rel), pkg)
+    stack.deps_installed = os.path.isdir(os.path.join(workspace, os.path.dirname(rel), "node_modules"))
 
     base = os.path.dirname(rel)
     for cand in _TOKEN_FILE_GLOBS:
@@ -185,6 +232,40 @@ def token_guidance(stack: FrontendStack) -> list[str]:
     return out
 
 
+def stack_lines(stack: FrontendStack, tool_names: list[str]) -> list[str]:
+    """Baris stack + package manager + cara verifikasi; dipakai blok Figma & blok desain."""
+    lines: list[str] = []
+    if stack.found:
+        ui = ", ".join(f"{u} {stack.versions.get(u, '')}".strip() for u in stack.ui) or "tanpa library UI"
+        fw = f"{stack.framework} {stack.framework_version}".strip() or "framework tidak terdeteksi"
+        lines.append(f"Stack proyek ({stack.package_json}): {fw}; UI: {ui}"
+                     f"{'; TypeScript' if stack.typescript else ''}.")
+    if stack.package_manager:
+        lines.append(f"Package manager: {stack.package_manager} (dari {stack.pm_source}) — pakai "
+                     f"`{stack.package_manager}` untuk install/run, JANGAN npm/yarn lain: itu "
+                     f"membuat lockfile kedua.")
+    if stack.package_json:
+        state = "sudah ada" if stack.deps_installed else "BELUM ada (perlu install sekali)"
+        lines.append(f"node_modules {state}.")
+        if "dev_server" in tool_names and stack.dev_script:
+            lines.append("Verifikasi tampilan: panggil `dev_server` SEKALI (menginstal dependency "
+                         "bila perlu dan memberi URL), lalu `code_check(render_url=URL, "
+                         "screenshot=true)`. Dev server memuat ulang perubahan sendiri — jangan "
+                         "menyalakannya ulang setelah tiap edit, cukup render lagi.")
+    return lines
+
+
+def frontend_turn_block(workspace: str, tool_names: list[str]) -> str:
+    """Blok singkat untuk giliran kategori 'design' tanpa link Figma. '' tanpa package.json."""
+    stack = detect_frontend_stack(workspace)
+    if not stack.package_json:
+        return ""
+    lines = ["=== KONTEKS FRONTEND (dihitung AJ-Bot) ==="] + stack_lines(stack, tool_names)
+    if stack.token_files:
+        lines.append("File token/tema yang sudah ada: " + ", ".join(stack.token_files))
+    return "\n".join(lines)
+
+
 def figma_turn_block(text: str, workspace: str, tool_names: list[str]) -> str:
     """
     Blok konteks untuk giliran yang memuat link Figma. '' bila tidak ada link.
@@ -212,13 +293,9 @@ def figma_turn_block(text: str, workspace: str, tool_names: list[str]) -> str:
             lines.append("Ambil data dengan get_figma_data memakai fileKey & nodeId di atas "
                          "PERSIS (format nodeId dengan titik dua).")
     stack = detect_frontend_stack(workspace)
-    if stack.found:
-        ui = ", ".join(f"{u} {stack.versions.get(u, '')}".strip() for u in stack.ui) or "tanpa library UI"
-        fw = f"{stack.framework} {stack.framework_version}".strip() or "framework tidak terdeteksi"
-        lines.append(f"Stack proyek ({stack.package_json}): {fw}; UI: {ui}"
-                     f"{'; TypeScript' if stack.typescript else ''}.")
-    else:
+    if not stack.found:
         lines.append("Tidak ada package.json: anggap HTML/CSS/JS biasa kecuali user menyebut lain.")
+    lines += stack_lines(stack, tool_names)
     if stack.token_files:
         lines.append("File token/tema yang sudah ada: " + ", ".join(stack.token_files))
     lines += [f"Token: {g}" for g in token_guidance(stack)]

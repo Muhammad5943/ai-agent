@@ -226,3 +226,31 @@ utama, screenshot untuk verifikasi.
     Agent memakai npm (membuat package-lock.json) walau README proyek menyebut `bun install`.
     Kandidat perbaikan: skill/turn block menyebut package manager dari lockfile/README, dan
     verifikasi render dibatasi setelah kode lulus cek statis.
+- [x] 2026-11-23 — **Tindak lanjut temuan F4 + UX `/mcp`.** 595 passed / 3 skipped
+  (+25 test di `test_dev_workflow.py`).
+  - Package manager: `detect_package_manager` (lockfile bun.lockb/bun.lock/pnpm/yarn/
+    package-lock → field `packageManager` → README `bun install` dst.) di
+    `core/frontend_context.py`; disebut di blok Figma dan di blok baru `frontend_turn_block`
+    (giliran kategori design tanpa link Figma) beserta status node_modules.
+  - Tool `dev_server` (`tools/dev_server.py`, mutates → izin seperti edit): install sekali
+    bila node_modules belum ada, `<pm> run dev|start|serve` satu proses per workspace, URL
+    dibaca dari log (`.ajbot/dev-server.log`), panggilan berikutnya mengembalikan URL yang
+    sama; action status/logs/stop; dihentikan saat aj-bot keluar.
+  - Terminal: `perintah &` tanpa redirect → output diarahkan ke `.ajbot/bg-*.log` (dulu
+    tertahan sampai timeout karena pipa stdout); perintah dev server manual diberi saran
+    `dev_server`.
+  - Skill figma-to-ui: kode bersih dulu, `dev_server` sekali, render ulang di URL yang sama,
+    2–3 putaran render cukup.
+  - `/mcp` tanpa `.ajbot/mcp.json` → menawarkan membuatnya (t/d/n) dan langsung memuat
+    server di sesi itu; `/mcp add figma|figma-desktop`, `/mcp reload`; laporan variabel
+    kosong menyarankan `/mcp reload` setelah mengisi .env. Diuji lewat CLI sungguhan.
+  - **Eval ulang 2026-11-23** (Ultra, n=1, `evals/results/20261123-150235-...-figma-devserver.json`):
+    s15 LULUS (18 tool), s16 GAGAL `memakai_komponen_bootstrap` (19 tool). Perilaku
+    verifikasi membaik nyata: `dev_server` dipanggil SEKALI di kedua skenario, `bun` dipakai
+    (bun.lock, bukan package-lock.json), tanpa restart server, s16 32 tool + gave_up → 19 tool
+    tanpa gave_up. Kegagalan s16 asli (bukan salah nilai): tombol `btn card-product__btn`
+    dengan CSS sendiri, bukan `btn-primary`. Juga bug runtime yang lolos penilai statis:
+    `emit`/`title`/`price` tidak terdefinisi di `<script setup>` (klik tombol akan error).
+    Belum ditangani: (a) penilai/tool tidak menangkap ReferenceError Vue/React tanpa interaksi
+    — kandidat: code_check memakai `vue-tsc`/eslint bila terpasang; (b) n=1 — butuh -n 3
+    sebelum menyimpulkan s16 regresi atau varians.

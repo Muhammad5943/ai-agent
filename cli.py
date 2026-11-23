@@ -44,7 +44,7 @@ except Exception:
     readline = None
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
-from core.frontend_context import figma_turn_block
+from core.frontend_context import figma_turn_block, frontend_turn_block
 from core.task_category import NON_CODING_CATEGORIES, classify_category, messages_have_images
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
@@ -464,7 +464,8 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /clear       Kosongkan riwayat      /todo     Lihat daftar task
   /cost        Statistik giliran      /vision   Status dukungan gambar
   /models      Model & kecocokan VRAM /quota    Sisa kuota tiap provider
-  /mcp         Status server MCP proyek (.ajbot/mcp.json)
+  /mcp         Status MCP proyek; tanpa mcp.json → ditawari membuatnya
+               (/mcp add figma | figma-desktop, /mcp reload)
   /init \[figma|figma-desktop]  Siapkan proyek (.ajbot/, Figma MCP) tanpa keluar sesi
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
@@ -1214,6 +1215,27 @@ def main():
         with console.status("[dim]🔌 menyalakan server MCP...[/dim]"):
             for mcp_tool in mcp_manager.start():
                 tool_registry.register(mcp_tool)
+
+    def muat_ulang_mcp() -> None:
+        """Hentikan server MCP lama, baca ulang .ajbot/mcp.json, daftarkan tool barunya."""
+        nonlocal mcp_manager
+        for lama in mcp_manager.tools:
+            tool_registry.unregister(lama.name)
+        mcp_manager.close()
+        mcp_manager = MCPManager(workspace_path)
+        if os.path.exists(os.path.join(workspace_path, ".ajbot", "mcp.json")):
+            with console.status("[dim]🔌 memuat ulang server MCP...[/dim]"):
+                for mcp_tool in mcp_manager.start():
+                    tool_registry.register(mcp_tool)
+        console.print(escape(mcp_manager.report()))
+
+    def siapkan_mcp(figma: str | None) -> None:
+        """Init proyek (mcp.json + token di .env) lalu langsung muat servernya di sesi ini."""
+        if figma is None:
+            console.print("[dim]Dibatalkan — tidak ada yang diubah.[/dim]")
+            return
+        run_init(workspace_path, figma, interactive=True, check=False)
+        muat_ulang_mcp()
     agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=args.role)
 
     # --- log aktivitas: dibuat saat inisialisasi, ditambah satu entri tiap giliran ---
@@ -1872,6 +1894,15 @@ def main():
                 f"{', '.join(s.name for s in deferred_skills)}[/dim]"
             )
 
+        def konteks_frontend() -> str:
+            """Blok Figma bila ada link; bila tidak, blok stack untuk giliran kategori design."""
+            teks = recent_user_text(limit=1)
+            nama_tool = [t.name for t in tool_registry.get_all()]
+            blok = figma_turn_block(teks, workspace_path, nama_tool)
+            if not blok and classify_category(teks) == "design":
+                blok = frontend_turn_block(workspace_path, nama_tool)
+            return blok
+
         start_status()
         try:
             new_messages = agent.run(
@@ -1892,9 +1923,7 @@ def main():
                 # dihitung deterministik — paling dekat dengan permintaan user.
                 turn_extra="\n\n".join(
                     blok for blok in (
-                        sesi_mode.begin_turn(), render_skills(fresh),
-                        figma_turn_block(recent_user_text(limit=1), workspace_path,
-                                         [t.name for t in tool_registry.get_all()]),
+                        sesi_mode.begin_turn(), render_skills(fresh), konteks_frontend(),
                     ) if blok
                 ),
             )
@@ -2212,8 +2241,28 @@ def main():
             skill_state["sent"] = set()
             console.print("[dim]Riwayat dikosongkan.[/dim]")
             continue
-        if low == "/mcp":
-            console.print(escape(mcp_manager.report()))
+        if low == "/mcp" or low.startswith("/mcp "):
+            # /mcp            status; bila proyek belum punya mcp.json → tawarkan membuatnya
+            # /mcp add figma  buat konfigurasi Figma (token) / figma-desktop
+            # /mcp reload     baca ulang .ajbot/mcp.json tanpa keluar sesi
+            sub = low.split()[1:]
+            opsi_figma = {"figma": "token", "token": "token", "figma-desktop": "desktop",
+                          "desktop": "desktop"}
+            if sub[:1] == ["reload"]:
+                muat_ulang_mcp()
+            elif sub[:1] == ["add"]:
+                pilihan = sub[1] if len(sub) > 1 else ""
+                siapkan_mcp(opsi_figma[pilihan] if pilihan in opsi_figma else _ask_figma_option())
+            elif not mcp_manager.status and not mcp_manager.config_error:
+                console.print(
+                    "Proyek ini belum punya [cyan].ajbot/mcp.json[/cyan]. AJ-Bot bisa membuatkannya "
+                    "sekarang: konfigurasi server ditulis ke mcp.json (aman di-commit), token "
+                    "diketik tersembunyi dan disimpan di .env proyek (di-.gitignore).")
+                siapkan_mcp(_ask_figma_option(default="token"))
+            else:
+                console.print(escape(mcp_manager.report()))
+                console.print("[dim]/mcp add figma — tambah Figma · /mcp reload — baca ulang "
+                              "mcp.json[/dim]")
             continue
         if low == "/init" or low.startswith("/init "):
             # Init dari dalam sesi: sama dengan `aj-bot init`, lalu server MCP dimuat
@@ -2222,16 +2271,10 @@ def main():
             opsi = {"figma": "token", "token": "token", "figma-desktop": "desktop",
                     "desktop": "desktop", "none": None, "tanpa": None}
             figma = opsi[arg] if arg in opsi else _ask_figma_option()
-            run_init(workspace_path, figma, interactive=True, check=False)
-            for lama in mcp_manager.tools:
-                tool_registry.unregister(lama.name)
-            mcp_manager.close()
-            mcp_manager = MCPManager(workspace_path)
-            if os.path.exists(os.path.join(workspace_path, ".ajbot", "mcp.json")):
-                with console.status("[dim]🔌 memuat ulang server MCP...[/dim]"):
-                    for mcp_tool in mcp_manager.start():
-                        tool_registry.register(mcp_tool)
-                console.print(escape(mcp_manager.report()))
+            if figma is None:
+                run_init(workspace_path, None, interactive=True, check=False)
+            else:
+                siapkan_mcp(figma)
             continue
         if low == "/tools":
             table = Table(title="Tools aktif", show_lines=False)
