@@ -24,6 +24,7 @@ import re
 
 from tools.base import BaseTool, truncate_output
 from tools.file_state import tracker
+from core.secret_files import is_secret_path, secret_refusal
 from tools.file_tools import BINARY_EXT, IGNORED_DIRS, resolve_path
 
 MAX_UNIT_LINES = 400
@@ -981,6 +982,8 @@ class CodeContextTool(BaseTool):
                 abs_path = resolve_path(workspace, rel_path)
             except ValueError as ve:
                 return f"Error: {ve}"
+            if is_secret_path(abs_path):
+                return secret_refusal(rel_path)
             if not os.path.exists(abs_path):
                 if os.path.splitext(rel_path)[1].lower() in CODE_EXT:
                     return (

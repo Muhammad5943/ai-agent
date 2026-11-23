@@ -1,0 +1,126 @@
+# Revisi #5 — Figma → UI lewat MCP
+
+Dibuat 2026-11-23. Tujuan: AJ-Bot bisa membangun UI frontend dengan membaca desain
+yang dirancang staff UI/UX di Figma. Kredensial ditaruh **per proyek**, disiapkan oleh
+`aj-bot init`.
+
+## Kondisi awal (diverifikasi 2026-11-23)
+
+- AJ-Bot **belum punya MCP client** dan **belum punya perintah init**.
+- Sudah ada dan dipakai ulang: `.ajbot/` per proyek, `render_check` (Chrome headless
+  375/1280px), `view_image` + `core/vision.py`, kategori `design` di
+  `core/task_category.py` yang mendahulukan model vision (revisi #4 Phase 1).
+- Celah dari audit revisi #4: tidak ada pengecualian file rahasia — `read_file('.env')`
+  lolos dan isinya terkirim ke provider cloud di `-p auto`. Harus ditutup sebelum token
+  Figma ditaruh di workspace.
+
+## Opsi akses Figma
+
+| Opsi | Auth | Syarat | Catatan |
+|---|---|---|---|
+| A. MCP resmi Figma desktop (Dev Mode, `http://127.0.0.1:3845/mcp`) | sesi aplikasi desktop, tanpa token | Figma desktop berjalan, seat Dev/Full berbayar | output terbaik (design context, variabel, screenshot, Code Connect) |
+| B. MCP komunitas Framelink `figma-developer-mcp` | Personal Access Token | Node/bun (`bunx`) | jalan di plan apa pun |
+| C. MCP resmi remote | OAuth | login browser | sulit untuk CLI, bukan prioritas |
+
+Nama tool & syarat seat dari pengetahuan s.d. pertengahan 2026 — **verifikasi ulang ke
+dokumentasi Figma saat F1/F2**.
+
+Keputusan desain: MCP client **generik**, bukan integrasi khusus Figma.
+
+## Tata letak kredensial
+
+```
+proyek-user/
+├── .ajbot/mcp.json   ← konfigurasi server, boleh di-commit, TANPA rahasia
+├── .env              ← FIGMA_API_KEY=figd_xxx (di-.gitignore)
+└── .gitignore        ← ditambah otomatis oleh init
+```
+
+```json
+{
+  "mcpServers": {
+    "figma": {
+      "command": "bunx",
+      "args": ["-y", "figma-developer-mcp", "--stdio"],
+      "env": { "FIGMA_API_KEY": "${FIGMA_API_KEY}" },
+      "allowedTools": ["get_figma_data", "download_figma_images"]
+    }
+  }
+}
+```
+
+Format `mcpServers` sama dengan Claude/Cursor. Token tidak ditulis langsung di
+`mcp.json` karena file itu sering di-commit dan agent bisa membacanya → terkirim ke LLM.
+`${VAR}` di-resolve oleh AJ-Bot sendiri, tidak pernah masuk konteks model.
+
+## Fase
+
+### F0 — Pengecualian file rahasia (prasyarat)
+- `read_file`, `grep`/`glob`, `search_code`, repo map, `code_context`, `list_directory`
+  tidak membaca/menampilkan isi `.env*` (kecuali `.env.example`/`.env.sample`/
+  `.env.template`), `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `credentials*.json`,
+  `.netrc`, `.npmrc`, `.pypirc`, `.ajbot/mcp.local.json`.
+- `edit_file`/`write_file` ke file rahasia butuh penolakan jelas (agent tidak boleh
+  menimpa token tanpa user).
+- Pesan penolakan menyebut alasan + cara user mengizinkan (bila perlu).
+- Test tanpa jaringan.
+
+### F1 — MCP client generik
+- Loader `.ajbot/mcp.json`; transport stdio + streamable HTTP.
+- Tool MCP → `mcp__<server>__<tool>`; hanya `allowedTools` yang dimuat (biaya token skema).
+- Tool baca auto-allow; tool tulis butuh approval / mati secara default.
+- `/mcp` untuk status. Dependency baru: SDK `mcp` (Python).
+- Test dengan server MCP palsu (stdio), tanpa jaringan.
+
+### F2 — `aj-bot init` / `/init`
+- Buat `.ajbot/`, `PROJECT.md`; opsi `--figma` (A/B) → tulis `mcp.json`, placeholder
+  `FIGMA_API_KEY=` di `.env`, pastikan `.gitignore`.
+- Uji koneksi (list tools) dan laporkan token kosong/salah.
+
+### F3 — Alur Figma → UI
+- URL `figma.com/design/...` → kategori `design`.
+- Skill `figma-to-ui`: fileKey/node-id dari URL → struktur + token (warna, tipografi,
+  spacing) → screenshot acuan → komponen sesuai stack proyek, memakai token →
+  `render_check` 375/1280 → bandingkan dengan screenshot.
+- Perluas deteksi gambar: screenshot dari HASIL TOOL juga memicu `needs_vision`.
+
+### F4 — Eval s15
+- Respons Figma direkam, disajikan server MCP palsu (tanpa jaringan/token).
+- Penilai: warna/spacing memakai token desain + render di dua lebar.
+
+Batasan: hasil mendekati desain, bukan identik per piksel. Data Figma jadi sumber
+utama, screenshot untuk verifikasi.
+
+## Keputusan user (2026-11-23)
+1. Seat Figma **tidak** berbayar → default **opsi B** (Framelink `figma-developer-mcp`
+   + Personal Access Token di `.env` proyek). Opsi A tetap didukung lewat MCP generik.
+2. Stack: **React** dan **Vue**, masing-masing dengan **Tailwind / Bootstrap /
+   Materialize / Material UI** (Vuetify untuk Vue bila Material). Skill F3 harus
+   mendeteksi stack dari `package.json` dan memetakan token Figma ke sistem itu
+   (tailwind.config theme, variabel SCSS Bootstrap/Materialize, theme MUI/Vuetify).
+   Eval F4: minimal React+Tailwind dan Vue+Bootstrap.
+
+---
+
+## Checkpoint (perbarui setiap langkah selesai)
+
+- [x] 2026-11-23 — Plan disimpan.
+- [x] 2026-11-23 — **F0 selesai.** 498 passed / 3 skipped (+58 test di
+  `test_secret_files.py`; sebelum F0: 440).
+  - `core/secret_files.py` (baru): `is_secret_path`, `secret_refusal`,
+    `shell_secret_reason`, `scrubbed_env`, `RG_EXCLUDE_GLOBS`.
+  - Tool menolak sendiri (berlaku juga untuk Streamlit/sub-agent): `read_file`,
+    `edit_file`, `write_file` (menimpa ditolak, membuat baru boleh), `grep` (rg + fallback
+    Python), `search_code`, `code_context`.
+  - `core/permissions.py`: langkah 0 di `evaluate` (DENY semua mode, termasuk tool baca)
+    + shell di `classify_protected_config` (`cat .env`, `printenv`/`env` tanpa argumen,
+    `$..._API_KEY`, `--env-file=.env`).
+  - Subprocess `run_terminal_command`, `reproduce_bug`, `run_tests` memakai
+    `scrubbed_env()` — key kredensial dari `.env` AJ-Bot tidak diwariskan.
+  - Sengaja tidak dicakup: isi `.gitignore` (log/build sah dibaca), mention `@.env` dari
+    user, script buatan agent yang membaca file sendiri (dibatasi oleh scrub env).
+  - Belum diuji lewat percakapan nyata dengan model.
+- [ ] F1 — MCP client generik  ← **langkah berikutnya**
+- [ ] F2 — `aj-bot init`
+- [ ] F3 — alur Figma → UI
+- [ ] F4 — eval s15

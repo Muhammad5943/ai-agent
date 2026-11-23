@@ -12,6 +12,7 @@ import subprocess
 
 from tools.base import BaseTool, truncate_output
 from tools.file_tools import IGNORED_DIRS, BINARY_EXT, resolve_path
+from core.secret_files import RG_EXCLUDE_GLOBS, is_secret_path, secret_refusal
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern:
@@ -61,6 +62,10 @@ def _iter_files(root: str):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
         for fn in filenames:
+            # File kredensial tidak ikut dipindai grep/glob (revisi #5 F0): isinya akan
+            # tercetak di hasil dan terkirim ke provider LLM.
+            if is_secret_path(fn):
+                continue
             yield os.path.join(dirpath, fn)
 
 
@@ -226,6 +231,8 @@ class GrepTool(BaseTool):
             return f"Error: {ve}"
         if not os.path.exists(root):
             return f"Error: path '{base}' tidak ditemukan."
+        if os.path.isfile(root) and is_secret_path(root):
+            return secret_refusal(base, "mencari di dalam")
 
         if shutil.which("rg"):
             out = self._run_ripgrep(root, pattern, glob_filter, ignore_case, context, mode, limit)
@@ -251,6 +258,8 @@ class GrepTool(BaseTool):
             cmd.extend(["--glob", glob_filter])
         for d in sorted(IGNORED_DIRS):
             cmd.extend(["--glob", f"!{d}/"])
+        for g in RG_EXCLUDE_GLOBS:
+            cmd.extend(["--glob", g])
         cmd.extend(["-e", pattern, root])
 
         try:

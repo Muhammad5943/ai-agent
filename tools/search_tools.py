@@ -1,6 +1,9 @@
 import os
 from tools.base import BaseTool
 
+from core.secret_files import is_secret_path
+
+
 class SearchCodeTool(BaseTool):
     @property
     def name(self) -> str:
@@ -34,6 +37,8 @@ class SearchCodeTool(BaseTool):
                 if any(ignore in root for ignore in ['.git', 'node_modules', '__pycache__', 'venv', '.venv']):
                     continue
                 for file in files:
+                    if is_secret_path(file):  # revisi #5 F0: isi kredensial tak ikut tercetak
+                        continue
                     file_path = os.path.join(root, file)
                     rel_file_path = os.path.relpath(file_path, workspace_path)
                     try:

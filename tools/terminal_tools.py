@@ -3,6 +3,8 @@ import re
 import shutil
 import subprocess
 
+from core.secret_files import scrubbed_env
+
 from tools.base import BaseTool, truncate_output
 from tools.diagnostics import summarize
 
@@ -165,6 +167,9 @@ class RunTerminalCommandTool(BaseTool):
                 errors="replace",
                 timeout=timeout,
                 executable=executable,
+                # Tanpa API key milik AJ-Bot (revisi #5 F0): script proyek tidak butuh
+                # key provider LLM kita, dan model bisa mencetaknya lewat script apa pun.
+                env=scrubbed_env(),
             )
         except subprocess.TimeoutExpired:
             return (

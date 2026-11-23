@@ -4,6 +4,7 @@ import difflib
 
 from tools.base import BaseTool, truncate_output
 from tools.file_state import tracker
+from core.secret_files import is_secret_path, secret_refusal
 
 # Ekstensi yang jelas-jelas biner: tolak baca sebagai teks.
 BINARY_EXT = {
@@ -576,6 +577,8 @@ class ReadFileTool(BaseTool):
 
         try:
             target_file = resolve_path(workspace_path, relative_path)
+            if is_secret_path(target_file):
+                return secret_refusal(relative_path)
 
             if not os.path.exists(target_file):
                 parent = os.path.dirname(target_file)
@@ -688,6 +691,10 @@ class WriteFileTool(BaseTool):
         try:
             target_file = resolve_write_path(workspace_path, relative_path)
             exists = os.path.exists(target_file)
+            # Membuat file kredensial BARU boleh (setup proyek: .env berisi DATABASE_URL
+            # lokal). Menimpa yang sudah ada tidak: isinya token milik user.
+            if exists and is_secret_path(target_file):
+                return secret_refusal(relative_path, "menimpa")
 
             if exists and os.path.isdir(target_file):
                 return f"Error: '{relative_path}' adalah direktori."
@@ -833,6 +840,8 @@ class EditFileTool(BaseTool):
 
         try:
             target_file = resolve_write_path(workspace_path, relative_path)
+            if is_secret_path(target_file):
+                return secret_refusal(relative_path, "mengubah")
 
             if not os.path.exists(target_file):
                 return f"Error: File '{relative_path}' tidak ditemukan. Gunakan write_file untuk membuat file baru."

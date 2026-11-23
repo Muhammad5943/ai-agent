@@ -19,6 +19,8 @@ import re
 import shlex
 import shutil
 import subprocess
+
+from core.secret_files import scrubbed_env
 import sys
 import time
 from typing import List, Optional
@@ -353,7 +355,7 @@ class RunTestsTool(BaseTool):
         started = time.time()
         try:
             proc = subprocess.run(cmd, cwd=workspace_path, capture_output=True,
-                                  text=True, timeout=DEFAULT_TIMEOUT)
+                                  text=True, timeout=DEFAULT_TIMEOUT, env=scrubbed_env())
         except subprocess.TimeoutExpired:
             return (f"Error: test melewati batas {DEFAULT_TIMEOUT} detik dan dihentikan. "
                     f"Persempit dengan parameter 'scope'.")

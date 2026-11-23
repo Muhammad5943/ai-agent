@@ -14,6 +14,7 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 
+from core.secret_files import is_secret_path, shell_secret_reason
 from core.shell_policy import SYSTEM_TOOLS as _SYSTEM_TOOLS, classify_shell, segments as _segments, workspace_too_broad
 from tools.database_tools import classify_db_call
 from tools.terminal_tools import classify_command, classify_hard_stop
@@ -328,6 +329,9 @@ def classify_protected_config(name: str, tool_args: dict, workspace: str = "") -
         return None
     if name in SHELL_TOOLS:
         command = str(tool_args.get("command", ""))
+        secret = shell_secret_reason(command) if command else None
+        if secret:
+            return f"{secret} — isinya akan terkirim ke provider LLM"
         if _shell_touches_claude(command):
             return "perintah ini menyentuh konfigurasi Claude Code"
         if _shell_touches_rc(command, workspace):
@@ -372,6 +376,20 @@ def boundary_instruction(name: str, reason: str) -> str:
             f"tuliskan perintah persisnya untuk dijalankan user sendiri.")
 
 
+def _secret_path_arg(name: str, tool_args: dict, workspace: str) -> str | None:
+    for key in ("relative_path", "path", "file_path", "file", "target", "destination"):
+        value = tool_args.get(key)
+        if not isinstance(value, str) or not is_secret_path(value):
+            continue
+        if name == "write_file":
+            full = value if os.path.isabs(value) else os.path.join(workspace or ".", value)
+            if not os.path.exists(full):
+                continue
+        return (f"'{value}' adalah file kredensial — isinya tidak boleh dibaca atau diubah "
+                f"agent karena terkirim ke provider LLM; minta user menanganinya sendiri")
+    return None
+
+
 def evaluate(mode: Mode, name: str, tool_args: dict, *,
              is_read_only, always_allow: set[str] | frozenset[str],
              workspace: str = "") -> Verdict:
@@ -393,6 +411,14 @@ def evaluate(mode: Mode, name: str, tool_args: dict, *,
       4. always_allow — persetujuan sticky user.
       5. Tabel mode.
     """
+    # 0 — file kredensial (revisi #5 F0): ditolak bahkan untuk tool BACA, karena justru
+    # membaca yang membocorkan isinya ke provider LLM. Tool file utama juga menolaknya
+    # sendiri (frontend lain tidak lewat sini); ini menutup tool lain yang menerima path
+    # (code_check, view_image, ...). Membuat file kredensial baru tetap boleh.
+    secret_arg = _secret_path_arg(name, tool_args, workspace)
+    if secret_arg:
+        return Verdict(Decision.DENY, secret_arg, sticky=False)
+
     # 1 — sebelum apa pun yang lain: membaca selalu boleh
     if is_read_only(name):
         return Verdict(Decision.ALLOW)

@@ -27,6 +27,8 @@ import os
 import re
 import shutil
 import subprocess
+
+from core.secret_files import scrubbed_env
 import time
 
 from tools.base import BaseTool, truncate_output
@@ -122,6 +124,7 @@ def _run(command: str, workspace: str, timeout: int) -> dict:
         proc = subprocess.run(
             command, shell=True, cwd=workspace, capture_output=True, text=True,
             errors="replace", timeout=timeout, executable=shutil.which("bash"),
+            env=scrubbed_env(),
         )
         code = proc.returncode
         output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
