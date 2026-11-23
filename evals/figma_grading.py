@@ -97,6 +97,20 @@ def card_shown_in(run, app_rel: str, exts: tuple[str, ...]) -> bool:
     return False
 
 
+def undefined_names(ws: str, sources: dict[str, str]) -> list[str]:
+    """ReferenceError statis di komponen (tools/js_scope_check.py) — 'file: nama'."""
+    import sys
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if repo not in sys.path:
+        sys.path.insert(0, repo)
+    from tools.js_scope_check import js_pattern_findings
+    out = []
+    for rel, text in sources.items():
+        for f in js_pattern_findings(os.path.join(ws, rel), text):
+            out.append(f"{rel}: {f.split(chr(39))[1]}")
+    return out
+
+
 def figma_metrics(run) -> dict:
     """Cara agent membaca desain — metrik, bukan syarat (self-check tidak punya events)."""
     calls = [args for name, args in run.tool_calls() if name == "mcp__figma__get_figma_data"]

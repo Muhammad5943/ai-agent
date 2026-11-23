@@ -371,7 +371,23 @@ def syntax_warning(abs_path: str, content: str, old_content: str | None = None) 
             f"tanda kurung yang benar."
         )
 
-    if old_content is None or os.path.splitext(abs_path)[1].lower() not in (".py", ".pyi"):
+    ext = os.path.splitext(abs_path)[1].lower()
+    try:
+        from tools.js_scope_check import JS_SCOPE_EXT, js_pattern_findings
+    except Exception:
+        JS_SCOPE_EXT, js_pattern_findings = set(), None
+    if ext in (".py", ".pyi"):
+        if old_content is None:
+            return ""
+        finder = python_pattern_findings
+    elif ext in JS_SCOPE_EXT and js_pattern_findings is not None:
+        # Pemeriksa JS hanya melaporkan nama tak terdefinisi (pasti bug), jadi file BARU
+        # ikut diperiksa — eval s16: ProductCard.vue ditulis baru dengan `emit` tak terdefinisi.
+        old_content = old_content or ""
+
+        def finder(text):
+            return js_pattern_findings(abs_path, text)
+    else:
         return ""
 
     try:
@@ -384,8 +400,8 @@ def syntax_warning(abs_path: str, content: str, old_content: str | None = None) 
                 counts[key] = counts.get(key, 0) + 1
             return counts
 
-        before = by_message(python_pattern_findings(old_content))
-        after_findings = python_pattern_findings(content)
+        before = by_message(finder(old_content))
+        after_findings = finder(content)
         after = by_message(after_findings)
         new_keys = {k for k, n in after.items() if n > before.get(k, 0)}
         fresh = [f for f in after_findings if (f.split(": ", 1)[1] if ": " in f else f) in new_keys]

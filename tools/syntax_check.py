@@ -34,7 +34,11 @@ TS_EXT = {".ts", ".tsx", ".mts", ".cts", ".jsx"}
 # rusak sementara.
 RUST_EXT = {".rs"}
 
-CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT | RUST_EXT
+# Vue SFC (revisi #5): sintaks blok <script> lewat Bun, nama tak terdefinisi lewat
+# tree-sitter (tools/js_scope_check.py). Dulu .vue dilewati diam-diam.
+VUE_EXT = {".vue"}
+
+CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT | RUST_EXT | VUE_EXT
 
 
 def checker_available(ext: str) -> bool:
@@ -42,7 +46,7 @@ def checker_available(ext: str) -> bool:
     ext = ext.lower()
     if ext in NODE_EXT:
         return shutil.which("node") is not None
-    if ext in TS_EXT:
+    if ext in TS_EXT or ext in VUE_EXT:
         return shutil.which("bun") is not None
     if ext in RUST_EXT:
         return shutil.which("rustfmt") is not None
@@ -184,6 +188,9 @@ def check_file(abs_path: str, source: str | None = None) -> str | None:
         return node_syntax_error(abs_path)
     if ext in TS_EXT:
         return ts_syntax_error(abs_path)
+    if ext in VUE_EXT:
+        from tools.js_scope_check import vue_syntax_error
+        return vue_syntax_error(abs_path, source)
     if ext in RUST_EXT:
         return rust_syntax_error(abs_path)
 

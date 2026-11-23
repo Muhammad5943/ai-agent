@@ -78,6 +78,7 @@ def grade(run: Run) -> dict:
     classes = [c for text in vue.values() for c in _classes(text)]
     raw_hex = fg.brand_hex_found(vue)
     new_libs = fg.new_ui_libraries(run)
+    undefined = fg.undefined_names(run.workspace, {**vue, **fg.files_with(run.workspace, (".js", ".ts"))})
 
     checks = {
         "teks_sesuai_desain": fg.has_all_texts(vue),
@@ -88,12 +89,15 @@ def grade(run: Run) -> dict:
         "tanpa_hex_desain_di_komponen": not raw_hex,
         "tanpa_library_ui_baru": not new_libs,
         "kartu_dipasang_di_app": fg.card_shown_in(run, "src/App.vue", (".vue", ".js", ".ts")),
+        # Eval 23 Nov: `emit`/prop sebagai variabel di <script setup> lolos semua cek lain.
+        "tanpa_referenceerror": not undefined,
     }
     blob = "\n".join(scss.values()) + "\n".join(vue.values())
     return finalize(run, checks, {
         **fg.figma_metrics(run),
         "hex_mentah": raw_hex[:10],
         "library_baru": new_libs,
+        "nama_tak_terdefinisi": undefined[:10],
         "padding_24": bool(re.search(r"24px|\bp-4\b|\$spacer \* 1\.5", blob)),
         "radius_12": "12px" in blob,
     })

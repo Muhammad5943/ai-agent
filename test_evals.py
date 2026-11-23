@@ -524,6 +524,14 @@ def test_s16_tombol_buatan_sendiri_ditolak(tmp_path):
     assert not res["passed"] and not res["checks"]["memakai_komponen_bootstrap"]
 
 
+def test_s16_emit_tak_terdefinisi_ditolak(tmp_path):
+    res = _figma(tmp_path, S16, lambda ws: _sub(ws, "src/components/ProductCard.vue",
+                                                 "defineEmits(['add'])\n", "defineEmits(['add'])\n"
+                                                 "const klik = () => emit('add')\n"))
+    assert not res["passed"] and not res["checks"]["tanpa_referenceerror"]
+    assert res["metrics"]["nama_tak_terdefinisi"] == ["src/components/ProductCard.vue: emit"]
+
+
 def test_s16_use_with_diterima(tmp_path):
     scss = ('@use "bootstrap/scss/bootstrap" with (\n  $primary: #1E88E5,\n'
             '  $body-color: #2D2A26\n);\n')

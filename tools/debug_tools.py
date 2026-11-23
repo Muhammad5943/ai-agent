@@ -24,6 +24,7 @@ from tools.code_context import (
 )
 from tools.file_tools import resolve_path
 from tools.regression_check import changed_line_ranges, is_git_repo, regression_report, related_tests
+from tools.js_scope_check import JS_SCOPE_EXT, js_pattern_findings
 from tools.render_check import RENDER_EXT, render_report
 from tools.syntax_check import (
     CERTAIN_MARK,
@@ -791,6 +792,16 @@ class CodeCheckTool(BaseTool):
                             if CERTAIN_MARK not in f
                         )
                         del notes[25:]
+                elif ext in JS_SCOPE_EXT:
+                    # Nama tak terdefinisi di JS/TS/JSX/Vue — ReferenceError yang tidak
+                    # ditangkap transpiler maupun render tanpa interaksi (eval s16).
+                    try:
+                        with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+                            js_source = f.read()
+                    except OSError:
+                        js_source = None
+                    if js_source is not None:
+                        bugs.extend(f"    {f}" for f in js_pattern_findings(abs_path, js_source))
 
             if bugs:
                 problems += 1

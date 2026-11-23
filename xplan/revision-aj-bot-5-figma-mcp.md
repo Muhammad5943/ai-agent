@@ -254,3 +254,23 @@ utama, screenshot untuk verifikasi.
     Belum ditangani: (a) penilai/tool tidak menangkap ReferenceError Vue/React tanpa interaksi
     — kandidat: code_check memakai `vue-tsc`/eslint bila terpasang; (b) n=1 — butuh -n 3
     sebelum menyimpulkan s16 regresi atau varians.
+- [x] 2026-11-23 — **Bug runtime JS/TS/JSX/Vue di code_check.** 608 passed / 3 skipped
+  (+13 test di `test_js_scope_check.py`, +1 di `test_evals.py`).
+  - `tools/js_scope_check.py`: nama tak terdefinisi via tree-sitter (padanan
+    `undefined_name_findings` Python), `[BUG]` → ReferenceError. Petunjuk khusus Vue
+    `<script setup>`: `emit` tanpa `const emit = defineEmits()`, prop dipakai sebagai variabel.
+    Konservatif: binding di scope mana pun, type_identifier (kelas/tipe TS) = terikat, konteks
+    tipe & re-export bukan rujukan, global ES/browser/worker/Node/test/library CDN + pola Web
+    API + `/* global */` + nama berawalan `_`; dilewati: parse error, eval/with, file
+    generate/minify, script .js klasik tanpa import/export, proyek auto-import (Nuxt,
+    unplugin-auto-import), template Vue.
+  - `.vue` kini diperiksa: sintaks blok <script> lewat Bun (nomor baris dipertahankan) +
+    nama tak terdefinisi. Peringatan langsung setelah write_file/edit_file untuk JS/TS/Vue,
+    termasuk file BARU (kasus s16).
+  - **Validasi korpus nyata:** 972 file JS/TS/JSX/Vue di ~/apps, ~/development, dst.
+    (880 benar-benar dianalisis) → **0 temuan** setelah perbaikan (versi pertama 40+ tuduhan
+    palsu: kelas TS, NodeJS.Timeout, re-export, WebAssembly, `_flutter`). **Uji mutasi:**
+    hapus satu import yang dipakai di 60 file nyata → 59 tertangkap (98%); satu lolos
+    (`Readable`) karena pola Web API terlalu longgar, sudah diketatkan.
+  - Penilai s15/s16 ditambah cek `tanpa_referenceerror`; regrade run figma-devserver: s16
+    kini gagal juga karena `emit`/`title`/`price` (benar), s15 tetap lulus.
