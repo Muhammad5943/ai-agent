@@ -1,0 +1,1 @@
+Komponen src/components/ProductCard.vue dibuat dari node 45:678 memakai kelas Bootstrap (card, btn btn-primary). Token desain dipasang sebagai variabel SCSS sebelum @import bootstrap di src/scss/custom.scss: $primary #1E88E5, $body-color #2D2A26, radius kartu 12px, padding 24px; kartu dipasang di App.vue.

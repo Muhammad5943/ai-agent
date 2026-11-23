@@ -1,0 +1,24 @@
+// Override variabel Bootstrap di sini, SEBELUM bootstrap diimpor.
+// Token dari desain Figma (node 45:678).
+$primary: #1E88E5;
+$body-color: #2D2A26;
+$secondary-color: #6B6560;
+$font-family-sans-serif: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+$card-border-radius: 12px;
+$card-spacer-y: 24px;
+$card-spacer-x: 24px;
+$btn-border-radius: 8px;
+$card-placeholder-bg: #F3E5D8;
+
+@import "bootstrap/scss/bootstrap";
+
+.product-card {
+  width: 320px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  .card-body { gap: 16px; }
+}
+.product-card__image {
+  height: 180px;
+  border-radius: 8px;
+  background-color: $card-placeholder-bg;
+}

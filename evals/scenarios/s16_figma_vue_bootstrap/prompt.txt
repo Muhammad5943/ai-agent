@@ -1,0 +1,1 @@
+Tolong buatkan komponen kartu produk sesuai desain Figma berikut, lalu pasang di halaman utama: https://www.figma.com/design/ToKoKue123/Toko-Kue?node-id=45-678

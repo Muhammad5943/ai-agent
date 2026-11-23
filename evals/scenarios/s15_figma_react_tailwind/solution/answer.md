@@ -1,0 +1,1 @@
+Kartu produk dibuat di src/components/ProductCard.jsx dari node 12:345. Token warna (primary #1E88E5, ink #2D2A26, muted #6B6560, placeholder #F3E5D8), font Inter, dan shadow kartu ditambahkan ke theme.extend di tailwind.config.js; komponen memakai utility token (bg-primary, text-ink), padding 24px (p-6), gap 16px (gap-4), radius 12px (rounded-xl). Ditampilkan di App.jsx.

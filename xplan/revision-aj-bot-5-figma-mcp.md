@@ -192,4 +192,37 @@ utama, screenshot untuk verifikasi.
     `@staticmethod` milik `_give_up` (23 test gagal → hijau).
   - Belum: alur penuh dengan token & file Figma asli; screenshot dari `download_figma_images`
     ke model vision belum diuji dengan model sungguhan.
-- [ ] F4 — eval s15  ← **langkah berikutnya**
+- [x] 2026-11-23 — **F4 selesai.** 570 passed / 3 skipped
+  (+12 test di `test_evals.py`); `run_evals.py --self-check` 16/16 OK.
+  - `evals/fixtures/figma_fake_server.py`: tiruan Framelink 0.13.x (get_figma_data YAML node +
+    globalVars, download_figma_images menulis PNG); token salah → 403, fileKey salah → 404,
+    nodeId format URL `12-345` → not found. Di LUAR workspace (dirujuk
+    `${AJBOT_EVAL_FIXTURES}`, diisi `run_evals.py`) supaya data desain hanya bisa didapat
+    lewat MCP. Token palsu ditulis langsung di mcp.json skenario (`.env` di-ignore git).
+  - `s15_figma_react_tailwind` (node 12:345) & `s16_figma_vue_bootstrap` (node 45:678):
+    desain kartu produk yang sama; workspace tanpa node_modules.
+  - `evals/figma_grading.py` + `grade.py` — penilaian STATIS: teks persis desain, warna di
+    tema (`tailwind.config` / `$primary` SEBELUM import Bootstrap, `@use ... with` diterima),
+    komponen memakai token (nama utility diturunkan dari config, termasuk token bersarang &
+    DEFAULT), tanpa hex desain di komponen, tanpa library UI baru, kartu dipasang di App.
+    Metrik: jumlah panggilan get_figma_data, fileKey/nodeId benar, view_image, screenshot,
+    padding 24 / gap 16 / radius 12.
+  - Varian curang di `test_evals.py`: hex mentah, token tak dipakai, pasang Bootstrap, teks
+    dikarang, komponen yatim, `$primary` setelah import, `<style scoped>` ber-hex, tombol
+    buatan sendiri; varian sah: token bersarang, `@use with`. Plus uji integrasi server palsu
+    lewat `MCPManager` + mcp.json skenario.
+  - Keterbatasan: tidak ada render (butuh `bun install` + dev server) — kesetiaan visual belum
+    dinilai; ukuran hanya metrik.
+  - **Eval nyata 2026-11-23** (`-p nvidia -m nvidia/nemotron-3-ultra-550b-a55b`, n=1,
+    `evals/results/20261123-144328-...-figma-baseline-regraded.json`): s15 LULUS (17 tool,
+    162s), s16 LULUS setelah regrade (32 tool, 261s). Keduanya memanggil get_figma_data
+    sekali dengan fileKey & nodeId format API yang benar (blok konteks F3 bekerja), tanpa
+    hex mentah, tanpa library baru; s15 memakai view_image + screenshot render.
+  - **Penilai sempat salah:** s16 awalnya ditolak karena `$primary` ada di partial
+    `_variables.scss` yang di-`@import` sebelum Bootstrap (praktik benar). Penilai kini
+    mengikuti partial lokal; varian diterima/ditolak ditambahkan ke test_evals.py.
+  - **Temuan perilaku (belum ditangani):** s16 menabrak batas 30 iterasi (gave_up) padahal
+    kodenya sudah benar — sisa langkah habis untuk `npm install` + dev server + render.
+    Agent memakai npm (membuat package-lock.json) walau README proyek menyebut `bun install`.
+    Kandidat perbaikan: skill/turn block menyebut package manager dari lockfile/README, dan
+    verifikasi render dibatasi setelah kode lulus cek statis.

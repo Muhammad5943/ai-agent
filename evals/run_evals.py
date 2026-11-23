@@ -97,6 +97,10 @@ def run_ajbot(ws: str, prompt: str, run_dir: str, args) -> Run:
             "AJBOT_DEBUG_KB": os.path.join(ws, ".ajbot", "debug-knowledge.md"),
             "AJBOT_SESSION_DIR": os.path.join(ws, ".ajbot", "sessions"),
             "PYTHONDONTWRITEBYTECODE": "1",
+            # Skenario Figma (s15+): .ajbot/mcp.json merujuk server MCP palsu lewat
+            # ${AJBOT_EVAL_FIXTURES}, supaya data desain tidak ada di workspace agent.
+            "AJBOT_EVAL_FIXTURES": os.path.join(EVALS_DIR, "fixtures"),
+            "AJBOT_EVAL_PY": sys.executable,
         }
         start = time.monotonic()
         proc = subprocess.Popen(

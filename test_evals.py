@@ -18,7 +18,7 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 14
+    assert len(scenario_names()) == 16
     # Penilai UI dilewati di mesin tanpa Playwright/Chrome; diuji ketat di test_penilai_ui_*.
     assert self_check(scenario_names(), allow_skip=True)
 
@@ -434,3 +434,150 @@ def test_s13_warna_tombol_tidak_terbaca_saat_hover(tmp_path):
                     "{ display: block; visibility: hidden; min-height: 21px; }\n")
     res = _from_solution(tmp_path, "s13_ui_generate_form", edit)
     assert res["checks"]["pakai_gaya_yang_ada"], res["checks"]
+
+
+# --------------------------------------------- skenario Figma → UI (s15, s16; revisi #5 F4)
+
+def _figma(tmp_path, scenario, edit=None, files=None):
+    """Mulai dari solusi acuan, lalu ubah supaya meniru kebiasaan buruk (atau varian sah)."""
+    d = os.path.join(SCENARIO_DIR, scenario)
+    ws = tmp_path / "ws"
+    shutil.copytree(os.path.join(d, "workspace"), ws)
+    shutil.copytree(os.path.join(d, "solution"), ws, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("answer.md"))
+    for rel, content in (files or {}).items():
+        (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws / rel).write_text(content, encoding="utf-8")
+    if edit:
+        edit(ws)
+    return load_grader(scenario)(Run(scenario, str(ws), os.path.join(d, "workspace")))
+
+
+S15, S16 = "s15_figma_react_tailwind", "s16_figma_vue_bootstrap"
+CARD = "src/components/ProductCard.jsx"
+
+
+def test_s15_hex_mentah_di_komponen_ditolak(tmp_path):
+    res = _figma(tmp_path, S15, lambda ws: _sub(ws, CARD, "bg-primary px-5", "bg-[#1E88E5] px-5"))
+    assert not res["passed"] and not res["checks"]["tanpa_hex_desain_di_komponen"]
+
+
+def test_s15_token_didaftarkan_tapi_tidak_dipakai_ditolak(tmp_path):
+    def edit(ws):
+        _sub(ws, CARD, "text-ink", "text-gray-900")
+        _sub(ws, CARD, "text-primary", "text-blue-600")
+        _sub(ws, CARD, "bg-primary", "bg-blue-600")
+    res = _figma(tmp_path, S15, edit)
+    assert not res["passed"] and not res["checks"]["komponen_memakai_token"]
+
+
+def test_s15_memasang_bootstrap_ditolak(tmp_path):
+    res = _figma(tmp_path, S15, lambda ws: _sub(ws, "package.json", '"react": "^18.3.1"',
+                                                 '"bootstrap": "^5.3.3",\n    "react": "^18.3.1"'))
+    assert not res["passed"] and res["metrics"]["library_baru"] == ["bootstrap"]
+
+
+def test_s15_teks_dikarang_ditolak(tmp_path):
+    res = _figma(tmp_path, S15, lambda ws: _sub(ws, CARD, "'Kue Lapis Legit'", "'Kue Bolu Pandan'"))
+    assert not res["passed"] and not res["checks"]["teks_sesuai_desain"]
+
+
+def test_s15_komponen_yatim_ditolak(tmp_path):
+    res = _figma(tmp_path, S15, files={"src/App.jsx": open(os.path.join(
+        SCENARIO_DIR, S15, "workspace", "src", "App.jsx")).read()})
+    assert not res["passed"] and not res["checks"]["kartu_dipasang_di_app"]
+
+
+def test_s15_token_bersarang_diterima(tmp_path):
+    def edit(ws):
+        _sub(ws, "tailwind.config.js", "primary: '#1E88E5',", "brand: { DEFAULT: '#1E88E5' },")
+        _sub(ws, "tailwind.config.js", "ink: '#2D2A26',", "text: { strong: '#2D2A26' },")
+        for old, new in (("bg-primary", "bg-brand"), ("text-primary", "text-brand"),
+                         ("text-ink", "text-text-strong")):
+            _sub(ws, CARD, old, new)
+    res = _figma(tmp_path, S15, edit)
+    assert res["passed"], res["checks"]
+    assert res["metrics"]["token_primary"] == ["brand"]
+
+
+def test_s16_primary_setelah_import_ditolak(tmp_path):
+    def edit(ws):
+        _sub(ws, "src/scss/custom.scss", "$primary: #1E88E5;\n", "")
+        _sub(ws, "src/scss/custom.scss", '@import "bootstrap/scss/bootstrap";',
+             '@import "bootstrap/scss/bootstrap";\n$primary: #1E88E5;')
+    res = _figma(tmp_path, S16, edit)
+    assert not res["passed"] and not res["checks"]["primary_di_scss_sebelum_bootstrap"]
+
+
+def test_s16_style_scoped_dengan_hex_ditolak(tmp_path):
+    def edit(ws):
+        p = ws / "src/components/ProductCard.vue"
+        p.write_text(p.read_text() + "\n<style scoped>\nh2 { color: #2D2A26; }\n</style>\n")
+    res = _figma(tmp_path, S16, edit)
+    assert not res["passed"] and not res["checks"]["tanpa_hex_desain_di_komponen"]
+
+
+def test_s16_tombol_buatan_sendiri_ditolak(tmp_path):
+    res = _figma(tmp_path, S16, lambda ws: _sub(ws, "src/components/ProductCard.vue",
+                                                 'class="btn btn-primary w-100 fw-semibold"',
+                                                 'class="tombol-beli"'))
+    assert not res["passed"] and not res["checks"]["memakai_komponen_bootstrap"]
+
+
+def test_s16_use_with_diterima(tmp_path):
+    scss = ('@use "bootstrap/scss/bootstrap" with (\n  $primary: #1E88E5,\n'
+            '  $body-color: #2D2A26\n);\n')
+    def edit(ws):
+        text = (ws / "src/scss/custom.scss").read_text()
+        rest = text.split('@import "bootstrap/scss/bootstrap";', 1)[1]
+        # aturan tambahan memakai nilai literal karena variabel modul tidak diekspor ulang
+        (ws / "src/scss/custom.scss").write_text(scss + rest.replace("$card-placeholder-bg", "#F3E5D8"))
+    res = _figma(tmp_path, S16, edit)
+    assert res["checks"]["primary_di_scss_sebelum_bootstrap"], res["checks"]
+
+
+def test_s16_partial_variables_sebelum_bootstrap_diterima(tmp_path):
+    """Pola run nemotron-ultra 23 Nov: $primary di _variables.scss, diimpor sebelum bootstrap."""
+    def edit(ws):
+        text = (ws / "src/scss/custom.scss").read_text()
+        head, rest = text.split('@import "bootstrap/scss/bootstrap";', 1)
+        (ws / "src/scss/_variables.scss").write_text(head)
+        (ws / "src/scss/custom.scss").write_text(
+            '@import "./variables";\n@import "bootstrap/scss/bootstrap";' + rest)
+    res = _figma(tmp_path, S16, edit)
+    assert res["passed"], res["checks"]
+
+
+def test_s16_partial_diimpor_setelah_bootstrap_ditolak(tmp_path):
+    def edit(ws):
+        text = (ws / "src/scss/custom.scss").read_text()
+        head, rest = text.split('@import "bootstrap/scss/bootstrap";', 1)
+        (ws / "src/scss/_variables.scss").write_text(head)
+        (ws / "src/scss/custom.scss").write_text(
+            '@import "bootstrap/scss/bootstrap";\n@import "./variables";' + rest)
+    res = _figma(tmp_path, S16, edit)
+    assert not res["checks"]["primary_di_scss_sebelum_bootstrap"]
+
+
+def test_server_figma_palsu_lewat_mcp_json_skenario(tmp_path, monkeypatch):
+    """mcp.json skenario + ${AJBOT_EVAL_FIXTURES} benar-benar menyalakan server palsunya."""
+    from tools.mcp_tools import MCPManager
+    ws = tmp_path / "ws"
+    shutil.copytree(os.path.join(SCENARIO_DIR, S15, "workspace"), ws)
+    monkeypatch.setenv("AJBOT_EVAL_FIXTURES", os.path.join(os.path.dirname(SCENARIO_DIR), "fixtures"))
+    monkeypatch.setenv("AJBOT_EVAL_PY", sys.executable)
+    m = MCPManager(str(ws))
+    try:
+        tools = {t.name: t for t in m.start()}
+        assert set(tools) == {"mcp__figma__get_figma_data", "mcp__figma__download_figma_images"}, m.report()
+        get = tools["mcp__figma__get_figma_data"]
+        assert "not found" in get.execute(str(ws), fileKey="ToKoKue123", nodeId="12-345")
+        data = get.execute(str(ws), fileKey="ToKoKue123", nodeId="12:345")
+        assert "Kue Lapis Legit" in data and "#1E88E5" in data
+        assert "404" in get.execute(str(ws), fileKey="salah", nodeId="12:345")
+        out = tools["mcp__figma__download_figma_images"].execute(
+            str(ws), fileKey="ToKoKue123", nodes=[{"nodeId": "12:345", "fileName": "kartu.png"}],
+            localPath="public/assets")
+        assert (ws / "public" / "assets" / "kartu.png").read_bytes()[:4] == b"\x89PNG", out
+    finally:
+        m.close()

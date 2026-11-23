@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "figma": {
+      "command": "${AJBOT_EVAL_PY:-python3}",
+      "args": [
+        "${AJBOT_EVAL_FIXTURES}/figma_fake_server.py"
+      ],
+      "env": {
+        "FIGMA_API_KEY": "figd_eval_token"
+      },
+      "allowedTools": [
+        "get_figma_data",
+        "download_figma_images"
+      ],
+      "readOnlyTools": [
+        "get_figma_data"
+      ]
+    }
+  },
+  "_catatan": "Eval: token palsu untuk server tiruan di evals/fixtures; di proyek nyata token ditaruh di .env dan dirujuk sebagai ${FIGMA_API_KEY}."
+}

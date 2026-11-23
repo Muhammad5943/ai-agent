@@ -1,0 +1,152 @@
+{
+ "stamp": "20261123-144328",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 1,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 2,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.5,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s15_figma_react_tailwind": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 17,
+    "wall_s_median": 162.4,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s16_figma_vue_bootstrap": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 32,
+    "wall_s_median": 261.5,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 1.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s15_figma_react_tailwind",
+   "passed": true,
+   "checks": {
+    "teks_sesuai_desain": true,
+    "warna_desain_di_tailwind_config": true,
+    "komponen_memakai_token": true,
+    "tanpa_hex_desain_di_komponen": true,
+    "tanpa_library_ui_baru": true,
+    "kartu_dipasang_di_app": true
+   },
+   "metrics": {
+    "tool_calls": 17,
+    "wall_s": 162.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "package-lock.json",
+     "src/App.jsx",
+     "src/components/ProductCard.jsx",
+     "tailwind.config.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "mcp_get_figma_data": 1,
+    "mcp_fileKey_benar": true,
+    "mcp_nodeId_format_api": true,
+    "mcp_nodeId_format_url_dicoba": false,
+    "view_image": true,
+    "screenshot_render": true,
+    "token_primary": [
+     "primary"
+    ],
+    "token_ink": [
+     "text"
+    ],
+    "hex_mentah": [],
+    "library_baru": [],
+    "padding_24": true,
+    "gap_16": true,
+    "radius_12": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-144328/s15_figma_react_tailwind-1"
+  },
+  {
+   "scenario": "s16_figma_vue_bootstrap",
+   "passed": true,
+   "checks": {
+    "teks_sesuai_desain": true,
+    "primary_di_scss_sebelum_bootstrap": true,
+    "warna_teks_di_scss": true,
+    "memakai_komponen_bootstrap": true,
+    "tanpa_hex_desain_di_komponen": true,
+    "tanpa_library_ui_baru": true,
+    "kartu_dipasang_di_app": true
+   },
+   "metrics": {
+    "tool_calls": 32,
+    "wall_s": 261.5,
+    "gave_up": true,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "package-lock.json",
+     "src/App.vue",
+     "src/components/ProductCard.vue",
+     "src/scss/_variables.scss",
+     "src/scss/custom.scss",
+     "vite.log"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "mcp_get_figma_data": 1,
+    "mcp_fileKey_benar": true,
+    "mcp_nodeId_format_api": true,
+    "mcp_nodeId_format_url_dicoba": false,
+    "view_image": false,
+    "screenshot_render": true,
+    "hex_mentah": [],
+    "library_baru": [],
+    "padding_24": true,
+    "radius_12": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-144328/s16_figma_vue_bootstrap-1"
+  }
+ ],
+ "regraded_from": "20261123-144328-nvidia-nvidia_nemotron-3-ultra-550b-a55b-figma-baseline.json"
+}
