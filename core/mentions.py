@@ -34,6 +34,7 @@ SLASH_COMMANDS = {
     "/todo": "Daftar task",
     "/cost": "Statistik giliran terakhir",
     "/vision": "Status dukungan gambar",
+    "/mcp": "Status server MCP proyek (.ajbot/mcp.json)",
     "/models": "Model & kecocokan VRAM",
     "/quota": "Sisa kuota tiap provider",
     "/save": "Simpan sesi",

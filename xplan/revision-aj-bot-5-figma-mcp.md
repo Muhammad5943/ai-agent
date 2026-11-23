@@ -120,7 +120,30 @@ utama, screenshot untuk verifikasi.
   - Sengaja tidak dicakup: isi `.gitignore` (log/build sah dibaca), mention `@.env` dari
     user, script buatan agent yang membaca file sendiri (dibatasi oleh scrub env).
   - Belum diuji lewat percakapan nyata dengan model.
-- [ ] F1 — MCP client generik  ← **langkah berikutnya**
-- [ ] F2 — `aj-bot init`
+- [x] 2026-11-23 — **F1 selesai.** 516 passed / 3 skipped (+18 test di `test_mcp.py`).
+  - **Deviasi dari plan:** TIDAK memakai SDK `mcp` resmi. Client sinkron sendiri di
+    `core/mcp_client.py` (stdio + streamable HTTP via httpx yang sudah terpasang) — SDK-nya
+    async + pydantic/starlette, loop agent sinkron, dan yang dipakai hanya
+    initialize/tools/list/tools/call. Tanpa dependency baru.
+  - `core/mcp_client.py`: `load_config` (`.ajbot/mcp.json` + `.ajbot/mcp.local.json`
+    menimpa per server), `${VAR}`/`${VAR:-default}` dari `.env` proyek lalu environment,
+    variabel kosong → server tidak dijalankan + pesan jelas; paginasi `tools/list`;
+    request balik server: `ping` dilayani, sampling/roots ditolak.
+  - `tools/mcp_tools.py`: `MCPTool` (`mcp__<server>__<tool>`, maks 64 char, `$schema`
+    dibuang), `MCPManager` (start/summary/report/close). Tanpa `allowedTools` hanya tool
+    `readOnlyHint` yang dimuat; `readOnlyTools` menandai baca untuk server tanpa annotation.
+    Gambar hasil tool disimpan ke `.ajbot/mcp-images/` + petunjuk `view_image`.
+    Env server = `scrubbed_env()` + env server (tanpa key provider LLM AJ-Bot).
+  - `cli.py`: server dinyalakan saat startup bila `.ajbot/mcp.json` ada, baris `MCP :`
+    di banner, `/mcp`, `--no-mcp`; sub-agent hanya mendapat tool MCP yang membaca.
+  - Izin: tool MCP tulis = aturan edit (ASK di normal, DENY di plan); argumen path ke
+    file kredensial tetap DENY (F0).
+  - **Uji nyata:** `bunx -y figma-developer-mcp --stdio` (Figma MCP Server 0.13.2) +
+    token palsu → tersambung, `get_figma_data` (fileKey, nodeId, depth) &
+    `download_figma_images` (fileKey, nodes, pngScale, localPath) terbaca, panggilan
+    sampai ke API Figma (403 Invalid token, sesuai harapan). Belum diuji dengan token
+    asli & file desain nyata.
+  - Belum: Streamlit `app.py` & web_server tidak memuat MCP (hanya CLI/VS Code via CLI).
+- [ ] F2 — `aj-bot init`  ← **langkah berikutnya**
 - [ ] F3 — alur Figma → UI
 - [ ] F4 — eval s15

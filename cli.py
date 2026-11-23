@@ -67,6 +67,7 @@ from core import vision
 from core.skills import load_skills, render_skills, select_skills
 from core.activity_log import TurnRecorder, ensure_log
 from tools import get_default_registry
+from tools.mcp_tools import MCPManager
 from tools import image_tools, delegate_tools
 from tools.todo_tools import state as todo_state
 from tools.file_state import tracker as file_tracker
@@ -452,6 +453,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
       --safe             Alias --mode manual      --yolo   Alias --mode bypass
       --plan             Alias --mode plan
       --no-extras        Nonaktifkan tool tambahan (web search, semantic index)
+      --no-mcp           Jangan jalankan server MCP dari .ajbot/mcp.json
   -c, --continue         Lanjutkan sesi terakhir
 
 [bold]Perintah dalam sesi[/bold]
@@ -459,6 +461,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /clear       Kosongkan riwayat      /todo     Lihat daftar task
   /cost        Statistik giliran      /vision   Status dukungan gambar
   /models      Model & kecocokan VRAM /quota    Sisa kuota tiap provider
+  /mcp         Status server MCP proyek (.ajbot/mcp.json)
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   /compact     Ringkas sesi panjang   /context  Pemakaian context window
@@ -902,6 +905,8 @@ def parse_args():
     parser.add_argument("--yolo", action="store_true", help="Alias --mode bypass")
     parser.add_argument("--plan", action="store_true", help="Alias --mode plan")
     parser.add_argument("--no-extras", action="store_true")
+    parser.add_argument("--no-mcp", action="store_true",
+                        help="jangan jalankan server MCP dari .ajbot/mcp.json")
     parser.add_argument("-c", "--continue", dest="resume", action="store_true")
     parser.add_argument("--quota", action="store_true",
                         help="Tampilkan sisa kuota tiap provider lalu keluar")
@@ -1082,6 +1087,16 @@ def main():
 
     temperature = current_temperature()
     tool_registry = get_default_registry(include_extras=not args.no_extras)
+
+    # --- MCP (revisi #5 F1): server dari .ajbot/mcp.json milik PROYEK ---
+    # Proyek tanpa file itu tidak menjalankan apa pun. Kredensial dirujuk sebagai
+    # ${VAR} dan di-resolve dari .env proyek oleh core/mcp_client.py — tidak pernah
+    # masuk konteks model.
+    mcp_manager = MCPManager(workspace_path)
+    if not args.no_mcp and os.path.exists(os.path.join(workspace_path, ".ajbot", "mcp.json")):
+        with console.status("[dim]🔌 menyalakan server MCP...[/dim]"):
+            for mcp_tool in mcp_manager.start():
+                tool_registry.register(mcp_tool)
     agent = CodingAgent(provider=llm_provider, tool_registry=tool_registry, subagent_role=args.role)
 
     # --- log aktivitas: dibuat saat inisialisasi, ditambah satu entri tiap giliran ---
@@ -1381,6 +1396,11 @@ def main():
         sub_registry = get_default_registry(
             include_extras=not args.no_extras, include_delegate=False
         )
+        # Tool MCP ikut ke sub-agent, tetapi hanya yang membaca: researcher yang
+        # mengambil data Figma itu wajar, sub-agent yang menulis ke server luar tidak.
+        for mcp_tool in mcp_manager.tools:
+            if not mcp_tool.mutates:
+                sub_registry.register(mcp_tool)
         # Sub-agent tidak boleh jadi pintu belakang. Lapisan izin memang sudah menolak
         # penulisannya lewat sub_tool_start, tetapi model kecil yang MELIHAT write_file
         # di daftar tool akan mencobanya, ditolak, lalu mencoba lagi sampai loop guard
@@ -1980,7 +2000,9 @@ def main():
         f"{provider_line}"
         f"{model_line}"
         f"Tools     : [bold]{len(tool_registry.get_all())}[/bold] aktif\n"
-        f"Log       : [dim]{escape(os.path.relpath(activity_file, workspace_path)) if activity_file else '(tidak aktif)'}[/dim]\n"
+        + (f"MCP       : [dim]{escape(mcp_manager.summary().removeprefix('MCP: '))} — /mcp untuk detail[/dim]\n"
+           if mcp_manager.summary() else "")
+        + f"Log       : [dim]{escape(os.path.relpath(activity_file, workspace_path)) if activity_file else '(tidak aktif)'}[/dim]\n"
         f"Mode      : [{sesi_mode.mode.style}]{sesi_mode.mode.label}"
         f"[/{sesi_mode.mode.style}] [dim]— {sesi_mode.mode.hint}[/dim]\n"
         + ("Sandbox   : [green]🔒 bwrap[/green] [dim]— hanya workspace yang bisa ditulis[/dim]\n"
@@ -2065,6 +2087,9 @@ def main():
             # harus direset — kalau tidak, skill tidak akan pernah dikirim lagi.
             skill_state["sent"] = set()
             console.print("[dim]Riwayat dikosongkan.[/dim]")
+            continue
+        if low == "/mcp":
+            console.print(escape(mcp_manager.report()))
             continue
         if low == "/tools":
             table = Table(title="Tools aktif", show_lines=False)
