@@ -643,6 +643,13 @@ class CodeCheckTool(BaseTool):
                         ".html/.css (atau .js yang dimuat halaman)."
                     ),
                 },
+                "screenshot": {
+                    "type": "boolean",
+                    "description": (
+                        "Simpan screenshot render (375px & 1280px) ke .ajbot/render/ untuk "
+                        "dibandingkan dengan desain (mis. frame Figma) lewat view_image."
+                    ),
+                },
                 "render_url": {
                     "type": "string",
                     "description": (
@@ -666,6 +673,10 @@ class CodeCheckTool(BaseTool):
         if isinstance(render_flag, str):
             render_flag = render_flag.strip().lower() not in ("false", "0", "no", "")
         render_url = str(kwargs.get("render_url") or "").strip()
+        shot_flag = kwargs.get("screenshot")
+        if isinstance(shot_flag, str):
+            shot_flag = shot_flag.strip().lower() not in ("false", "0", "no", "")
+        shot_flag = bool(shot_flag)
 
         raw_paths = kwargs.get("paths") or kwargs.get("path") or kwargs.get("files") or ""
         if isinstance(raw_paths, (list, tuple)):
@@ -800,10 +811,11 @@ class CodeCheckTool(BaseTool):
 
         # Mode render: satu-satunya bagian code_check yang MELIHAT hasil, bukan teks sumber.
         rendered = None
-        if render_flag is not False and (render_files or render_url or render_flag):
+        if render_flag is not False and (render_files or render_url or render_flag or shot_flag):
             try:
                 rendered = render_report(workspace, render_files, url=render_url,
-                                         explicit=bool(render_flag or render_url))
+                                         explicit=bool(render_flag or render_url or shot_flag),
+                                         screenshot=shot_flag)
             except Exception as e:     # render tidak boleh menjatuhkan cek statis
                 parts.append(f"[Render tidak bisa dijalankan: {type(e).__name__}: {e}]")
         if rendered is not None:

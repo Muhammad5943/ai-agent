@@ -434,6 +434,23 @@ class RouterProvider(LLMProvider):
         if self.on_event:
             self.on_event(level, msg)
 
+    @staticmethod
+    def _sees_images(cand: Candidate) -> bool:
+        """Kandidat cloud: flag `vision`. Lokal: tanya Ollama (gemma4/qwen-vl bisa melihat)."""
+        if not cand.local:
+            return cand.vision
+        try:
+            from core.vision import supports_vision
+            return supports_vision(cand.model)
+        except Exception:
+            return False
+
+    def _messages_for(self, cand: Candidate, messages: list[dict]) -> list[dict]:
+        # Cek murah dulu: tanpa konten bergambar tidak perlu bertanya ke Ollama.
+        if not any(isinstance(m.get("content"), list) for m in messages):
+            return messages
+        return messages if self._sees_images(cand) else strip_images(messages)
+
     def _entry(self, cand: Candidate) -> dict:
         return self.ledger.entry(cand.name, cand.tz, cand.sig, cand.quota_per_model)
 
@@ -567,7 +584,7 @@ class RouterProvider(LLMProvider):
             self._record_attempt(cand)
             try:
                 content, calls = cand.provider().chat(
-                    messages=messages, model=cand.model, tools=tools,
+                    messages=self._messages_for(cand, messages), model=cand.model, tools=tools,
                     temperature=temperature, max_tokens=self._output_limit(cand, max_tokens),
                 )
                 self._record_success(cand)
@@ -616,7 +633,7 @@ class RouterProvider(LLMProvider):
             produced = False  # ada isi yang berguna bagi agent (jawaban / tool call)
             try:
                 for chunk in cand.provider().chat_stream(
-                    messages=messages, model=cand.model, tools=tools,
+                    messages=self._messages_for(cand, messages), model=cand.model, tools=tools,
                     temperature=temperature, max_tokens=self._output_limit(cand, max_tokens),
                 ):
                     kind = chunk.get("type")
@@ -683,6 +700,30 @@ class RouterProvider(LLMProvider):
                 "quota_type": cand.quota_type,
             })
         return rows
+
+
+def strip_images(messages: list[dict]) -> list[dict]:
+    """
+    Salinan riwayat tanpa bagian gambar, untuk kandidat yang tidak bisa melihat.
+
+    Gambar mentah ke model teks bukan diabaikan: NIM (nemotron) membalasnya HTTP 500 dan
+    giliran user hilang. Dengan gambar dari view_image (revisi #5 F3) yang kini bisa
+    berada di tengah giliran, failover ke model buta harus aman.
+    """
+    if not any(isinstance(m.get("content"), list) for m in messages):
+        return messages
+    out = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list) and any(
+                isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+            texts = [p.get("text", "") for p in content
+                     if isinstance(p, dict) and p.get("type") == "text"]
+            texts.append("[gambar tidak dikirim: model ini tidak bisa melihat gambar — "
+                         "pakai deskripsi teks bila ada]")
+            m = {**m, "content": "\n".join(t for t in texts if t)}
+        out.append(m)
+    return out
 
 
 def _fmt_eta(seconds: float) -> str:

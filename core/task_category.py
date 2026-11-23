@@ -47,6 +47,10 @@ _RULES: tuple[tuple[str, re.Pattern], ...] = (
         r"\bpodcast\b", r"potong\s+(video|lagu|audio)", r"\bmoviepy\b", r"\bffmpeg\b",
     )),
     ("design", _rx(
+        # Link desain Figma = permintaan UI, apa pun kalimatnya (revisi #5 F3) — termasuk
+        # "perbaiki halaman ini sesuai figma.com/design/..." yang tanpa link akan jatuh ke
+        # 'debugging' dan kehilangan prioritas model vision.
+        r"figma\.com/(design|file|proto)/",
         r"\bui\b", r"\bux\b", r"landing\s*page", r"\bmock-?up\b", r"\bwireframe\b",
         r"\blogo\b", r"\bposter\b", r"\bbanner\b", r"\bfigma\b", r"\btampilan\b",
         r"\blayout\b", r"\bresponsi(f|ve)\b", r"\bcss\b", r"\btailwind\b",

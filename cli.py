@@ -44,6 +44,7 @@ except Exception:
     readline = None
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
+from core.frontend_context import figma_turn_block
 from core.task_category import NON_CODING_CATEGORIES, classify_category, messages_have_images
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
@@ -1250,7 +1251,8 @@ def main():
 
     if not model_sees_images():
         blind_vision_model()
-    image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_pick["model"])
+    image_tools.configure(base_url=OLLAMA_BASE_URL, model=vision_pick["model"],
+                          native=model_sees_images)
 
     # --- state UI streaming ---
     active_status: list = [None]
@@ -1886,8 +1888,14 @@ def main():
                 # Instruksi mode ditaruh SEBELUM skill: kalau keduanya bertabrakan
                 # (skill solid-design menyuruh menulis kode, plan mode melarang), yang
                 # dibaca lebih dulu adalah batas mode.
+                # Blok Figma (revisi #5 F3) terakhir: fileKey/nodeId & stack proyek yang
+                # dihitung deterministik — paling dekat dengan permintaan user.
                 turn_extra="\n\n".join(
-                    blok for blok in (sesi_mode.begin_turn(), render_skills(fresh)) if blok
+                    blok for blok in (
+                        sesi_mode.begin_turn(), render_skills(fresh),
+                        figma_turn_block(recent_user_text(limit=1), workspace_path,
+                                         [t.name for t in tool_registry.get_all()]),
+                    ) if blok
                 ),
             )
             messages.extend(new_messages)

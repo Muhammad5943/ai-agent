@@ -275,6 +275,7 @@ class PageResult:
     failed_local: list[str] = field(default_factory=list)
     failed_external: list[str] = field(default_factory=list)
     load_note: str = ""
+    screenshot: str = ""   # path relatif workspace, bila diminta
 
     @property
     def problems(self) -> list[str]:
@@ -314,7 +315,19 @@ class PageResult:
         return out
 
 
-def _render_one(browser, url: str, label: str, width: int, height: int, name: str) -> PageResult:
+# Screenshot render (revisi #5 F3): bahan membandingkan hasil dengan frame Figma lewat
+# view_image. Di dalam workspace karena sandbox hanya mengizinkan menulis di sana, dan di
+# .ajbot/ supaya tidak mengotori kode proyek.
+SCREENSHOT_DIR = os.path.join(".ajbot", "render")
+
+
+def _shot_name(label: str, width: int) -> str:
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "_", urlparse(label).path or label).strip("_.") or "page"
+    return f"{base[:60]}-{width}.png"
+
+
+def _render_one(browser, url: str, label: str, width: int, height: int, name: str,
+                shot_path: str = "") -> PageResult:
     res = PageResult(label, width, name)
     origin = urlparse(url).netloc
     ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=1)
@@ -341,6 +354,10 @@ def _render_one(browser, url: str, label: str, width: int, height: int, name: st
                             f"diukur apa adanya"
         page.wait_for_timeout(SETTLE_MS)
         res.metrics = page.evaluate(MEASURE_JS)
+        if shot_path:
+            os.makedirs(os.path.dirname(shot_path), exist_ok=True)
+            page.screenshot(path=shot_path, full_page=True)
+            res.screenshot = shot_path
     finally:
         ctx.close()
     return res
@@ -370,7 +387,8 @@ UNAVAILABLE_HINT = ("JANGAN memasang browser atau paket untuk ini (pip/npx/playw
                     "tampilan belum dicek visual.")
 
 
-def render_report(workspace: str, files: list[str], url: str = "", explicit: bool = False) -> RenderReport:
+def render_report(workspace: str, files: list[str], url: str = "", explicit: bool = False,
+                  screenshot: bool = False) -> RenderReport:
     """
     Render halaman yang terdampak `files` (atau `url` dev server) dan susun laporannya.
     `explicit` = agent meminta render=true: tanpa halaman pun tetap dijelaskan kenapa.
@@ -426,7 +444,9 @@ def render_report(workspace: str, files: list[str], url: str = "", explicit: boo
             for label, rel in targets:
                 target_url = url if rel is None else f"{base}/{rel.replace(os.sep, '/')}"
                 for w, h, name in VIEWPORTS:
-                    results.append(_render_one(browser, target_url, label, w, h, name))
+                    shot = (os.path.join(workspace, SCREENSHOT_DIR, _shot_name(label, w))
+                            if screenshot else "")
+                    results.append(_render_one(browser, target_url, label, w, h, name, shot))
     except Exception as e:
         rep.text = "\n".join(lines + [
             f"  ⚠ Render gagal dijalankan: {type(e).__name__}: {str(e).splitlines()[0][:300]}. "
@@ -446,6 +466,9 @@ def render_report(workspace: str, files: list[str], url: str = "", explicit: boo
             lines.append(f"✓ {head} — tidak ada yang terpotong, lebar dokumen {m['doc_width']}px "
                          f"≤ layar {m['vw']}px, 0 error JS")
         lines += [f"    ⚠ {n}" for n in extra]
+        if r.screenshot:
+            lines.append(f"    📷 screenshot: {os.path.relpath(r.screenshot, workspace)} "
+                         f"(view_image untuk membandingkan dengan desain)")
     lines += [f"  ⚠ {n}" for n in notes]
     if rep.problems:
         lines.append(

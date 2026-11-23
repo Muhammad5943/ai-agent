@@ -165,5 +165,31 @@ utama, screenshot untuk verifikasi.
     `git status` tidak menampilkan `.env` (ter-ignore).
   - Belum: uji dengan token asli; pertanyaan interaktif (t/d/n + getpass) hanya diuji manual
     lewat jalur non-TTY.
-- [ ] F3 — alur Figma → UI  ← **langkah berikutnya**
-- [ ] F4 — eval s15
+- [x] 2026-11-23 — **F3 selesai.** 555 passed / 3 skipped (+26 test di `test_figma_flow.py`).
+  - `core/frontend_context.py`: `parse_figma_links` (design/file/proto/board, branch,
+    `node-id=12-345` → `12:345`, dedup), `detect_frontend_stack` (package.json root atau
+    frontend/web/client/app/ui; react/vue/next/nuxt × tailwind/bootstrap/materialize/mui/
+    vuetify + versi + file token yang ada), `token_guidance` (Tailwind v3 `theme.extend`
+    vs v4 `@theme`, SCSS Bootstrap/Materialize, `createTheme`, `createVuetify`, fallback
+    CSS custom properties), `figma_turn_block` → dikirim lewat `turn_extra` di giliran yang
+    memuat link (bila MCP belum aktif: larangan menebak + saran `/init figma`).
+  - `core/task_category.py`: link figma.com/design|file|proto → kategori `design`.
+  - `skills/figma-to-ui.md`: data Figma = sumber kebenaran, ringkas token dulu, pemetaan
+    auto-layout → flex/grid, pakai library UI yang ada, verifikasi render + screenshot.
+  - Gambar native: `view_image` → bila model aktif bisa melihat (`model_sees_images`),
+    gambar diantrekan dan `CodingAgent._attach_pending_images` menyisipkan pesan user
+    bergambar setelah hasil tool (base64 hanya di api_messages; riwayat cuma path).
+    Model buta tetap memakai deskripsi model vision lokal.
+  - `RouterProvider._messages_for` + `strip_images`: kandidat buta menerima versi teks
+    (failover ke NIM tidak lagi berisiko HTTP 500); kandidat lokal ditanya ke Ollama
+    (`supports_vision`) dan hanya bila ada gambar.
+  - `code_check(screenshot=true)` → `.ajbot/render/<halaman>-375.png` & `-1280.png`.
+  - **Uji nyata:** `-p auto --mode plan` di repo React+Tailwind v3 tanpa MCP dengan link
+    Figma → model memakai fileKey/nodeId hasil parsing, menolak menebak, menyarankan
+    `/init figma`, mengarahkan token ke `theme.extend`, rencana verifikasi memakai
+    screenshot + view_image.
+  - Bug yang sempat masuk & diperbaiki sebelum commit: sisipan method menggeser
+    `@staticmethod` milik `_give_up` (23 test gagal → hijau).
+  - Belum: alur penuh dengan token & file Figma asli; screenshot dari `download_figma_images`
+    ke model vision belum diuji dengan model sungguhan.
+- [ ] F4 — eval s15  ← **langkah berikutnya**

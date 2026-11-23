@@ -930,6 +930,7 @@ class CodingAgent:
                     api_messages.append(tool_msg)
                     new_history.append(tool_msg)
 
+                self._attach_pending_images(api_messages, new_history)
                 if self._give_up(guard, new_history, on_chunk):
                     break
                 continue
@@ -954,6 +955,7 @@ class CodingAgent:
                 api_messages.append(tool_msg)
                 new_history.append(tool_msg)
 
+                self._attach_pending_images(api_messages, new_history)
                 if self._give_up(guard, new_history, on_chunk):
                     break
                 continue
@@ -1474,6 +1476,33 @@ class CodingAgent:
             f"(file/rentang/target yang berbeda); kalau informasinya sudah cukup, kerjakan "
             f"perubahannya atau tulis jawaban akhir sekarang."
         )
+
+    @staticmethod
+    def _attach_pending_images(api_messages: list[dict], new_history: list[dict]) -> None:
+        """
+        Gambar dari view_image untuk model yang bisa melihat (revisi #5 F3).
+
+        Pesan berperan 'tool' hanya boleh berisi teks di API OpenAI-compatible, jadi gambar
+        dikirim sebagai pesan 'user' bergambar tepat setelah hasil tool. Base64-nya hanya
+        masuk `api_messages` giliran ini; riwayat yang disimpan cukup mencatat path-nya —
+        menyimpan base64 berarti mengirim ulang ratusan KB di setiap giliran berikutnya.
+        Bila router berpindah ke model buta, RouterProvider membuang bagian gambarnya.
+        """
+        try:
+            from tools.image_tools import take_pending
+        except Exception:
+            return
+        items = take_pending()
+        if not items:
+            return
+        paths = ", ".join(it["path"] for it in items)
+        content = [{"type": "text", "text": f"[Gambar dari view_image: {paths}]"}]
+        content += [{"type": "image_url",
+                     "image_url": {"url": f"data:{it['mime']};base64,{it['b64']}"}}
+                    for it in items]
+        api_messages.append({"role": "user", "content": content})
+        new_history.append({"role": "user",
+                            "content": f"[Gambar dari view_image dilampirkan: {paths}]"})
 
     @staticmethod
     def _give_up(guard, new_history, on_chunk) -> bool:

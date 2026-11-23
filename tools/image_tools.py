@@ -14,18 +14,38 @@ from tools.base import BaseTool, truncate_output
 from tools.file_tools import resolve_path
 
 # Diisi oleh CLI saat startup supaya tool memakai endpoint & model vision yang sama.
-_settings = {"base_url": OLLAMA_BASE_URL, "model": None}
+# `native`: callable() -> bool — True bila model yang SEDANG melayani bisa melihat gambar
+# sendiri. Gambarnya lalu dilampirkan langsung ke percakapan (revisi #5 F3) alih-alih
+# dideskripsikan model lokal: membandingkan render dengan frame Figma butuh mata model
+# utama, bukan ringkasan teks dari model 4B.
+_settings = {"base_url": OLLAMA_BASE_URL, "model": None, "native": None}
+
+# Gambar yang menunggu dilampirkan loop agent setelah hasil tool (take_pending).
+_pending: list[dict] = []
+
+_MIME = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".gif": "gif", ".webp": "webp",
+         ".bmp": "bmp"}
+
+
+def take_pending() -> list[dict]:
+    """Ambil & kosongkan antrean gambar untuk dilampirkan sebagai pesan bergambar."""
+    items = list(_pending)
+    _pending.clear()
+    return items
 
 # Gambar yang dilampirkan user (clipboard atau path di luar workspace). Boleh dibaca
 # walau berada di luar workspace, karena user sendiri yang menunjukkannya.
 _allowed_files: set[str] = set()
 
 
-def configure(base_url: str | None = None, model: str | None = None) -> None:
+def configure(base_url: str | None = None, model: str | None = None,
+              native=None) -> None:
     if base_url:
         _settings["base_url"] = base_url
     if model:
         _settings["model"] = model
+    if native is not None:
+        _settings["native"] = native
 
 
 def allow_path(path: str) -> None:
@@ -112,6 +132,19 @@ class ViewImageTool(BaseTool):
             return f"Error: {ve}"
         except OSError as e:
             return f"Error: gagal membaca gambar: {e}"
+
+        native = _settings.get("native")
+        try:
+            sees = bool(native and native())
+        except Exception:
+            sees = False
+        if sees:
+            ext = os.path.splitext(target)[1].lower()
+            _pending.append({"path": relative_path, "b64": b64,
+                             "mime": f"image/{_MIME.get(ext, 'png')}"})
+            return (f"Gambar '{relative_path}' ({size / 1024:.0f} KB) dilampirkan langsung ke "
+                    f"percakapan tepat setelah hasil tool ini — lihat sendiri"
+                    f"{f' untuk menjawab: {question}' if question else ''}.")
 
         description = vision.describe_b64_images(
             [b64], question=question,
