@@ -96,3 +96,8 @@ yang sudah selesai tidak perlu dikerjakan ulang. Boleh diedit atau dihapus manua
 - **Model**: z-ai/glm-5.3-flash
 - **Tool**: run_terminal_command, remember_project
 - **Hasil**: Semua fakta sudah terverifikasi. Ini peta kemampuan AJ-Bot terkini: ### Jawaban singkat **Bukan hanya generate code.** Itu satu dari banyak skill — dan sejak sesi sebelumnya, dua batasan besar sudah hilang: output dokumen (Excel/PDF/grafik) dan **edit video/audio** kini lengkap karena semua paket media sudah terpasang di `venv/` (baru saja saya verifikasi satu per satu). ### 1. Generate code — da…
+
+## 2026-11-23 12:24 · ✅ selesai
+- **Permintaan**: bagaimana kemampuan aj-bot sekarang, apakah hanya u/ generation code? gimana dengan design gambar maupun perhitungan rab bangunan, generate code dan edit video? dan seberapa hebat aj-bot dalam generating code
+- **Model**: gemini-3.7-flash
+- **Hasil**: Berikut adalah gambaran menyeluruh, objektif, dan berbasis kemampuan teknis terkini dari **AJ-Bot**: --- ### 1. Seberapa Hebat AJ-Bot dalam *Generating Code*? AJ-Bot tidak sekadar "mengetik kode", melainkan bekerja layaknya **Principal / Staff Software Engineer** yang menguji karyanya sendiri di terminal lokal: * **Pola Perancangan Bottom-Up (Modular & SOLID):** AJ-Bot tidak pernah menyemburkan k…

@@ -65,7 +65,8 @@ def test_ollama_selalu_jadi_jaring_terakhir():
 def test_tingkat_tanpa_key_dilewati():
     """Menaruh satu key baru di .env harus cukup untuk menyalakan tingkatnya."""
     assert chain_with(OPENROUTER_API_KEY="x") == [
-        "openrouter_code", "openrouter", "openrouter_fast", "ollama"]
+        "openrouter_ultra", "openrouter_code", "openrouter", "openrouter_fast",
+        "openrouter_vl", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
         "nvidia_glm", "nvidia_deepseek_v41", "nvidia", "nvidia_ultra",
         "nvidia_lightning", "ollama"]

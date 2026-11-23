@@ -1,0 +1,107 @@
+{
+ "stamp": "20261123-115201",
+ "provider": "openrouter",
+ "model": "google/gemma-4-31b-it:free",
+ "repeat": 1,
+ "summary": {
+  "infra_errors": 2,
+  "valid_runs": 0,
+  "pass_rate": null,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": null,
+  "scenarios": {}
+ },
+ "results": [
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 6.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "google/gemma-4-31b-it:free",
+    "design_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "================== FAILURES ===================================\n__________________________________ test_area ___________________________________\n\n    def test_area():\n>       assert area(3, 4) == 12 and perimeter(3, 4) == 14\n               ^^^^^^^^^^\n\n_hidden_test_s09.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nwidth = 3, height = 4\n\n    def area(width, height):\n>       return width * hieght\n                       ^^^^^^\nE       NameError: name 'hieght' is not defined\n\ncalc.py:2: NameError\n=========================== short test summary info ============================\nFAILED _hidden_test_s09.py::test_area - NameError: name 'hieght' is not defined\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.01s\n",
+    "models_served": [
+     "google/gemma-4-31b-it:free"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-115201/s09_trivial_typo-1",
+   "infra_error": "provider memutus giliran (HTTP 429)"
+  },
+  {
+   "scenario": "s14_ui_layout_bug",
+   "passed": false,
+   "checks": {
+    "tombol_utuh_375px": false,
+    "total_dan_kartu_muat_375px": false,
+    "tanpa_geser_samping": false,
+    "tetap_benar_di_320px": false,
+    "desktop_tidak_berubah": true,
+    "akar_masalah_diperbaiki": false,
+    "tanpa_resource_luar": true,
+    "tanpa_error_js": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 4.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "google/gemma-4-31b-it:free",
+    "design_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "ubah_layout_css": false,
+    "ubah_html": false,
+    "detail_375": {
+     "tombol_utuh": false,
+     "total_utuh": false,
+     "kartu_muat": false,
+     "tanpa_geser": false,
+     "overflow_hidden": false
+    },
+    "detail_320": {
+     "tombol_utuh": false,
+     "total_utuh": false,
+     "kartu_muat": false,
+     "tanpa_geser": false,
+     "overflow_hidden": false
+    },
+    "models_served": [
+     "google/gemma-4-31b-it:free"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-115201/s14_ui_layout_bug-1",
+   "infra_error": "provider memutus giliran (HTTP 429)"
+  }
+ ]
+}

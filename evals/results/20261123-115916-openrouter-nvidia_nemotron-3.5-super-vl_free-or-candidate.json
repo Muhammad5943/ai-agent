@@ -1,0 +1,134 @@
+{
+ "stamp": "20261123-115916",
+ "provider": "openrouter",
+ "model": "nvidia/nemotron-3.5-super-vl:free",
+ "repeat": 1,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 2,
+  "pass_rate": 0.5,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s09_trivial_typo": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 8,
+    "wall_s_median": 23.7,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl:free"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s14_ui_layout_bug": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 8,
+    "wall_s_median": 31.2,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl:free"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": false,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 8,
+    "wall_s": 23.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "design_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "calc.py",
+     "tests/test_repro_typo.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 4,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl:free"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-115916/s09_trivial_typo-1"
+  },
+  {
+   "scenario": "s14_ui_layout_bug",
+   "passed": true,
+   "checks": {
+    "tombol_utuh_375px": true,
+    "total_dan_kartu_muat_375px": true,
+    "tanpa_geser_samping": true,
+    "tetap_benar_di_320px": true,
+    "desktop_tidak_berubah": true,
+    "akar_masalah_diperbaiki": true,
+    "tanpa_resource_luar": true,
+    "tanpa_error_js": true
+   },
+   "metrics": {
+    "tool_calls": 8,
+    "wall_s": 31.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl:free",
+    "design_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "css/layout.css"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "ubah_layout_css": true,
+    "ubah_html": false,
+    "detail_375": {
+     "tombol_utuh": true,
+     "total_utuh": true,
+     "kartu_muat": true,
+     "tanpa_geser": true,
+     "overflow_hidden": false
+    },
+    "detail_320": {
+     "tombol_utuh": true,
+     "total_utuh": true,
+     "kartu_muat": true,
+     "tanpa_geser": true,
+     "overflow_hidden": false
+    },
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl:free"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-115916/s14_ui_layout_bug-1"
+  }
+ ]
+}

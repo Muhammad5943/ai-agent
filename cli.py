@@ -44,6 +44,7 @@ except Exception:
     readline = None
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
+from core.task_category import NON_CODING_CATEGORIES, classify_category, messages_have_images
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
 from core.openai_provider import window_for_model
@@ -1699,7 +1700,15 @@ def main():
             # Melepas ikatan sticky: giliran baru boleh naik lagi ke provider terbaik
             # yang kuotanya sudah pulih, sementara di DALAM satu giliran providernya
             # dipertahankan agar langkah-langkah agent tidak saling bertentangan.
-            router.begin_turn()
+            #
+            # Kategori tugas (revisi #4) hanya mengubah URUTAN model giliran ini —
+            # prompt, skill, dan tool tetap sama. "general" = rantai bawaan apa adanya.
+            butuh_vision = messages_have_images(messages)
+            kategori = classify_category(recent_user_text(limit=1), has_images=butuh_vision)
+            router.begin_turn(category=kategori, needs_vision=butuh_vision)
+            if butuh_vision or kategori in NON_CODING_CATEGORIES:
+                console.print(f"[dim]🧭 kategori: {kategori}"
+                              f"{' + gambar' if butuh_vision else ''} → urutan model disesuaikan[/dim]")
 
         already = skill_state.setdefault("sent", set())
         deferred_skills: list = []

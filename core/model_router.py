@@ -49,6 +49,7 @@ AUTH = "auth"              # key salah / model tidak ada — percuma dicoba lagi
 EXHAUSTED = "exhausted"    # kuota harian habis — coba lagi setelah reset
 RATE_LIMIT = "rate_limit"  # kena limit per-menit — cukup tunggu sebentar
 TRANSIENT = "transient"    # 5xx / timeout / koneksi — backoff bertingkat
+BAD_REQUEST = "bad_request"  # 400/413/422 — isi request yang ditolak, bukan providernya
 
 # Penanda bahwa 429 berarti jatah HARIAN, bukan sekadar terlalu cepat. Dibedakan
 # karena akibatnya jauh berbeda: yang satu menunggu 60 detik, yang satu menyerah
@@ -63,6 +64,12 @@ _DAILY_MARKERS = (
 # mis. 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier'. Tanpa ini satu ledakan
 # request menutup tingkat Gemini sampai tengah malam padahal cukup menunggu 60 detik.
 _MINUTE_MARKERS = ("perminute", "per minute", "per_minute", "per-minute")
+# Penanda request yang terlalu besar untuk window model, untuk exception yang tidak
+# membawa status HTTP (sebagian klien membungkus 400 jadi exception biasa).
+_BAD_REQUEST_MARKERS = (
+    "context_length_exceeded", "maximum context length", "context length exceeded",
+    "prompt is too long", "too many tokens",
+)
 
 
 class EmptyResponse(Exception):
@@ -107,6 +114,13 @@ def classify(exc: Exception) -> str:
         return AUTH
     if status == 402:
         return EXHAUSTED
+    # 400/413/422: yang ditolak adalah ISI request (riwayat tool_calls cacat, prompt
+    # melebihi window, parameter tak didukung model ini), bukan kesehatan provider.
+    # Dulu jatuh ke TRANSIENT, dan itu berantai: request cacat yang sama gagal di
+    # SETIAP tingkat, masing-masing kena cooldown 30 detik, sehingga satu bug format
+    # mematikan seluruh rantai sementara — termasuk tingkat yang sehat.
+    if status in (400, 413, 422) or any(m in text for m in _BAD_REQUEST_MARKERS):
+        return BAD_REQUEST
     if status == 429:
         if any(m in text for m in _MINUTE_MARKERS):
             return RATE_LIMIT
@@ -243,6 +257,17 @@ class Candidate:
     # Tingkat dengan quota_group yang sama memakai SATU jatah harian di sisi provider,
     # walau model-nya berbeda. Kosong = jatahnya sendiri.
     quota_group: str = ""
+    # Kemampuan untuk routing per kategori tugas (revisi #4). `vision` = model ini
+    # menerima gambar langsung; diturunkan dari daftar izin `core/vision.py`, bukan
+    # ditebak di sini, supaya keputusan "kirim gambar mentah atau deskripsikan dulu"
+    # dan keputusan urutan router tidak pernah berbeda pendapat.
+    vision: bool = False
+    # Model khusus kode (north-mini-code, qwen2.5-coder): bagus menulis patch, lemah
+    # untuk teks panjang berbahasa Indonesia dan hitungan seperti RAB.
+    code_only: bool = False
+    # Jenis jatah: "daily_reset" (Gemini/OpenRouter/Groq), "fixed_credit" (NIM — tidak
+    # pulih sendiri), "paid", atau "local". Informasi untuk /quota dan registry.
+    quota_type: str = "daily_reset"
     _provider: LLMProvider | None = field(default=None, repr=False, compare=False)
 
     @property
@@ -284,6 +309,10 @@ class RouterProvider(LLMProvider):
         self.on_event = on_event
         self._sticky: str | None = None
         self.active: Candidate = candidates[0]
+        # Kategori tugas giliran ini (core/task_category.py). None/"general" = urutan
+        # rantai apa adanya — perilaku sebelum revisi #4.
+        self.category: str | None = None
+        self.needs_vision: bool = False
         # Batas output minimum untuk tingkat cloud; 0 = pakai max_tokens pemanggil apa
         # adanya. Model reasoning cloud menghitung token berpikirnya ke max_tokens:
         # pada 4096 (angka yang pas untuk num_ctx Ollama) terukur 13 Oktober 2026
@@ -316,9 +345,46 @@ class RouterProvider(LLMProvider):
         """
         return self.active.context_window
 
-    def begin_turn(self) -> None:
-        """Dipanggil sebelum tiap giliran agent — melepas ikatan sticky."""
+    def begin_turn(self, category: str | None = None, needs_vision: bool = False) -> None:
+        """
+        Dipanggil sebelum tiap giliran agent — melepas ikatan sticky dan menetapkan
+        kategori tugas giliran ini.
+
+        Kategori dipilih SEKALI per giliran, di titik yang sama dengan pelepasan sticky:
+        berganti model di tengah giliran membuang prefix cache Ollama dan mencampur
+        langkah dari model yang berbeda (lihat aturan sticky di docstring kelas).
+        """
         self._sticky = None
+        self.category = category
+        self.needs_vision = needs_vision
+
+    # Kategori yang mengutamakan model umum berpenalaran kuat, bukan model khusus kode.
+    GENERAL_REASONING_CATEGORIES = ("rab", "media")
+
+    def ranked(self) -> list[Candidate]:
+        """
+        Urutan kandidat untuk kategori giliran ini.
+
+        Semua aturan berupa pengurutan STABIL atas rantai yang sama: tidak ada kandidat
+        yang dibuang, dan di dalam satu kelompok urutan rantai bawaan tetap berlaku.
+        Kategori yang tidak dikenal atau kategori koding memakai urutan bawaan, karena
+        rantai bawaan memang disusun dari uji analisis & penulisan kode.
+
+        - design, atau ada gambar → model vision lebih dulu (gambar dikirim langsung,
+          tidak perlu dideskripsikan model lokal).
+        - rab, media → model umum berpenalaran >= 3 lebih dulu, model khusus kode di
+          belakang. RAB butuh hitungan dan teks bahasa Indonesia yang rapi; model kode
+          kecil cenderung lemah di keduanya.
+        - Tingkat lokal selalu tetap di belakang (jaring pengaman), sama seperti for_role.
+        """
+        base = list(self.candidates)
+        idx = {id(c): i for i, c in enumerate(base)}
+        if self.needs_vision or self.category == "design":
+            return sorted(base, key=lambda c: (c.local, not c.vision, idx[id(c)]))
+        if self.category in self.GENERAL_REASONING_CATEGORIES:
+            return sorted(base, key=lambda c: (c.local, c.code_only, c.reasoning < 3,
+                                               idx[id(c)]))
+        return base
 
     # Peran yang pekerjaannya MENILAI atau MENULIS kode. Semuanya butuh model
     # terkuat, bukan tercepat: satu jawaban dangkal dari 'coder' menghasilkan patch
@@ -359,6 +425,8 @@ class RouterProvider(LLMProvider):
         ordered = sorted(self.candidates, key=urutan)
         sub = RouterProvider(ordered, ledger=self.ledger, on_event=self.on_event)
         sub.cloud_min_output = self.cloud_min_output
+        # Gambar di percakapan tetap butuh model vision, apa pun peran sub-agentnya.
+        sub.needs_vision = self.needs_vision
         sub.active = self.active if self.active in ordered else ordered[0]
         return sub
 
@@ -413,10 +481,11 @@ class RouterProvider(LLMProvider):
         return True
 
     def _order(self) -> list[Candidate]:
+        ranked = self.ranked()
         if not self._sticky:
-            return list(self.candidates)
-        head = [c for c in self.candidates if c.name == self._sticky]
-        return head + [c for c in self.candidates if c.name != self._sticky]
+            return ranked
+        head = [c for c in ranked if c.name == self._sticky]
+        return head + [c for c in ranked if c.name != self._sticky]
 
     # ----------------------------------------------------------- pencatatan
 
@@ -459,6 +528,12 @@ class RouterProvider(LLMProvider):
             # membuang satu request lagi untuk mendengar 429 yang sama.
             for sib in self._siblings(cand):
                 self._entry(sib)["exhausted_until"] = e["exhausted_until"]
+        elif kind == BAD_REQUEST:
+            # Tingkatnya tetap sehat: tidak ada cooldown dan tidak menambah 'fails'.
+            # Giliran ini tetap dicoba di tingkat berikutnya, karena sebagian 400
+            # memang khas provider (mis. thought_signature Gemini, model tanpa dukungan
+            # tools) dan provider lain bisa menerimanya.
+            pass
         elif kind == RATE_LIMIT:
             e["cooldown_until"] = now + (_retry_after(exc) or 60.0)
             # Bukti bahwa limit per-menitnya nyata: mulai sekarang jaga jarak.
@@ -467,7 +542,7 @@ class RouterProvider(LLMProvider):
             e["fails"] += 1
             step = BACKOFF_LADDER_S[min(e["fails"] - 1, len(BACKOFF_LADDER_S) - 1)]
             e["cooldown_until"] = now + step
-        # "transient" mencakup semua yang tidak dikenali (5xx, timeout, 400 yang aneh).
+        # "transient" mencakup semua yang tidak dikenali (5xx, timeout, koneksi putus).
         # Tanpa isi error-nya, kegagalan berulang tidak bisa dibedakan dari gangguan
         # sesaat — 400 thought_signature Gemini bersembunyi di balik label ini.
         e["last_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -575,7 +650,7 @@ class RouterProvider(LLMProvider):
                     self._emit("warn", f"{cand.label} putus di tengah jawaban ({kind}): {e}")
                     return
                 attempted.append(f"{cand.label} ({kind})")
-                detail = f": {str(e)[:160]}" if kind == TRANSIENT else ""
+                detail = f": {str(e)[:160]}" if kind in (TRANSIENT, BAD_REQUEST) else ""
                 self._emit("warn", f"{cand.label} gagal ({kind}){detail}, turun ke tingkat berikutnya")
 
         yield {"type": "content", "delta": (
@@ -603,6 +678,9 @@ class RouterProvider(LLMProvider):
                 "ready": reason is None,
                 "active": cand.name == self.active.name,
                 "local": cand.local,
+                "vision": cand.vision,
+                "code_only": cand.code_only,
+                "quota_type": cand.quota_type,
             })
         return rows
 
@@ -628,10 +706,29 @@ SHARED_DAILY_QUOTA = {
 }
 
 
+# Penanda nama model khusus kode. Sengaja sempit: "-code" (bukan "code") supaya model
+# umum yang kebetulan memuat kata itu di tengah nama tidak ikut tertandai.
+_CODE_ONLY_MARKERS = ("coder", "-code", "codestral", "devstral")
+
+
+def is_code_only(model: str) -> bool:
+    name = str(model or "").lower()
+    return any(m in name for m in _CODE_ONLY_MARKERS)
+
+
+def _quota_type(provider_name: str, rpd: int | None) -> str:
+    if provider_name == "NVIDIA NIM":
+        return "fixed_credit"
+    if provider_name == "DeepSeek":
+        return "paid"
+    return "daily_reset"
+
+
 def _openai_candidate(name, label, base_url, key, model, provider_name,
                       rpm, rpd, tz, reasoning: int = 1,
                       latency_s: float = 0.0, quota_per_model: bool = False) -> Candidate:
     from core.openai_provider import OpenAIProvider, window_for_model
+    from core.vision import cloud_model_sees_images
 
     window = window_for_model(model)
     return Candidate(
@@ -643,6 +740,8 @@ def _openai_candidate(name, label, base_url, key, model, provider_name,
         context_window=window, reasoning=reasoning, latency_s=latency_s,
         quota_per_model=quota_per_model,
         quota_group=SHARED_DAILY_QUOTA.get(model, model) if quota_per_model else "",
+        vision=cloud_model_sees_images(model), code_only=is_code_only(model),
+        quota_type=_quota_type(provider_name, rpd),
     )
 
 
@@ -858,6 +957,43 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
         os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
         reasoning=1, latency_s=1.1,
+    )
+
+    # Revisi #4 (23 Nov 2026): north-mini-code dan kedua laguna sudah HILANG dari
+    # GET /api/v1/models; tingkatnya tetap di rantai atas keputusan user (dilewati lewat
+    # 404 → AUTH, ±1 request cepat per hari). Dua tingkat baru diuji agentik lewat
+    # evals/run_evals.py (s09 typo + s14 layout UI, n=1,
+    # evals/results/20261123-11*-or-candidate.json):
+    #
+    #   nvidia/nemotron-3-ultra-550b-a55b:free  s09 LULUS (3 tool, 70s) s14 LULUS (8 tool, 40s)
+    #   nvidia/nemotron-3.5-super-vl:free       s09 GAGAL — typo benar, tapi menambah file
+    #                                           test yang tidak diminta; s14 LULUS (8 tool, 31s)
+    #   google/gemma-4-31b-it:free              tak teruji: 429 upstream_provider_shared_pool
+    #
+    # Ultra di sini model yang SAMA dengan tingkat 'nvidia_ultra', tetapi memakai jatah
+    # harian OpenRouter yang terisi ulang, bukan kredit NIM yang tidak pulih.
+    specs["openrouter_ultra"] = lambda: or_key and _openai_candidate(
+        "openrouter_ultra", "OpenRouter Nemotron-3-Ultra",
+        OR_URL, or_key,
+        os.getenv("AJBOT_OPENROUTER_ULTRA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        "OpenRouter",
+        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
+        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=3,
+    )
+
+    # Model vision: menerima gambar langsung (cocok dengan pola "-vl" di core/vision.py),
+    # jadi kategori 'design' dan giliran bergambar menariknya ke depan. reasoning=2
+    # karena kegagalan s09-nya (ritual berlebihan untuk bug sepele) — untuk kategori
+    # koding ia tidak diutamakan.
+    specs["openrouter_vl"] = lambda: or_key and _openai_candidate(
+        "openrouter_vl", "OpenRouter Nemotron-3.5-Super-VL",
+        OR_URL, or_key,
+        os.getenv("AJBOT_OPENROUTER_VL_MODEL", "nvidia/nemotron-3.5-super-vl:free"),
+        "OpenRouter",
+        _int_env("AJBOT_OPENROUTER_RPM", 20), _int_env("AJBOT_OPENROUTER_RPD", 50),
+        os.getenv("AJBOT_OPENROUTER_TZ", "UTC"),
+        reasoning=2,
     )
 
     # Groq Free Plan menjalankan gpt-oss-120b dan mendukung function calling.
@@ -1078,6 +1214,9 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         build=lambda: _ollama_provider,
         rpm=None, rpd=None, local=True,
         context_window=_ollama_provider.num_ctx, reasoning=0, latency_s=18.0,
+        # vision lokal sengaja False: mengeceknya butuh panggilan ke Ollama saat rantai
+        # disusun. Gambar untuk model lokal sudah ditangani jalur describe-first di cli.
+        code_only=is_code_only(model), quota_type="local",
     )
 
     # --- URUTAN BAWAAN ---
@@ -1125,10 +1264,13 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # Urutan NIM disusun ulang dari pengukuran hari itu (batas output 16.000 token):
     # 'nvidia' (nemotron-3-super) di depan karena jawabannya lengkap dan 3-4x lebih cepat
     # daripada nemotron-3-ultra (20-37 detik lawan 30-134 detik) dengan skor yang sama.
+    # Revisi #4: openrouter_ultra masuk setelah Groq (jatah harian sebelum kredit NIM),
+    # openrouter_vl setelah kelompok OpenRouter lama — di urutan bawaan ia cadangan,
+    # di kategori 'design' ia ditarik ke depan oleh RouterProvider.ranked().
     DEFAULT_CHAIN = (
         "gemini,gemini_alt,gemini_alt2,gemini_alt3,nvidia_glm,nvidia_deepseek_v41,groq_gptoss,"
-        "openrouter_code,openrouter,openrouter_fast,nvidia,nvidia_ultra,deepseek,"
-        "nvidia_lightning,ollama"
+        "openrouter_ultra,openrouter_code,openrouter,openrouter_fast,openrouter_vl,"
+        "nvidia,nvidia_ultra,deepseek,nvidia_lightning,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
     # baik kosong ('AJBOT_CHAIN='), berisi spasi, atau hanya pemisah (',,'). os.getenv
