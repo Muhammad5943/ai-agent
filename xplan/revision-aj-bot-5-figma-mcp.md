@@ -144,6 +144,26 @@ utama, screenshot untuk verifikasi.
     sampai ke API Figma (403 Invalid token, sesuai harapan). Belum diuji dengan token
     asli & file desain nyata.
   - Belum: Streamlit `app.py` & web_server tidak memuat MCP (hanya CLI/VS Code via CLI).
-- [ ] F2 — `aj-bot init`  ← **langkah berikutnya**
-- [ ] F3 — alur Figma → UI
+- [x] 2026-11-23 — **F2 selesai.** 529 passed / 3 skipped (+13 test di
+  `test_project_init.py`).
+  - `core/project_init.py` (murni, tanpa I/O ke user): `init_project(ws, figma=None|"token"|"desktop",
+    token, force)` → `.ajbot/PROJECT.md` (bila belum ada), `.ajbot/mcp.json` (server
+    `figma`; server lain milik user dipertahankan; server `figma` yang sudah ada tidak
+    ditimpa tanpa `force`; JSON rusak tidak disentuh), `.env` (`FIGMA_API_KEY=`, chmod 600,
+    baris lain dipertahankan, token baru mengganti yang lama), `.env.example`
+    (`FIGMA_API_KEY=` — ini yang dibaca agent), `.gitignore` (`.env`,
+    `.ajbot/mcp.local.json`, `.ajbot/mcp-images/` di bawah header `# AJ-Bot`). Idempoten.
+  - `verify_figma_token`: `GET https://api.figma.com/v1/me` — server MCP tidak memvalidasi
+    token saat start, jadi tanpa ini token salah baru ketahuan di tengah tugas.
+  - `cli.py`: `aj-bot init [--figma|--figma-desktop|--no-figma] [-w] [--force] [--no-check]`
+    (dicegat sebelum `parse_args`); tanpa flag + TTY → pertanyaan t/d/n; token diketik
+    lewat `getpass` dan ditulis ke `.env` oleh kode CLI (tidak lewat model). Setelah init:
+    cek token + nyalakan MCP + `/mcp`-style report; exit 0 siap / 2 belum siap.
+    `/init [figma|figma-desktop]` di dalam sesi: init lalu muat ulang server MCP.
+  - **Uji nyata:** `cli.py init -w <repo git baru> --figma` dengan token palsu → file
+    tersusun, Figma membalas 401 (dilaporkan + petunjuk PAT), Framelink 0.13.2 menyala,
+    `git status` tidak menampilkan `.env` (ter-ignore).
+  - Belum: uji dengan token asli; pertanyaan interaktif (t/d/n + getpass) hanya diuji manual
+    lewat jalur non-TTY.
+- [ ] F3 — alur Figma → UI  ← **langkah berikutnya**
 - [ ] F4 — eval s15

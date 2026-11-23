@@ -35,6 +35,7 @@ SLASH_COMMANDS = {
     "/cost": "Statistik giliran terakhir",
     "/vision": "Status dukungan gambar",
     "/mcp": "Status server MCP proyek (.ajbot/mcp.json)",
+    "/init": "Siapkan proyek (.ajbot/, Figma MCP)",
     "/models": "Model & kecocokan VRAM",
     "/quota": "Sisa kuota tiap provider",
     "/save": "Simpan sesi",

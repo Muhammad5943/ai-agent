@@ -435,6 +435,8 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
 [bold]Pemakaian[/bold]
   aj-bot                      Mode interaktif
   aj-bot "perbaiki bug X"     Sekali jalan (one-shot)
+  aj-bot init [--figma]       Siapkan proyek: .ajbot/, Figma MCP + token di .env
+                              (--figma-desktop: lewat aplikasi Figma desktop)
 
 [bold]Opsi[/bold]
   -w, --workspace PATH   Direktori kerja (default: direktori sekarang)
@@ -462,6 +464,7 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   /cost        Statistik giliran      /vision   Status dukungan gambar
   /models      Model & kecocokan VRAM /quota    Sisa kuota tiap provider
   /mcp         Status server MCP proyek (.ajbot/mcp.json)
+  /init \[figma|figma-desktop]  Siapkan proyek (.ajbot/, Figma MCP) tanpa keluar sesi
   /save        Simpan sesi            /cwd      Lihat workspace
   /skills      Daftar skill           /skill <nama>  Paksa satu skill aktif
   /compact     Ringkas sesi panjang   /context  Pemakaian context window
@@ -879,6 +882,114 @@ def show_modes(active: Mode) -> None:
     )
 
 
+# ---------------------------------------------------------------------- init
+
+def _ask_figma_option(default: str = "token") -> str | None:
+    """Pertanyaan interaktif opsi Figma. None = tanpa Figma."""
+    console.print(
+        "[bold]Pakai desain Figma sebagai acuan UI?[/bold]\n"
+        "  [cyan]t[/cyan]  ya, lewat token (Framelink — bisa dipakai di plan Figma apa pun)\n"
+        "  [cyan]d[/cyan]  ya, lewat aplikasi Figma desktop (Dev Mode, seat berbayar, tanpa token)\n"
+        "  [cyan]n[/cyan]  tidak"
+    )
+    pilihan = Prompt.ask("Pilihan", choices=["t", "d", "n"],
+                         default={"token": "t", "desktop": "d"}.get(default, "n"))
+    return {"t": "token", "d": "desktop"}.get(pilihan)
+
+
+def run_init(workspace: str, figma: str | None, force: bool = False,
+             interactive: bool = True, check: bool = True) -> int:
+    """
+    Menjalankan init proyek + cek koneksi. Return kode keluar (0 = siap dipakai).
+
+    Token diketik dengan input tersembunyi dan ditulis ke .env oleh kode ini — tidak
+    pernah melewati model (revisi #5 F0/F2).
+    """
+    import getpass
+
+    from core.mcp_client import read_dotenv
+    from core.project_init import FIGMA_ENV, PAT_HELP, init_project, verify_figma_token
+
+    token = ""
+    env_now = read_dotenv(os.path.join(workspace, ".env")).get(FIGMA_ENV, "")
+    if figma == "token" and interactive and (force or not env_now):
+        console.print(f"[dim]{PAT_HELP}[/dim]")
+        try:
+            token = getpass.getpass("Token Figma (tidak ditampilkan; kosongkan untuk isi nanti): ")
+        except (EOFError, KeyboardInterrupt):
+            token = ""
+
+    try:
+        report = init_project(workspace, figma=figma, token=token, force=force)
+    except (OSError, ValueError) as e:
+        console.print(f"[red]Init gagal: {escape(str(e))}[/red]")
+        return 1
+    console.print(f"[bold green]✓ Proyek disiapkan:[/bold green] {escape(workspace)}")
+    for line in report.lines():
+        style = "yellow" if line.startswith("!") else "dim"
+        console.print(f"  [{style}]{escape(line)}[/{style}]")
+
+    if not figma or not check:
+        return 0
+
+    ok = True
+    if figma == "token":
+        token_now = read_dotenv(os.path.join(workspace, ".env")).get(FIGMA_ENV, "")
+        if token_now:
+            with console.status("[dim]memeriksa token ke api.figma.com...[/dim]"):
+                valid, msg = verify_figma_token(token_now)
+            console.print(f"  {'[green]✓' if valid else '[red]✗'} Figma: {escape(msg)}"
+                          f"{'[/green]' if valid else '[/red]'}")
+            ok = ok and valid
+        else:
+            ok = False
+
+    manager = MCPManager(workspace)
+    with console.status("[dim]🔌 mencoba menyalakan server MCP (pertama kali bisa ~1 menit "
+                        "karena bunx mengunduh paket)...[/dim]"):
+        manager.start()
+    console.print(escape(manager.report()))
+    ok = ok and bool(manager.tools)
+    manager.close()
+    if ok:
+        console.print("[bold green]Siap.[/bold green] Jalankan [cyan]aj-bot[/cyan] di folder ini, "
+                      "lalu tempel link figma.com/design/... beserta permintaan UI-nya.")
+    else:
+        console.print("[yellow]Belum siap sepenuhnya — lihat catatan di atas, lalu jalankan "
+                      "[cyan]aj-bot init --figma[/cyan] lagi (aman diulang).[/yellow]")
+    return 0 if ok else 2
+
+
+def init_command(argv: list[str]) -> int:
+    """`aj-bot init [--figma | --figma-desktop | --no-figma] [-w PATH] [--force] [--no-check]`."""
+    parser = argparse.ArgumentParser(prog="aj-bot init",
+                                     description="Siapkan proyek untuk AJ-Bot (.ajbot/, Figma MCP)")
+    parser.add_argument("-w", "--workspace", default=".")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--figma", dest="figma", action="store_const", const="token",
+                       help="Figma lewat Personal Access Token (Framelink MCP)")
+    group.add_argument("--figma-desktop", dest="figma", action="store_const", const="desktop",
+                       help="Figma lewat MCP server aplikasi desktop (Dev Mode)")
+    group.add_argument("--no-figma", dest="figma", action="store_const", const="none")
+    parser.add_argument("--force", action="store_true",
+                        help="timpa konfigurasi server 'figma' dan token yang sudah ada")
+    parser.add_argument("--no-check", action="store_true",
+                        help="lewati cek token & koneksi MCP")
+    args = parser.parse_args(argv)
+    workspace = os.path.abspath(os.path.expanduser(args.workspace))
+    if not os.path.isdir(workspace):
+        console.print(f"[red]Error: workspace '{workspace}' tidak ada.[/red]")
+        return 1
+    interactive = sys.stdin.isatty()
+    figma = args.figma
+    if figma is None:
+        figma = _ask_figma_option() if interactive else None
+    elif figma == "none":
+        figma = None
+    return run_init(workspace, figma, force=args.force, interactive=interactive,
+                    check=not args.no_check)
+
+
 # ---------------------------------------------------------------------- args
 
 def parse_args():
@@ -1044,6 +1155,11 @@ def show_quota(router) -> None:
 # ---------------------------------------------------------------------- main
 
 def main():
+    # `aj-bot init ...` punya opsinya sendiri (--figma, --force) yang tidak dikenal
+    # parser utama, jadi dicegat sebelum parse_args — kalau tidak, "init" terbaca
+    # sebagai prompt one-shot.
+    if sys.argv[1:2] == ["init"]:
+        sys.exit(init_command(sys.argv[2:]))
     args = parse_args()
     if args.help:
         console.print(HELP_TEXT)
@@ -2090,6 +2206,24 @@ def main():
             continue
         if low == "/mcp":
             console.print(escape(mcp_manager.report()))
+            continue
+        if low == "/init" or low.startswith("/init "):
+            # Init dari dalam sesi: sama dengan `aj-bot init`, lalu server MCP dimuat
+            # ulang supaya tool Figma langsung tersedia tanpa keluar dari sesi.
+            arg = low.split(maxsplit=1)[1] if " " in low else ""
+            opsi = {"figma": "token", "token": "token", "figma-desktop": "desktop",
+                    "desktop": "desktop", "none": None, "tanpa": None}
+            figma = opsi[arg] if arg in opsi else _ask_figma_option()
+            run_init(workspace_path, figma, interactive=True, check=False)
+            for lama in mcp_manager.tools:
+                tool_registry.unregister(lama.name)
+            mcp_manager.close()
+            mcp_manager = MCPManager(workspace_path)
+            if os.path.exists(os.path.join(workspace_path, ".ajbot", "mcp.json")):
+                with console.status("[dim]🔌 memuat ulang server MCP...[/dim]"):
+                    for mcp_tool in mcp_manager.start():
+                        tool_registry.register(mcp_tool)
+                console.print(escape(mcp_manager.report()))
             continue
         if low == "/tools":
             table = Table(title="Tools aktif", show_lines=False)
