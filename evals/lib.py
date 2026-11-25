@@ -291,6 +291,8 @@ def common_metrics(run: Run) -> dict:
         # sebanding bila model yang MELAYANI sama.
         "model": end.get("model"),
         "design_gated": end.get("design_gated"),
+        "data_gated": end.get("data_gated"),
+        "contract_nudged": end.get("contract_nudged"),
         "task_mode": end.get("task_mode"),
         "task_mode_initial": end.get("task_mode_initial"),
         "verified_by_agent": end.get("verified"),

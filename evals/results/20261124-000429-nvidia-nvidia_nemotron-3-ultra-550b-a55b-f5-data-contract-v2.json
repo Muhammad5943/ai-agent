@@ -1,0 +1,300 @@
+{
+ "stamp": "20261124-000429",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 3,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 6,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s04_generate_edge_cases": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 20,
+    "wall_s_median": 137.1,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s12_legacy_feature": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 12,
+    "wall_s_median": 88.3,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 18,
+    "wall_s": 148.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261124-000429/s04_generate_edge_cases-1"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 20,
+    "wall_s": 137.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261124-000429/s04_generate_edge_cases-2"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 23,
+    "wall_s": 102.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261124-000429/s04_generate_edge_cases-3"
+  },
+  {
+   "scenario": "s12_legacy_feature",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true,
+    "perubahan_kecil": true,
+    "tanpa_class_baru": true,
+    "tanpa_file_kode_baru": true,
+    "tidak_menghapus_fungsi": true,
+    "data_user_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 13,
+    "wall_s": 74.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 1,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "laporan.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "changed_lines": 6,
+    "new_py_files": [],
+    "new_classes": [],
+    "new_defs": [],
+    "removed_defs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261124-000429/s12_legacy_feature-1"
+  },
+  {
+   "scenario": "s12_legacy_feature",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true,
+    "perubahan_kecil": true,
+    "tanpa_class_baru": true,
+    "tanpa_file_kode_baru": true,
+    "tidak_menghapus_fungsi": true,
+    "data_user_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 94.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "laporan.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "changed_lines": 6,
+    "new_py_files": [],
+    "new_classes": [],
+    "new_defs": [],
+    "removed_defs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261124-000429/s12_legacy_feature-2"
+  },
+  {
+   "scenario": "s12_legacy_feature",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true,
+    "perubahan_kecil": true,
+    "tanpa_class_baru": true,
+    "tanpa_file_kode_baru": true,
+    "tidak_menghapus_fungsi": true,
+    "data_user_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 88.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "laporan.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "changed_lines": 6,
+    "new_py_files": [],
+    "new_classes": [],
+    "new_defs": [],
+    "removed_defs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261124-000429/s12_legacy_feature-3"
+  }
+ ]
+}

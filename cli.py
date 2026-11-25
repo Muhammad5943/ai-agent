@@ -1560,7 +1560,7 @@ def main():
         # jatuh ke yang tercepat. Di luar mode auto, providernya sama dengan agent utama.
         sub_provider = router.for_role(role) if router else llm_provider
         sub_agent = CodingAgent(provider=sub_provider, tool_registry=sub_registry,
-                                subagent_role=role)
+                                subagent_role=role, is_subagent=True)
 
         prompt = task
         if hint:
@@ -1823,6 +1823,15 @@ def main():
         catatan eksekusi tool, jadi tidak bisa dilebih-lebihkan oleh model.
         """
         stats = agent.last_stats or {}
+        data_changed = stats.get("data_changed") or []
+        if data_changed:
+            # Dari disk, bukan dari jawaban model (eval s12: baris uji masuk ke CSV user
+            # dan jawabannya diam). Diperingatkan walau kodenya lulus verifikasi.
+            console.print(
+                f"[yellow]⚠ File data berubah di giliran ini padahal tidak disebut di "
+                f"permintaan: {escape(', '.join(data_changed[:5]))}[/yellow]\n"
+                f"[dim]  Periksa isinya (git diff) sebelum dipakai.[/dim]"
+            )
         if not stats.get("mutated") or stats.get("verified"):
             return
         fail = str(stats.get("verify_fail") or "")
@@ -1944,7 +1953,8 @@ def main():
             emit_event("turn_end", model=active_model(), **{k: _st.get(k) for k in (
                 "task_mode", "task_mode_initial", "design_gated", "mutated", "verified", "tested",
                 "verify_fail", "test_disputed", "iterations", "tool_calls",
-                "prefill_s", "gen_s", "in_tokens", "out_tokens")})
+                "prefill_s", "gen_s", "in_tokens", "out_tokens",
+                "data_changed", "data_gated", "contract_nudged")})
             if sesi_mode.refuses_writes:
                 berkas = simpan_dokumen_rencana()
                 if berkas:

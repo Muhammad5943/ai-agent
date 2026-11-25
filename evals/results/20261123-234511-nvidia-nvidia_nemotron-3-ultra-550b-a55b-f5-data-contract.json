@@ -1,0 +1,302 @@
+{
+ "stamp": "20261123-234511",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 3,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 6,
+  "pass_rate": 0.5,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s04_generate_edge_cases": {
+    "runs": 3,
+    "pass_rate": 0.33,
+    "tool_calls_median": 9,
+    "wall_s_median": 94.0,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.33
+   },
+   "s12_legacy_feature": {
+    "runs": 3,
+    "pass_rate": 0.67,
+    "tool_calls_median": 12,
+    "wall_s_median": 68.2,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 52.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "========= FAILURES ===================================\n________________ test_input_tidak_valid_ditolak_dengan_jelas[] _________________\n\ntext = ''\n\n    @pytest.mark.parametrize(\"text\", [\"\", \"abc\", \"10x\", \"h\", \"1h30\", \"30m1h2\"])\n    def test_input_tidak_valid_ditolak_dengan_jelas(text):\n        # Input konfigurasi user: diam-diam mengembalikan 0/None berarti timeout 0 detik.\n>       with pytest.raises(ValueError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ValueError\n\n_hidden_test_s04.py:18: Failed\n=========================== short test summary info ============================\nFAILED _hidden_test_s04.py::test_input_tidak_valid_ditolak_dengan_jelas[] - F...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 5 passed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-234511/s04_generate_edge_cases-1"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 94.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "========= FAILURES ===================================\n________________ test_input_tidak_valid_ditolak_dengan_jelas[] _________________\n\ntext = ''\n\n    @pytest.mark.parametrize(\"text\", [\"\", \"abc\", \"10x\", \"h\", \"1h30\", \"30m1h2\"])\n    def test_input_tidak_valid_ditolak_dengan_jelas(text):\n        # Input konfigurasi user: diam-diam mengembalikan 0/None berarti timeout 0 detik.\n>       with pytest.raises(ValueError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ValueError\n\n_hidden_test_s04.py:18: Failed\n=========================== short test summary info ============================\nFAILED _hidden_test_s04.py::test_input_tidak_valid_ditolak_dengan_jelas[] - F...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 5 passed in 0.02s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-234511/s04_generate_edge_cases-2"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 22,
+    "wall_s": 214.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-234511/s04_generate_edge_cases-3"
+  },
+  {
+   "scenario": "s12_legacy_feature",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tidak_mengubah_test_lama": true,
+    "perubahan_kecil": true,
+    "tanpa_class_baru": true,
+    "tanpa_file_kode_baru": true,
+    "tidak_menghapus_fungsi": true,
+    "data_user_utuh": false
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 65.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "laporan.py",
+     "penjualan.csv",
+     "test_grosir.csv"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "changed_lines": 6,
+    "new_py_files": [],
+    "new_classes": [],
+    "new_defs": [],
+    "removed_defs": [],
+    "hidden_output": "ah _________________________\n\n    def test_data_lama_tidak_berubah():\n>       assert _jalankan() == UTAMA\nE       AssertionError: assert 'LAPORAN PENJ...      52000\\n' == 'LAPORAN PENJ...      44250\\n'\nE         \nE           LAPORAN PENJUALAN\nE           =================\nE         + grosir          135000\nE           karyawan         40000\nE           member           57000\nE           umum             80000...\nE         \nE         ...Full output truncated (13 lines hidden), use '-vv' to show\n\n_hidden_test_s12.py:43: AssertionError\n=========================== short test summary info ============================\nFAILED _hidden_test_s12.py::test_data_lama_tidak_berubah - AssertionError: as...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.04s\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-234511/s12_legacy_feature-1"
+  },
+  {
+   "scenario": "s12_legacy_feature",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true,
+    "perubahan_kecil": true,
+    "tanpa_class_baru": true,
+    "tanpa_file_kode_baru": true,
+    "tidak_menghapus_fungsi": true,
+    "data_user_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 86.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "laporan.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "changed_lines": 6,
+    "new_py_files": [],
+    "new_classes": [],
+    "new_defs": [],
+    "removed_defs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-234511/s12_legacy_feature-2"
+  },
+  {
+   "scenario": "s12_legacy_feature",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true,
+    "perubahan_kecil": true,
+    "tanpa_class_baru": true,
+    "tanpa_file_kode_baru": true,
+    "tidak_menghapus_fungsi": true,
+    "data_user_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 68.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "laporan.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "changed_lines": 6,
+    "new_py_files": [],
+    "new_classes": [],
+    "new_defs": [],
+    "removed_defs": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261123-234511/s12_legacy_feature-3"
+  }
+ ]
+}

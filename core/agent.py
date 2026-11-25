@@ -387,9 +387,17 @@ class CodingAgent:
     bukan implementasi konkret, sehingga provider dan tool bisa ditukar bebas.
     """
 
-    def __init__(self, provider: LLMProvider, tool_registry: ToolRegistry, subagent_role: str | None = None):
+    def __init__(self, provider: LLMProvider, tool_registry: ToolRegistry, subagent_role: str | None = None,
+                 is_subagent: bool = False):
         self.provider = provider
         self.raw_tool_registry = tool_registry
+        # Agent utama vs sub-agent HARUS eksplisit, bukan disimpulkan dari `role`: CLI
+        # membuat agent utama dengan role default "coder" (`--role`), sehingga pemeriksaan
+        # lama "role kosong = agent utama" tidak pernah benar di pemakaian nyata — begin_turn
+        # gerbang desain dan snapshot penjaga data diam-diam mati (ketahuan di eval s12
+        # 23 Nov 2026: data_gated=0 padahal penjualan.csv diedit). Test lolos karena
+        # membuat CodingAgent tanpa role.
+        self.is_subagent = is_subagent
         
         if subagent_role:
             from core.subagents import get_subagent_role
@@ -809,7 +817,7 @@ class CodingAgent:
             "tested": False,
         }
         user_text = _last_user_text(messages) or ""
-        if self.role is None:
+        if not self.is_subagent:
             # Hanya agent utama: tugas sub-agent bukan pesan user, dan tidak boleh
             # mengubah status 'stop' rencana desain jadi 'answered'.
             from tools.bug_hunt import state as bug_state
@@ -817,6 +825,16 @@ class CodingAgent:
         guard["mode"] = classify_text(user_text)
         guard["mode_initial"] = guard["mode"]
         guard["user_text"] = user_text
+        # Penjaga data (tools/data_guard.py): isi file data user saat giliran dimulai,
+        # supaya perubahan lewat edit_file MAUPUN terminal bisa dikenali di akhir giliran.
+        if not self.is_subagent:
+            from tools import data_guard
+            try:
+                guard["data_snapshot"] = data_guard.snapshot(workspace_path)
+            except OSError:
+                guard["data_snapshot"] = {}
+        data_nudged = False
+        contract_nudged = False
         # Gerbang bug-fix tetap memakai klasifikasi AWAL: eskalasi analyze → fix belum
         # boleh memicu dorongan test (perubahan perilaku itu milik Fase 3 revisi #3).
         bugfix = guard["mode"] == "fix"
@@ -1133,6 +1151,51 @@ class CodingAgent:
                     guard, bugfix_nudges)})
                 continue
 
+            # --- E3. Penjaga data user: file data berubah tanpa diminta & tanpa disebut ---
+            # Eval s12: baris uji ditambahkan ke penjualan.csv dan jawaban akhir diam soal
+            # itu. Lewat edit_file sudah ditolak sekali di _dispatch; ini menangkap jalur
+            # terminal dan percobaan kedua. Sekali per giliran.
+            if not data_nudged and guard.get("data_snapshot"):
+                from tools import data_guard
+                changed = [
+                    r for r in data_guard.changed_files(workspace_path, guard["data_snapshot"])
+                    if not data_guard.mentioned(r, user_text)
+                ]
+                nudge = data_guard.end_nudge(changed, full_response)
+                if nudge:
+                    data_nudged = True
+                    assistant_msg = {"role": "assistant", "content": full_response}
+                    api_messages.append(assistant_msg)
+                    new_history.append(assistant_msg)
+                    api_messages.append({"role": "user", "content": nudge})
+                    continue
+
+            # --- E4. Kontrak & edge case untuk kode baru (revisi #3 F5) ---
+            # Eval s04: model menjalankan kodenya tapi SENGAJA memilih '' -> 0 untuk input
+            # konfigurasi; s12: batas "qty 10 atau lebih" tidak diuji di 9/10. Hanya bila
+            # permintaan memuat sinyal kontrak (ambang angka / input dari luar) — lihat
+            # tools/contract_gate.py. Sekali per giliran, tidak memblokir.
+            if (
+                not contract_nudged
+                and guard.get("mode") == "generate"
+                and guard.get("mutated")
+                and not asks_user
+                and self.tool_registry.get("run_terminal_command")
+            ):
+                from tools import contract_gate
+                from tools.bug_hunt import state as bug_state
+                nudge = contract_gate.nudge(
+                    user_text, guard.get("mutated_paths"),
+                    bug_state.plan if not self.is_subagent else None)
+                if nudge:
+                    contract_nudged = True
+                    guard["contract_nudged"] = True
+                    assistant_msg = {"role": "assistant", "content": full_response}
+                    api_messages.append(assistant_msg)
+                    new_history.append(assistant_msg)
+                    api_messages.append({"role": "user", "content": nudge})
+                    continue
+
             # --- F. Tidak ada tool call lagi: selesai ---
             new_history.append({"role": "assistant", "content": full_response})
             break
@@ -1184,8 +1247,22 @@ class CodingAgent:
             "design_gated": guard.get("design_gated", 0),
             "task_mode": guard.get("mode", "chat"),
             "task_mode_initial": guard.get("mode_initial", "chat"),
+            # File data user yang berubah di giliran ini tanpa disebut user. Diambil dari
+            # disk, bukan dari laporan model — CLI memperingatkan user tentang ini.
+            "data_changed": self._data_changed(guard, workspace_path, user_text),
+            "data_gated": guard.get("data_gated", 0),
+            "contract_nudged": bool(guard.get("contract_nudged")),
         }
         return new_history
+
+    @staticmethod
+    def _data_changed(guard: dict, workspace_path: str, user_text: str) -> list[str]:
+        snap = guard.get("data_snapshot")
+        if not snap:
+            return []
+        from tools import data_guard
+        return [r for r in data_guard.changed_files(workspace_path, snap)
+                if not data_guard.mentioned(r, user_text)]
 
     # -------------------------------------------------------------- dispatch
 
@@ -1225,6 +1302,14 @@ class CodingAgent:
             gated = design_check(workspace_path, tool_name, tool_args, guard, bug_state.plan)
             if gated:
                 guard["design_gated"] = guard.get("design_gated", 0) + 1
+                if on_tool_end:
+                    on_tool_end(tool_name, gated)
+                return gated
+            # Penjaga data (eval s12): file data user dipakai sebagai tempat uji.
+            from tools.data_guard import check_edit as data_check
+            gated = data_check(workspace_path, tool_name, tool_args, guard)
+            if gated:
+                guard["data_gated"] = guard.get("data_gated", 0) + 1
                 if on_tool_end:
                     on_tool_end(tool_name, gated)
                 return gated
@@ -1279,6 +1364,8 @@ class CodingAgent:
             # membaca ulang file itu belasan kali dengan offset yang sedikit berbeda — penjaga
             # signature identik tidak pernah kena — sampai user menghentikannya.
             path = tool_args.get("relative_path") or ""
+            if path:
+                guard.setdefault("mutated_paths", set()).add(path)
             self._release_mutated(guard, path, signature)
             if isinstance(result, str) and "TIDAK BISA di-parse" in result:
                 guard["broken"] = {"path": path, "calls": 0}

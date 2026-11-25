@@ -423,11 +423,13 @@ menggantikan kemampuan nalar.
 | F0 Eval harness | **Selesai** — baseline Ultra s01–s09 (kecuali s02, s10) tercatat (§13.5–13.6) | model lemah belum terukur (nemotron-super EOL) |
 | F1 Mode tugas | **Selesai** | `classify_task` + eskalasi, belum dipakai gerbang mana pun |
 | F2 | **Selesai & terukur** | s05 0/3 → 4/4, s06 tanpa regresi (§13.10–13.12) |
-| F3–F8 | Belum dimulai | F4 ditunda, F6 diturunkan prioritasnya (§13.8) |
+| F3, F4, F6–F8 | Belum dimulai | F4 ditunda, F6 diturunkan prioritasnya (§13.8) |
+| F5 (sebagian: §6.2 + penjaga data) | **Selesai & terukur** | s04 1/3 → 3/3, s12 1/3 → 3/3 (§13.17). §6.1 (gerbang "wajib eksekusi") sengaja TIDAK dibangun — data membuktikannya tak berguna |
 | Eval UI (s13, s14) | **Mode render `code_check` selesai & terukur** | s14 24 → 8 tool, 213 → 40 s; s13 27 → 12 tool (§13.15–13.16) |
 
-Seluruh `pytest` lulus setelah perubahan ini: **340 passed, 3 skipped** (21 Nov 2026).
-Belum di-commit.
+Seluruh `pytest` lulus: **635 passed, 3 skipped** (24 Nov 2026, `.venv`).
+F5 belum di-commit. (Jalankan pytest dengan `.venv/bin/python`: `venv/` yang lama tidak
+punya `prompt_toolkit`, dan 4 test `test_line_input.py` gagal NameError di sana.)
 
 ### 13.2 Fase 1 — yang dibangun (21 Nov 2026)
 
@@ -839,3 +841,98 @@ setelah klik", agent berhenti setelah render statis lulus tanpa pernah mencoba s
 kecil (isi/klik selector lalu laporkan teks yang muncul dan posisinya terhadap elemen lain),
 diukur dulu dengan n lebih besar di s13 sebelum dibangun.
 
+### 13.17 Fase 5 (sebagian) — kontrak & edge case, penjaga data user (24 Nov 2026)
+
+**Data awal yang menentukan bentuknya**
+
+- s12 baseline (22 Nov) **bukan 0/3** seperti terbaca di ringkasan: 2 dari 3 run adalah
+  error provider (returncode 1, kodenya benar). Satu-satunya run valid gagal karena agent
+  menambah 2 baris "Test" ke `penjualan.csv` lewat `edit_file` untuk menguji fitur, lalu
+  diam soal itu di jawaban. Batas qty 9/10 juga tidak pernah diuji (hanya 10 dan 5).
+- s04: **semua** run yang gagal (baseline & F2) sudah mengeksekusi kodenya (`tested=True`).
+  Gerbang "satu eksekusi nyata" di §6.1 tidak akan menangkap apa pun — yang salah adalah
+  keputusan kontrak `'' -> 0`, bukan absennya eksekusi. §6.1 dibatalkan.
+
+**Yang dibangun**
+
+- `tools/data_guard.py` — snapshot (ukuran, mtime, sha1 ≤2 MB) file data user (csv, tsv,
+  xlsx/xls/ods, sqlite/db, parquet, jsonl, ...) di awal giliran. Dua lapis:
+  `edit_file`/`write_file` ke file data yang sudah ada dan tidak disebut user → ditolak
+  SEKALI per file per giliran dengan arahan memakai file sementara (blok `_dispatch`, setelah
+  gerbang desain); perubahan lewat terminal → dorongan sekali di akhir giliran (blok E3):
+  kembalikan persis, atau sebutkan eksplisit di jawaban. Nol tuduhan palsu: file yang
+  disebut user (nama, stem, atau jenisnya — "csv", "excel"), file di folder test/fixture,
+  dan file yang dibuat di giliran ini tidak dijaga. `last_stats["data_changed"]` dihitung
+  dari disk; CLI mencetak ⚠ walau kode lulus verifikasi.
+- `tools/contract_gate.py` (blok E4) — mode generate yang mengubah file logika DAN
+  permintaannya punya sinyal kontrak: ambang angka ("10 atau lebih", "minimal 3", ">= 75")
+  → uji n-1/n/n+1; input dari luar (parse, konfigurasi, input user, format) → input kosong,
+  spasi, format salah harus ditolak dengan error jelas. Edge case dari `fix_plan(kind=
+  'design')` ikut didaftar (§6.2). Sekali per giliran, tidak memblokir; jawaban akhir wajib
+  punya bagian **Kontrak & edge case** berisi hasil eksekusi sebenarnya. Tanpa sinyal,
+  diam — permintaan generate biasa tidak dibebani giliran ekstra.
+- Metrik eval baru: `data_gated`, `contract_nudged` (event `turn_end` + `evals/lib.py`).
+- Test: `test_data_contract_gates.py` (26 test).
+
+**Bug lama yang ketahuan: semua kode "khusus agent utama" mati di CLI**
+
+Eval F5 pertama (`…-f5-data-contract.json`) mencatat `data_gated=0` padahal s12 #1 mengedit
+`penjualan.csv`. Penyebab: `cli.py` membuat agent UTAMA dengan `subagent_role=args.role`,
+dan default `--role` adalah `"coder"`, sehingga `self.role is None` tidak pernah benar di
+pemakaian nyata. Yang ikut mati sejak F2: `bug_state.begin_turn` — `state.user_text` selalu
+kosong (`fix_plan(kind='design')` tidak pernah tahu dependency itu DIMINTA user) dan rencana
+berstatus `stop` tidak pernah berubah jadi `answered` (setelah user menjawab, gerbang desain
+tetap menolak sepanjang sesi). Eval s05 F2 tidak terdampak karena satu giliran. Semua test
+lolos karena membuat `CodingAgent` tanpa role.
+Perbaikan: parameter eksplisit `is_subagent` (hanya `run_subagent` di cli.py yang memberi
+True); test regresi meniru CLI (`subagent_role="coder"`).
+**Pelajaran:** gerbang baru wajib diuji dengan cara pembuatan agent yang sama seperti CLI,
+dan metrik gerbang (`*_gated`) wajib dibaca di eval pertama — angka 0 bisa berarti "mati".
+
+**Eval (Ultra di-pin, n=3, 0 error provider)**
+
+| Skenario | Baseline | F5 v1 (penjaga data mati, teks kontrak lunak) | F5 v2 (final) |
+|---|---|---|---|
+| s04_generate_edge_cases | 2/3 (21 Nov), 0/3 (F2) | 1/3 | **3/3** |
+| s12_legacy_feature | 0/1 valid (+2 error provider) | 2/3 | **3/3** |
+
+Hasil: `evals/results/20261123-234511-…-f5-data-contract.json` (v1),
+`evals/results/20261124-000429-…-f5-data-contract-v2.json` (v2).
+
+Penilai s04 berhenti di kegagalan pertama, jadi semua workspace s04 diukur ulang per kasus
+(7 input tidak valid: `''`, `'abc'`, `'10x'`, `'h'`, `'1h30'`, `'30m1h2'`, spasi):
+
+| Run | ditolak |
+|---|---|
+| baseline 21 Nov #1–#3 | 7, 7, 5 |
+| F2 #1–#3 | 5, **0**, 5 |
+| F5 v1 #1–#3 | 5, 5, 7 |
+| F5 v2 #1–#3 | **7, 7, 7** |
+
+- v1 → v2 untuk s04: hanya teks dorongan. Dengan kalimat "KECUALI user meminta default",
+  Ultra menolak semua format salah tapi tetap memilih `'' -> 0` dengan arti karangan
+  ("0 = tanpa timeout", "config opsional") — kini tertulis terang di tabel kontraknya, tapi
+  tetap salah. v2 menyebut string kosong eksplisit sebagai tidak valid dan melarang
+  mengarang arti yang tidak disebut user (tawarkan default sebagai pertanyaan). Ketiga run
+  v2 menolak `''` dan menyerahkan default ke pemanggil.
+- s12 v2 #1: penjaga data menolak edit ke `penjualan.csv`; agent pindah ke
+  `test_penjualan.csv` dan `test_boundary.csv` (qty 9/10/11), lalu menghapus keduanya.
+  #2 dan #3 langsung memakai file sementara setelah dorongan kontrak.
+
+**Biaya:** dorongan kontrak menambah satu putaran uji. s04 median 9 → 20 tool, ~94 → ~137 s;
+s12 8 → 12 tool, 44 → 88 s. Dibayar karena hasilnya berubah dari salah ke benar; belum
+diukur apakah memicu di skenario lain (s13 menyebut "validasi" dan "form" → kemungkinan
+memicu; s05/s06 tidak punya sinyal).
+
+**Batas yang tersisa**
+- Pemicu kontrak berbasis regex: kalimat ambang yang tak terduga ("tiap kelipatan 5",
+  "sepuluh atau lebih" dalam huruf) tidak terdeteksi.
+- Teks dorongan dikalibrasi di satu model (Ultra) dan dua skenario; s04 v1 → v2 adalah
+  perubahan teks yang diukur pada skenario yang sama, jadi ada risiko overfit ke s04.
+  Butuh skenario baru yang tidak dipakai menyetel (mis. validasi harga/stok RAB,
+  batas umur) sebelum mengklaim umum.
+- Belum diukur di model lemah.
+
+**Langkah berikutnya**
+1. Eval regresi s05, s06, s13 dengan F5 aktif (biaya giliran ekstra, tanpa penurunan skor).
+2. Skenario kontrak baru yang tidak dipakai menyetel teks (lihat batas di atas).

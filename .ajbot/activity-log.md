@@ -101,3 +101,13 @@ yang sudah selesai tidak perlu dikerjakan ulang. Boleh diedit atau dihapus manua
 - **Permintaan**: bagaimana kemampuan aj-bot sekarang, apakah hanya u/ generation code? gimana dengan design gambar maupun perhitungan rab bangunan, generate code dan edit video? dan seberapa hebat aj-bot dalam generating code
 - **Model**: gemini-3.7-flash
 - **Hasil**: Berikut adalah gambaran menyeluruh, objektif, dan berbasis kemampuan teknis terkini dari **AJ-Bot**: --- ### 1. Seberapa Hebat AJ-Bot dalam *Generating Code*? AJ-Bot tidak sekadar "mengetik kode", melainkan bekerja layaknya **Principal / Staff Software Engineer** yang menguji karyanya sendiri di terminal lokal: * **Pola Perancangan Bottom-Up (Modular & SOLID):** AJ-Bot tidak pernah menyemburkan k…
+
+## 2026-11-23 14:28 · ✅ selesai
+- **Permintaan**: /help
+- **Model**: gemini-3.6-flash
+- **Hasil**: Berikut adalah panduan ringkas penggunaan **AJ-Bot** di workspace ini: ### 🛠️ Apa saja yang bisa AJ-Bot bantu? 1. **Live Coding & Problem Solving** - Latihan & pembahasan pola algoritma (*Frequency Counter, Two Pointers, Sliding Window, Stack, Dynamic Programming*). - Penjelasan *Time & Space Complexity* ($O(N)$, $O(1)$, dll). 2. **Pengembangan & Refactoring Kode** - Menulis fitur baru dari dasar…
+
+## 2026-11-23 17:27 · ✅ selesai
+- **Permintaan**: sekarang bagaimana kemampuan aj-bot
+- **Model**: z-ai/glm-5.3-flash
+- **Hasil**: Peta kemampuan AJ-Bot per hari ini (2026-11-23), berdasarkan fakta yang terverifikasi di environment ini: ## Kemampuan inti (coding agent) - **Baca, tulis, edit kode** di seluruh proyek — dengan pemeriksaan sintaks/lint otomatis (`code_check`) dan render visual HTML/CSS/JS di Chrome headless (375px & 1280px) + screenshot - **Debugging terstruktur**: repro bug (bukti gagal → perbaiki → bukti lulus…
