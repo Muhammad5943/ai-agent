@@ -936,3 +936,46 @@ memicu; s05/s06 tidak punya sinyal).
 **Langkah berikutnya**
 1. Eval regresi s05, s06, s13 dengan F5 aktif (biaya giliran ekstra, tanpa penurunan skor).
 2. Skenario kontrak baru yang tidak dipakai menyetel teks (lihat batas di atas).
+
+### 13.18 Checkpoint 25 Nov 2026 — model EOL dibuang, eval regresi terputus
+
+**Selesai (di-commit):** tiga default yang menunjuk model pensiun (dicek langsung,
+request tool-call ke NIM membalas 410 Gone):
+
+| Lokasi | Model | Perbaikan |
+|---|---|---|
+| tingkat `nvidia` | nemotron-3-super (EOL 3 Okt) | keluar dari `DEFAULT_CHAIN`. Default spec → `nemotron-3.5-super-vl-120b-a12b` (hidup, tool call 1,2 s), `reasoning=2` karena model yang sama gagal s09 di uji kandidat OpenRouter 23 Nov |
+| tingkat `nvidia_deepseek_v41` | deepseek-v4.1-flash (EOL **16 Nov**) | keluar dari `DEFAULT_CHAIN`, spec tetap untuk `AJBOT_CHAIN` |
+| `cli.py` `-p nvidia` tanpa `-m` | nemotron-3-super | → `nemotron-3-ultra-550b-a55b` |
+
+`core/config.py` `NVIDIA_NIM_MODELS` dan `test_router_chain.py` ikut disesuaikan.
+pytest: **639 passed, 3 skipped**. Katalog NIM hidup per hari ini: ultra, 3.5-super-vl,
+3.5-lightning, glm-5.3-flash (lambat, timeout 90 s di uji 1 request), kimi-k3.1-pro
+(timeout 90 s).
+
+**Terputus:** eval regresi + baseline pertama s02/s10, dijalankan 17:03:
+```
+.venv/bin/python evals/run_evals.py -p nvidia -m nvidia/nemotron-3-ultra-550b-a55b \
+  -n 3 -s s02,s10,s05,s06,s13 --pause 60 --label f5-regresi-s02-s10
+```
+Self-check kelima penilai OK. Hanya s02 #1 yang selesai: **LULUS (8 tool, 214 s)**. Laju
+~5 menit/run + jeda 60 s, jadi 15 run butuh ~75–90 menit. `run_evals.py` menulis JSON
+hasil **hanya di akhir** (baris ~452), sehingga run yang dihentikan tidak meninggalkan
+file hasil. Workspace parsial tersisa di `/var/tmp/ajbot-eval/20261125-170322/`.
+
+**Lanjutkan dengan** memecah per kelompok agar tiap potongan menghasilkan JSON sendiri:
+```
+… -n 3 -s s02,s10 --pause 60 --label baseline-s02-s10
+… -n 3 -s s05,s06,s13 --pause 60 --label f5-regresi
+```
+Lalu `--compare` s05/s06 terhadap `20261121-220423-…-f2-design-regraded.json` dan s13
+terhadap `20261122-232554-…-ui-render.json`. Perbaikan kecil yang layak: tulis JSON
+secara bertahap setelah tiap run supaya eval yang terputus tetap bisa di-`--regrade`.
+
+**Antrean berikutnya (urut):**
+1. Selesaikan eval di atas → catat hasil di sini.
+2. Ukur model harian user (model lemah) di s01/s03/s09/s04 → putuskan F4.
+3. Skenario eval untuk area yang belum diukur: planning fitur, review kode, analisa alur
+   lintas modul, satu skenario kontrak *held-out*.
+4. **Arsitektur back-end untuk Laravel & Express** → rencana terpisah di
+   `xplan/revision-aj-bot-6-backend-architecture.md`.

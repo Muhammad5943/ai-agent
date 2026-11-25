@@ -1117,7 +1117,8 @@ def build_provider(provider_name: str, model_name: str | None, think: bool = Fal
     # context_window wajib diisi seperti di router: tanpa itu jatuh ke default 32k,
     # dan setelah dipotong keluaran 16k + skema tool, anggaran riwayat lebih kecil dari
     # system prompt — setiap hasil tool langsung dibuang dan agent membaca ulang tanpa akhir.
-    model = model_name or "nvidia/nemotron-3-super-120b-a12b"
+    # nemotron-3-super EOL 3 Okt 2026 (410). Ultra adalah model yang dipakai semua eval.
+    model = model_name or "nvidia/nemotron-3-ultra-550b-a55b"
     provider = OpenAIProvider(base_url="https://integrate.api.nvidia.com/v1",
                               api_key=api_key, provider_name="NVIDIA NIM",
                               context_window=window_for_model(model))

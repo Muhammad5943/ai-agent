@@ -32,7 +32,6 @@ NVIDIA_NIM_MODELS = [
     # Dipanggil langsung 13 Oktober 2026 (batas output 16.000 token), bukan sekadar
     # terdaftar: kimi-k2.6, nemotron-4-340b, dan mistral-large-2 ada di /v1/models
     # tetapi membalas 404 untuk akun ini.
-    "nvidia/nemotron-3-super-120b-a12b",      # 20-37 detik, jawaban lengkap
     "nvidia/nemotron-3-ultra-550b-a55b",      # 30-134 detik
     "nvidia/nemotron-3.5-lightning-30b-a3b",  # 57-114 detik
     "z-ai/glm-5.3-flash",                     # 105-167 detik

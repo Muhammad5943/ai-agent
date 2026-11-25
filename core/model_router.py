@@ -1230,10 +1230,16 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         # 8/8 pada uji menulis kode, 20-37 detik per jawaban, 1,7 detik tool calling —
         # tingkat NIM tercepat yang jawabannya lengkap. Pada 4096 token ia masih
         # terpotong di tengah kode, jadi nilai 3 ini bergantung pada batas yang longgar.
-        os.getenv("AJBOT_NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b"),
+        #
+        # 25 November 2026: nemotron-3-super EOL (410 Gone sejak 3 Oktober), tingkat ini
+        # dikeluarkan dari DEFAULT_CHAIN. Default diganti ke penerusnya yang hidup,
+        # nemotron-3.5-super-vl (tool call benar, 1,2 detik), supaya AJBOT_CHAIN=nvidia
+        # tidak menembak model mati. reasoning=2 sama dengan openrouter_vl: model yang
+        # sama gagal s09 (typo sepele) di uji kandidat OpenRouter 23 Nov.
+        os.getenv("AJBOT_NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
         "NVIDIA NIM",
         _int_env("AJBOT_NVIDIA_RPM", 20), _int_env("AJBOT_NVIDIA_RPD", 0),
-        "UTC", reasoning=3, latency_s=1.7,
+        "UTC", reasoning=2, latency_s=1.2,
     )
 
     # .strip() bukan hiasan: nilai di .env gampang menyisakan spasi di ujung
@@ -1308,10 +1314,15 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # Revisi #4: openrouter_ultra masuk setelah Groq (jatah harian sebelum kredit NIM),
     # openrouter_vl setelah kelompok OpenRouter lama — di urutan bawaan ia cadangan,
     # di kategori 'design' ia ditarik ke depan oleh RouterProvider.ranked().
+    # Revisi 25 November 2026 — dua tingkat NIM keluar karena membalas 410 Gone:
+    #   nvidia              — nemotron-3-super-120b-a12b EOL 3 Oktober 2026
+    #   nvidia_deepseek_v41 — deepseek-v4.1-flash EOL 16 November 2026
+    # Keduanya hilang dari GET /v1/models. Di -p auto setiap giliran membuang dua request
+    # sebelum sampai ke tingkat yang hidup. Spec tetap ada untuk AJBOT_CHAIN.
     DEFAULT_CHAIN = (
-        "gemini,gemini_alt,gemini_alt2,gemini_alt3,nvidia_glm,nvidia_deepseek_v41,groq_gptoss,"
+        "gemini,gemini_alt,gemini_alt2,gemini_alt3,nvidia_glm,groq_gptoss,"
         "openrouter_ultra,openrouter_code,openrouter,openrouter_fast,openrouter_vl,"
-        "nvidia,nvidia_ultra,deepseek,nvidia_lightning,ollama"
+        "nvidia_ultra,deepseek,nvidia_lightning,ollama"
     )
     # Yang dijaga di sini: AJBOT_CHAIN yang ADA tapi tidak menyebut satu nama pun —
     # baik kosong ('AJBOT_CHAIN='), berisi spasi, atau hanya pemisah (',,'). os.getenv

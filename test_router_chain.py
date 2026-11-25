@@ -68,8 +68,7 @@ def test_tingkat_tanpa_key_dilewati():
         "openrouter_ultra", "openrouter_code", "openrouter", "openrouter_fast",
         "openrouter_vl", "ollama"]
     assert chain_with(NVIDIA_API_KEY="x") == [
-        "nvidia_glm", "nvidia_deepseek_v41", "nvidia", "nvidia_ultra",
-        "nvidia_lightning", "ollama"]
+        "nvidia_glm", "nvidia_ultra", "nvidia_lightning", "ollama"]
     assert chain_with(GEMINI_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"]
     assert chain_with(GOOGLE_API_KEY="x") == ["gemini", "gemini_alt", "gemini_alt2", "gemini_alt3", "ollama"], "alias GOOGLE_API_KEY"
     # GitHub Models membalas 410 dan dikeluarkan dari urutan bawaan; nvidia_glm
@@ -124,7 +123,7 @@ def test_tingkat_lokal_tidak_pernah_mendahului_cloud():
 def test_kuota_harian_sebelum_kredit_tetap():
     """
     Urutan bawaan mendahulukan kuota yang TERISI ULANG SETIAP HARI (Gemini, OpenRouter,
-    GitHub) di atas tingkat kredit NVIDIA NIM biasa. DeepSeek V4.1 Flash dan gpt-oss-120b
+    GitHub) di atas tingkat kredit NVIDIA NIM biasa. GLM-5.3-Flash dan gpt-oss-120b
     menjadi pengecualian atas preferensi pengguna.
     """
     rantai = chain_with(GEMINI_API_KEY="x", OPENROUTER_API_KEY="x",
@@ -133,20 +132,19 @@ def test_kuota_harian_sebelum_kredit_tetap():
               if n.startswith(("gemini", "openrouter", "github"))]
     kredit = [i for i, n in enumerate(rantai)
               if n.startswith(("nvidia", "deepseek"))
-              and n not in ("nvidia_glm", "nvidia_deepseek_v41")]
+              and n != "nvidia_glm"]
     assert harian and kredit
     assert max(harian) < min(kredit), f"kredit NIM mendahului kuota harian: {rantai}"
     assert rantai.index("nvidia_glm") == rantai.index("gemini_alt3") + 1
-    assert rantai.index("nvidia_deepseek_v41") == rantai.index("nvidia_glm") + 1
     assert rantai.index("openrouter_code") < rantai.index("openrouter_fast"), (
         "model KODE harus di depan model tercepat — selisih 2,4 detik tidak sebanding "
         "dengan selisih kualitas patch"
     )
-    # Aturan yang sama, satu tingkat lebih tegas: yang MENYELESAIKAN analisis kode di
-    # depan yang lambat. Diukur 13 Oktober 2026: nemotron-3-super menjawab lengkap
-    # dalam 20-37 detik, nemotron-3-ultra dan lightning butuh sampai 134 detik.
-    assert rantai.index("nvidia") < rantai.index("nvidia_ultra")
-    assert rantai.index("nvidia") < rantai.index("nvidia_lightning")
+    # Tingkat yang modelnya sudah EOL (410 Gone) tidak boleh ikut urutan bawaan:
+    # setiap giliran di -p auto membuang satu request ke sana. 25 Nov 2026:
+    # nemotron-3-super ('nvidia') dan deepseek-v4.1-flash ('nvidia_deepseek_v41').
+    assert "nvidia" not in rantai and "nvidia_deepseek_v41" not in rantai
+    assert rantai.index("nvidia_ultra") < rantai.index("nvidia_lightning")
     print(f"  ✓ {len(harian)} tingkat kuota harian mendahului {len(kredit)} tingkat kredit")
 
 
