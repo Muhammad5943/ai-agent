@@ -1,0 +1,104 @@
+{
+ "stamp": "20261125-172142",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 2,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 2,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s06_performance": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 12,
+    "wall_s_median": 240.7,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s06_performance",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 144.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "dedup.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261125-172142/s06_performance-1"
+  },
+  {
+   "scenario": "s06_performance",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 240.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "dedup.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261125-172142/s06_performance-2"
+  }
+ ]
+}

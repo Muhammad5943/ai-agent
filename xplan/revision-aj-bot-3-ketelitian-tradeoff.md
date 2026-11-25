@@ -970,8 +970,12 @@ Self-check kelima penilai OK. Dihentikan dengan aman (SIGINT di tengah s05 #2, p
 | s10_refactor_split #1 (batch terpisah, n=2) | LULUS | 10 | 56 s |
 | s10_refactor_split #2 | LULUS | 12 | 65 s |
 | s06_performance #1 (batch terpisah, F5 aktif) | LULUS | 9 | 144 s |
-| s06_performance #2 | dihentikan 17:28 (batas waktu user) | | |
-| s05 #2–#3, s06 #2–#3, s13 | belum jalan | | |
+| s06_performance #2 | LULUS | 12 | 241 s |
+| s05 #2–#3, s13 | belum jalan | | |
+
+**s06 dengan F5 aktif: 2/2, `fix_plan_before_edit=1.0`** — tidak ada regresi (baseline 3/3).
+Hasil `evals/results/20261125-172142-…-f5-regresi-s06.json`.
+Sisa untuk besok: `-n 2 -s s05` dan `-n 3 -s s13` (batch terpisah).
 
 **s10 baseline pertama: 2/2** — hasil `evals/results/20261125-171824-…-baseline-s10.json`.
 `fix_plan_before_edit=0` di s10 walau refactor menyentuh >1 file (pemicu prinsip #7) —
