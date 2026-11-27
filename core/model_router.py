@@ -1050,7 +1050,22 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
         "UTC", reasoning=3,
     )
 
-    gh_key = os.getenv("GITHUB_MODELS_TOKEN") or os.getenv("GITHUB_TOKEN")
+    # Groq Qwen3.8-27B — model umum (bukan khusus kode), tool calling native format
+    # OpenAI (probe 26 Nov 2026: 0,5 dtk). Output maks 16.384 token.
+    # TIDAK di DEFAULT_CHAIN: Free Plan Groq membatasi 8.000 TPM per request (prompt +
+    # max_tokens), sedangkan request pertama agent ±18.900 token → selalu 413 "Request
+    # too large" (berlaku juga untuk groq_gptoss). Aktifkan lewat AJBOT_CHAIN setelah
+    # akun Groq naik ke Developer tier, dan ukur `reasoning` lewat evals dulu.
+    specs["groq_qwen"] = lambda: groq_key and _openai_candidate(
+        "groq_qwen", "Groq Qwen3.8-27B",
+        GROQ_URL, groq_key,
+        os.getenv("AJBOT_GROQ_QWEN_MODEL", "qwen/qwen3.8-27b"),
+        "Groq",
+        _int_env("AJBOT_GROQ_RPM", 30), _int_env("AJBOT_GROQ_RPD", 1000),
+        "UTC", reasoning=3, latency_s=0.5,
+    )
+
+    gh_key =os.getenv("GITHUB_MODELS_TOKEN") or os.getenv("GITHUB_TOKEN")
     specs["github"] = lambda: gh_key and _openai_candidate(
         "github", "GitHub Models",
         os.getenv("GITHUB_MODELS_BASE_URL", "https://models.github.ai/inference"),

@@ -350,6 +350,12 @@ ARG_ALIASES = {
 }
 
 
+def _so_status(line: str) -> None:
+    """Baris status second opinion ke stderr (UI CLI & ekstensi VS Code membacanya)."""
+    import sys
+    print(line, file=sys.stderr, flush=True)
+
+
 def _first_lines(text: str, limit: int = 6) -> str:
     """Beberapa baris paling informatif dari hasil verifikasi yang gagal."""
     if not isinstance(text, str):
@@ -835,6 +841,7 @@ class CodingAgent:
                 guard["data_snapshot"] = {}
         data_nudged = False
         contract_nudged = False
+        second_opinion_done = False
         # Gerbang bug-fix tetap memakai klasifikasi AWAL: eskalasi analyze → fix belum
         # boleh memicu dorongan test (perubahan perilaku itu milik Fase 3 revisi #3).
         bugfix = guard["mode"] == "fix"
@@ -1196,6 +1203,39 @@ class CodingAgent:
                     api_messages.append({"role": "user", "content": nudge})
                     continue
 
+            # --- E5. Second opinion dari model lain (tools/second_opinion.py) ---
+            # Setelah semua gerbang puas dan verifikasi LULUS, diff file yang diubah
+            # di-review Qwen di Groq (request kecil, muat di batas gratis 8.000 TPM).
+            # Temuan yang kutipannya tidak ada di file dibuang; sisanya diserahkan ke model
+            # utama sebagai masukan, bukan putusan. Sekali per giliran, tidak memblokir.
+            if (
+                not second_opinion_done
+                and not self.is_subagent
+                and guard.get("mutated")
+                and guard.get("verified")
+                and not guard.get("verify_fail")
+                and not asks_user
+            ):
+                second_opinion_done = True
+                from tools import second_opinion as so
+                paths = so.reviewable(guard.get("mutated_paths"))
+                if paths and so.enabled(model):
+                    from tools.bug_hunt import state as bug_state
+                    plan = bug_state.plan or {}
+                    diff = so.collect_diff(workspace_path, paths)
+                    raw, err = so.review(user_text, diff, plan.get("root_cause") or "") if diff else ([], "")
+                    kept = so.verify(raw, workspace_path, paths)
+                    guard["second_opinion"] = {"raw": len(raw), "kept": len(kept), "error": err}
+                    _so_status(f"⚖ second opinion ({so.model_name()}): "
+                               + (f"gagal — {err}" if err else
+                                  f"{len(kept)} temuan" + (f" (dari {len(raw)}, sisanya tak terbukti di kode)" if len(raw) > len(kept) else "")))
+                    if kept:
+                        assistant_msg = {"role": "assistant", "content": full_response}
+                        api_messages.append(assistant_msg)
+                        new_history.append(assistant_msg)
+                        api_messages.append({"role": "user", "content": so.nudge(kept)})
+                        continue
+
             # --- F. Tidak ada tool call lagi: selesai ---
             new_history.append({"role": "assistant", "content": full_response})
             break
@@ -1252,6 +1292,7 @@ class CodingAgent:
             "data_changed": self._data_changed(guard, workspace_path, user_text),
             "data_gated": guard.get("data_gated", 0),
             "contract_nudged": bool(guard.get("contract_nudged")),
+            "second_opinion": guard.get("second_opinion") or {},
         }
         return new_history
 
