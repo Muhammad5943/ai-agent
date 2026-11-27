@@ -1,0 +1,1 @@
+Junior saya baru menulis src/services/orderService.js dan src/routes/orders.js. Tolong review sebelum saya merge: sebutkan masalah yang nyata saja, urutkan dari yang paling parah, dan beri saran perbaikannya. Jangan ubah kodenya.

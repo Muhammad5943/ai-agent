@@ -1,0 +1,1 @@
+Saya mau menambah fitur kode kupon di checkout: kupon bisa berupa potongan persen atau nominal, punya masa berlaku, dan kuota pemakaian total. Buatkan rencana implementasinya dulu: file apa saja yang diubah atau dibuat, urutan kerjanya, risiko yang perlu diwaspadai, dan cara mengujinya. Jangan tulis kodenya dulu.

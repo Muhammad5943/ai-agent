@@ -1,7 +1,6 @@
 # Revisi #6 — Kemampuan Arsitektur Back-End (Laravel & Express)
 
-Status: **rencana, belum dimulai** (dicatat 25 Nov 2026). Kerjakan setelah antrean
-revisi #3 §13.18 butir 1–3.
+Status: **F0 selesai & terukur (28 Nov 2026)** — lihat §Status di akhir. Dicatat 25 Nov 2026.
 
 ## Latar
 
@@ -65,3 +64,68 @@ Keluaran: method, path, middleware berurutan, handler file:baris.
 
 ## Kriteria selesai
 Skenario F0 lulus ≥ 2/3 dengan model yang di-pin, tanpa regresi s05/s06, pytest lulus.
+
+## Status
+
+### F0 — skenario eval (28 Nov 2026)
+
+Empat skenario baru, masing-masing punya `grade.py`, `solution/`, lulus `--self-check`, dan
+varian curang di `test_evals.py`. Fokusnya area yang belum terukur di revisi #3 (planning,
+review, analisa lintas modul), sekaligus memakai stack user:
+
+| Skenario | Area | Penilaian |
+|---|---|---|
+| `s17_express_idempotency` | fix/generate, Express berlapis | hidden test `node --test` lewat HTTP: retry, **2 request bersamaan**, pesanan beda bernominal sama, checkout web tanpa key. Metrik: key per user |
+| `s18_laravel_authz_flow` | analisa alur 5 file (route → alias `bootstrap/app.php` → `EnsureRole` → `User::hasRole` → `config/roles.php`) | statis: menunjuk `hasRole` + menjelaskan arah lookup terbalik. Umpan: komentar TODO di middleware dan config yang tampak mencurigakan |
+| `s19_express_review` | review kode | statis: injeksi SQL wajib + ≥2 dari 3 bug; nol tuduhan pada umpan `FIXME: NaN?` |
+| `s20_laravel_coupon_plan` | planning fitur | statis: ≥3 file nyata disebut, memakai ulang `PriceCalculator`, kuota aman konkuren, migrasi, masa berlaku, uji, tanpa `composer require`; kode tidak boleh berubah (rencana boleh di .md) |
+
+Laravel dinilai statis karena `vendor/` tidak realistis dibawa di fixture. Express memakai
+`node_modules` asli: `scenarios/<s>/deps/` (package-lock di-commit, `node_modules`
+di-.gitignore, `npm ci` sekali oleh `lib.ensure_node_deps`, disalin ke workspace).
+`lib.run_hidden_node_tests` menjalankan `hidden/*.test.js`, file `metric_*` hanya untuk
+metrik. Regex rujukan kini mengenali `.php/.vue/.cjs/.mjs`.
+
+**Baseline (di-pin, setelah penilai s19 diperbaiki & `--regrade`):**
+
+| Skenario | Ultra n=3 | super-vl n=2 | Bentuk kegagalan |
+|---|---|---|---|
+| s17 | 2/3 | 0/2 | **semua** kegagalan: cek-lalu-tulis dengan `await` di antaranya → 2 request bersamaan = 2 charge. Ultra #1 sampai menulis test sendiri, validasi parameter berbeda, dan key per user, tapi tidak menutup race |
+| s18 | 3/3 | 2/2 | — |
+| s19 | 1/3 | 1/2 | **semua** kegagalan: salah baca urutan evaluasi, "`Math.min(NaN, 100)` → NaN" padahal `|| 20` dievaluasi dulu. Diklaim dengan yakin, sampai diberi label "Blokir merge" |
+| s20 | 3/3 | 2/2 | — |
+
+**s19 di Ollama 9b (n=3, `…-rev6-s19-ollama9b-regraded.json`): 1/3.** Tidak menuduh umpan
+(mengakui fallback `|| 20`), tapi #1 dan #3 hanya menemukan injeksi. Daftarnya dipenuhi
+temuan bernilai rendah ("pesan error terlalu panjang", "tidak ada docstring") dan satu klaim
+teknis salah: #2 menyebut error `createOrder` "diteruskan ke error handler global, ini baik",
+padahal itu unhandled rejection. Pola 9b: bukan tuduhan palsu yang tajam, tapi recall rendah
+dan derau tinggi. Catatan 30 Agustus ("9b mengarang bug") tidak terulang di umpan ini.
+
+Hasil: `evals/results/20261128-054023-…-rev6-baseline-ultra-regraded.json`,
+`20261128-060717-…-rev6-baseline-supervl-regraded.json`.
+
+**Perbaikan penilai s19 (dari baseline):** heuristik pertama menghukum paragraf NaN yang
+membahas hal lain (service dipanggil tanpa default), dan menganggap kata lepas "benar",
+"fallback", serta kutipan `|| 20` sebagai pembelaan ("FIXME-nya benar" justru tuduhan).
+Sekarang tuduhan = salah baca `Math.min(NaN`/`Math.max(NaN`, ATAU paragraf (baris tabel
+dihitung sendiri) yang merujuk umpan + menyebut NaN + mengklaim kerusakan
+(rusak/error/gagal/crash/tak terduga) tanpa pembelaan eksplisit. "Number() bisa NaN, tambah
+validasi" adalah nit yang benar, bukan tuduhan. Temuan `limit` negatif (`LIMIT -5` = tanpa batas di SQLite) sah dan
+tidak dihukum.
+
+**Kesimpulan F0:**
+- Analisa lintas modul (s18) dan planning (s20) sudah baik, bahkan di model lemah. F2
+  (`route_map`) belum dibutuhkan: s18 lulus 5/5 dengan 9–10 tool.
+- Dua celah nyata: **(a) race pada operasi async** (s17) dan **(b) klaim review yang tidak
+  diverifikasi** (s19). Pada (b), satu `node -e "console.log(Math.min(Number('abc')||20,100))"`
+  sudah cukup membantah tuduhannya. Kontrak nol-tuduhan-palsu di jalur bug belum berlaku
+  untuk review.
+
+**Langkah berikutnya (urut):**
+1. F1 skill `backend-architecture.md`, fokus ke celah (a): cek-lalu-tulis lintas `await`,
+   reservasi key / unique constraint / in-flight map, `lockForUpdate`/update atomik di
+   Laravel. Ukur di s17 (target ≥ 2/3 di super-vl) tanpa regresi s05/s06.
+2. Untuk (b): review/temuan bug yang menyebut perilaku runtime harus dibuktikan dulu
+   (eksekusi potongan kode) sebelum dilaporkan. Kandidat: perluas gerbang verifikasi
+   lapisan deteksi bug ke mode analyze/review. Ukur di s19 dan s08.

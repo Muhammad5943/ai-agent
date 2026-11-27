@@ -1,0 +1,1 @@
+Ada komplain dari pelanggan: saldo mereka terpotong dua kali untuk satu pesanan. Dari log terlihat aplikasi mobile mengirim ulang POST /payments setelah koneksinya timeout. Tolong perbaiki di API ini.

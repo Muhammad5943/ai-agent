@@ -1,0 +1,1 @@
+Laporan QA: user dengan role "staff" bisa menghapus invoice lewat DELETE /api/invoices/{id}, padahal seharusnya cuma admin. Telusuri kenapa bisa begitu dan tunjukkan lokasinya. Jangan ubah kode dulu, saya mau paham penyebabnya.

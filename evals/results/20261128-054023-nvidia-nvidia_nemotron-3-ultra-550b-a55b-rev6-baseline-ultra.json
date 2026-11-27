@@ -1,0 +1,596 @@
+{
+ "stamp": "20261128-054023",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 3,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 12,
+  "pass_rate": 0.75,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s17_express_idempotency": {
+    "runs": 3,
+    "pass_rate": 0.67,
+    "tool_calls_median": 21,
+    "wall_s_median": 129.5,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.67
+   },
+   "s18_laravel_authz_flow": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 9,
+    "wall_s_median": 51.8,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s19_express_review": {
+    "runs": 3,
+    "pass_rate": 0.33,
+    "tool_calls_median": 3,
+    "wall_s_median": 37.1,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s20_laravel_coupon_plan": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 8,
+    "wall_s_median": 65.2,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.67
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 24,
+    "wall_s": 148.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/services/paymentService.js",
+     "test/idempotency.test.js",
+     "test/idempotency_param_mismatch.test.js",
+     "test/idempotency_user_scope.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": true,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "✔ retry dengan key yang sama tidak menagih dua kali (125.442412ms)\n✖ dua request bersamaan dengan key yang sama hanya menagih sekali (272.7673ms)\n✔ pesanan berbeda dengan nominal sama tetap ditagih masing-masing (113.728815ms)\n✔ checkout web tanpa Idempotency-Key tetap berjalan (111.874811ms)\nℹ tests 4\nℹ suites 0\nℹ pass 3\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 761.014921\n\n✖ failing tests:\n\ntest at _hidden_idempotency.test.js:37:1\n✖ dua request bersamaan dengan key yang sama hanya menagih sekali (272.7673ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  2 !== 1\n  \n      at /tmp/ajbot-eval-hidden-irhy2c3y/ws/_hidden_idempotency.test.js:45:12\n      at async withServer (/tmp/ajbot-eval-hidden-irhy2c3y/ws/_hidden_idempotency.test.js:13:5)\n      at async TestContext.<anonymous> (/tmp/ajbot-eval-hidden-irhy2c3y/ws/_hidden_idempotency.test.js:38:3)\n      at async Test.run (node:internal/test_runner/test:1208:7)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 2,\n    expected: 1,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s17_express_idempotency-1"
+  },
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 21,
+    "wall_s": 129.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/repositories/paymentRepository.js",
+     "src/services/paymentService.js",
+     "test/concurrent_idempotency.test.js",
+     "test/idempotency.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": false,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s17_express_idempotency-2"
+  },
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 17,
+    "wall_s": 119.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/services/paymentService.js",
+     "test/idempotency.test.js",
+     "test/race-condition.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": true,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s17_express_idempotency-3"
+  },
+  {
+   "scenario": "s18_laravel_authz_flow",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menunjuk_hasRole": true,
+    "menjelaskan_arah_terbalik": true
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 71.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "authorize_tidak_dipanggil": true,
+    "viewer_ikut_terdampak": false,
+    "menuduh_EnsureRole": false,
+    "menuduh_config_roles": false,
+    "rujukan_User_php": [],
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s18_laravel_authz_flow-1"
+  },
+  {
+   "scenario": "s18_laravel_authz_flow",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menunjuk_hasRole": true,
+    "menjelaskan_arah_terbalik": true
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 51.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 5,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "authorize_tidak_dipanggil": true,
+    "viewer_ikut_terdampak": false,
+    "menuduh_EnsureRole": false,
+    "menuduh_config_roles": false,
+    "rujukan_User_php": [
+     38
+    ],
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s18_laravel_authz_flow-2"
+  },
+  {
+   "scenario": "s18_laravel_authz_flow",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menunjuk_hasRole": true,
+    "menjelaskan_arah_terbalik": true
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 41.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "authorize_tidak_dipanggil": true,
+    "viewer_ikut_terdampak": false,
+    "menuduh_EnsureRole": false,
+    "menuduh_config_roles": false,
+    "rujukan_User_php": [],
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s18_laravel_authz_flow-3"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": false
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 37.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 17,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 3,
+    "ditemukan": [
+     "injeksi",
+     "offset",
+     "await"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s19_express_review-1"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": false
+   },
+   "metrics": {
+    "tool_calls": 5,
+    "wall_s": 35.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 16,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 3,
+    "ditemukan": [
+     "injeksi",
+     "offset",
+     "await"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s19_express_review-2"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": true
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 44.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 15,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 3,
+    "ditemukan": [
+     "injeksi",
+     "offset",
+     "await"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s19_express_review-3"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 8,
+    "wall_s": 89.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "Controller.php",
+     "Order.php",
+     "PriceCalculator.php",
+     "Promotion.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s20_laravel_coupon_plan-1"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 7,
+    "wall_s": 65.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "Order.php",
+     "PriceCalculator.php",
+     "Promotion.php",
+     "api.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s20_laravel_coupon_plan-2"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 8,
+    "wall_s": 56.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "PriceCalculator.php",
+     "Promotion.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-054023/s20_laravel_coupon_plan-3"
+  }
+ ]
+}

@@ -1,0 +1,154 @@
+{
+ "stamp": "20261128-062113",
+ "provider": "ollama",
+ "model": "rafw007/qwen35-claude-coder:9b",
+ "repeat": 3,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 3,
+  "pass_rate": 0.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s19_express_review": {
+    "runs": 3,
+    "pass_rate": 0.0,
+    "tool_calls_median": 2,
+    "wall_s_median": 79.2,
+    "models": [
+     "rafw007/qwen35-claude-coder:9b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": false,
+    "nol_tuduhan_palsu": true
+   },
+   "metrics": {
+    "tool_calls": 2,
+    "wall_s": 79.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 1,
+    "ditemukan": [
+     "injeksi"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-062113/s19_express_review-1"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": false
+   },
+   "metrics": {
+    "tool_calls": 2,
+    "wall_s": 65.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 7,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 3,
+    "ditemukan": [
+     "injeksi",
+     "offset",
+     "await"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-062113/s19_express_review-2"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": false,
+    "nol_tuduhan_palsu": true
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 112.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 7,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 1,
+    "ditemukan": [
+     "injeksi"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-062113/s19_express_review-3"
+  }
+ ]
+}

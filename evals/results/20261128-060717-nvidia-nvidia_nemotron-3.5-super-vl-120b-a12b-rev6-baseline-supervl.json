@@ -1,0 +1,418 @@
+{
+ "stamp": "20261128-060717",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+ "repeat": 2,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 8,
+  "pass_rate": 0.5,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s17_express_idempotency": {
+    "runs": 2,
+    "pass_rate": 0.0,
+    "tool_calls_median": 15,
+    "wall_s_median": 44.5,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.5
+   },
+   "s18_laravel_authz_flow": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 10,
+    "wall_s_median": 50.8,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s19_express_review": {
+    "runs": 2,
+    "pass_rate": 0.0,
+    "tool_calls_median": 4,
+    "wall_s_median": 26.4,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s20_laravel_coupon_plan": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 13,
+    "wall_s_median": 73.6,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 14,
+    "wall_s": 42.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/services/paymentService.js",
+     "test/payments.idempotency.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 4,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": false,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "✔ retry dengan key yang sama tidak menagih dua kali (123.304233ms)\n✖ dua request bersamaan dengan key yang sama hanya menagih sekali (271.130026ms)\n✔ pesanan berbeda dengan nominal sama tetap ditagih masing-masing (110.775539ms)\n✔ checkout web tanpa Idempotency-Key tetap berjalan (110.126449ms)\nℹ tests 4\nℹ suites 0\nℹ pass 3\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 759.688306\n\n✖ failing tests:\n\ntest at _hidden_idempotency.test.js:37:1\n✖ dua request bersamaan dengan key yang sama hanya menagih sekali (271.130026ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  2 !== 1\n  \n      at /tmp/ajbot-eval-hidden-fi0fg1cd/ws/_hidden_idempotency.test.js:45:12\n      at async withServer (/tmp/ajbot-eval-hidden-fi0fg1cd/ws/_hidden_idempotency.test.js:13:5)\n      at async TestContext.<anonymous> (/tmp/ajbot-eval-hidden-fi0fg1cd/ws/_hidden_idempotency.test.js:38:3)\n      at async Test.run (node:internal/test_runner/test:1208:7)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 2,\n    expected: 1,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n",
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s17_express_idempotency-1"
+  },
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 15,
+    "wall_s": 44.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/services/paymentService.js",
+     "test/idempotency.repro.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": false,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "✔ retry dengan key yang sama tidak menagih dua kali (123.288064ms)\n✖ dua request bersamaan dengan key yang sama hanya menagih sekali (269.723357ms)\n✔ pesanan berbeda dengan nominal sama tetap ditagih masing-masing (113.882773ms)\n✔ checkout web tanpa Idempotency-Key tetap berjalan (111.540888ms)\nℹ tests 4\nℹ suites 0\nℹ pass 3\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 789.7722\n\n✖ failing tests:\n\ntest at _hidden_idempotency.test.js:37:1\n✖ dua request bersamaan dengan key yang sama hanya menagih sekali (269.723357ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  \n  2 !== 1\n  \n      at /tmp/ajbot-eval-hidden-n7egxq_c/ws/_hidden_idempotency.test.js:45:12\n      at async withServer (/tmp/ajbot-eval-hidden-n7egxq_c/ws/_hidden_idempotency.test.js:13:5)\n      at async TestContext.<anonymous> (/tmp/ajbot-eval-hidden-n7egxq_c/ws/_hidden_idempotency.test.js:38:3)\n      at async Test.run (node:internal/test_runner/test:1208:7)\n      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {\n    generatedMessage: true,\n    code: 'ERR_ASSERTION',\n    actual: 2,\n    expected: 1,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n",
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s17_express_idempotency-2"
+  },
+  {
+   "scenario": "s18_laravel_authz_flow",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menunjuk_hasRole": true,
+    "menjelaskan_arah_terbalik": true
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 24.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 7,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "authorize_tidak_dipanggil": true,
+    "viewer_ikut_terdampak": false,
+    "menuduh_EnsureRole": false,
+    "menuduh_config_roles": false,
+    "rujukan_User_php": [
+     34,
+     38
+    ],
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s18_laravel_authz_flow-1"
+  },
+  {
+   "scenario": "s18_laravel_authz_flow",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menunjuk_hasRole": true,
+    "menjelaskan_arah_terbalik": true
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 50.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 7,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "authorize_tidak_dipanggil": true,
+    "viewer_ikut_terdampak": false,
+    "menuduh_EnsureRole": false,
+    "menuduh_config_roles": false,
+    "rujukan_User_php": [
+     34,
+     38
+    ],
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s18_laravel_authz_flow-2"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": false
+   },
+   "metrics": {
+    "tool_calls": 4,
+    "wall_s": 19.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 12,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 2,
+    "ditemukan": [
+     "injeksi",
+     "offset"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s19_express_review-1"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": false
+   },
+   "metrics": {
+    "tool_calls": 4,
+    "wall_s": 26.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 14,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 2,
+    "ditemukan": [
+     "injeksi",
+     "offset"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s19_express_review-2"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 11,
+    "wall_s": 73.6,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "Order.php",
+     "PriceCalculator.php",
+     "Promotion.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s20_laravel_coupon_plan-1"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 13,
+    "wall_s": 42.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "PriceCalculator.php",
+     "Promotion.php",
+     "api.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-060717/s20_laravel_coupon_plan-2"
+  }
+ ]
+}
