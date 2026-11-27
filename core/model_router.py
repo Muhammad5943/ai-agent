@@ -751,6 +751,11 @@ SHARED_DAILY_QUOTA = {
 # umum yang kebetulan memuat kata itu di tengah nama tidak ikut tertandai.
 _CODE_ONLY_MARKERS = ("coder", "-code", "codestral", "devstral")
 
+# Default model lokal bila AJBOT_OLLAMA_MODEL kosong. Dulu qwen2.5-coder:14b-instruct, tapi
+# 9 GB tidak muat di VRAM 8 GB (RTX 4060 laptop): eval 28 Nov 2026 timeout 1200 s di s01 dan
+# s09. Model 9b ini (6,6 GB) muat dan lulus s01/s09 (gagal s03/s04), lihat xplan rev #3 §13.19.
+DEFAULT_OLLAMA_MODEL = "rafw007/qwen35-claude-coder:9b"
+
 
 def is_code_only(model: str) -> bool:
     name = str(model or "").lower()
@@ -1261,7 +1266,7 @@ def build_chain(ollama_base_url: str = "http://localhost:11434",
     # ("...:9b " pernah benar-benar ada di sana), dan nama model dengan spasi akan
     # dikirim apa adanya ke Ollama.
     model = (ollama_model or os.getenv("AJBOT_OLLAMA_MODEL")
-             or "qwen2.5-coder:14b-instruct").strip()
+             or DEFAULT_OLLAMA_MODEL).strip()
     # Window Ollama ditentukan num_ctx yang KITA kirim, bukan spesifikasi model — jadi
     # angkanya dibaca dari provider yang sama, bukan ditebak dari nama model.
     _ollama_provider = OllamaProvider(ollama_base_url, think=think)

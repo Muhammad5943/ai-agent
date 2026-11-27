@@ -1088,8 +1088,10 @@ def build_provider(provider_name: str, model_name: str | None, think: bool = Fal
                               ollama_model=model_name, on_event=on_event)
         return router, "auto"
     if provider_name == "ollama":
+        # Sama dengan tingkat `ollama` di rantai: -m, lalu AJBOT_OLLAMA_MODEL, lalu default.
+        from core.model_router import DEFAULT_OLLAMA_MODEL
         return (OllamaProvider(OLLAMA_BASE_URL, think=think),
-                model_name or "qwen2.5-coder:14b-instruct")
+                (model_name or os.getenv("AJBOT_OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip())
     if provider_name == "openrouter":
         api_key = os.getenv("OPENROUTER_API_KEY")
         if not api_key:
