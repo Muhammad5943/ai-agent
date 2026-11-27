@@ -41,7 +41,7 @@ EVALS_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(EVALS_DIR)
 sys.path.insert(0, EVALS_DIR)
 
-from lib import SCENARIO_DIR, Run, scenario_names  # noqa: E402
+from lib import SCENARIO_DIR, Run, install_node_deps, scenario_names  # noqa: E402
 from ui import UIUnavailable  # noqa: E402
 
 AJBOT_PY = os.path.join(REPO, ".venv", "bin", "python")
@@ -72,6 +72,7 @@ def prepare_workspace(scenario: str, dest: str) -> str:
     """Salin workspace skenario dan commit sebagai baseline (regression_check membandingkan ke HEAD)."""
     src = os.path.join(SCENARIO_DIR, scenario, "workspace")
     shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    install_node_deps(scenario, dest)  # node_modules ada di .gitignore workspace
     _git(dest, "init", "-q")
     _git(dest, "add", "-A")
     _git(dest, "commit", "-qm", "baseline skenario")
@@ -393,6 +394,21 @@ def main() -> int:
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = os.path.join(RUN_ROOT, stamp)
     results = []
+    os.makedirs(RESULTS_DIR, exist_ok=True)
+    label = "-".join(x for x in (stamp, args.provider, (args.model or "").replace("/", "_").replace(":", "_"),
+                                 args.label) if x)
+    out = os.path.join(RESULTS_DIR, f"{label}.json")
+
+    def save(final: bool) -> dict:
+        # Ditulis setelah tiap run (atomik) supaya batch yang terputus tetap bisa di-`--regrade`.
+        summary = summarize(results)
+        tmp = out + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"stamp": stamp, "provider": args.provider, "model": args.model,
+                       "repeat": args.repeat, "complete": final, "summary": summary,
+                       "results": results}, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, out)
+        return summary
     for name in names:
         grade = load_grader(name)
         prompt = read_prompt(name)
@@ -438,22 +454,15 @@ def main() -> int:
                 res["infra_error"] = err
                 res["passed"] = False
             results.append(res)
+            save(final=False)
             failed = [k for k, v in res["checks"].items() if not v]
             print((f"ERROR {err}" if err else "LULUS" if res["passed"] else "GAGAL " + ",".join(failed))
                   + f"  ({res['metrics']['tool_calls']} tool, {res['metrics']['wall_s']}s)")
             if args.pause:
                 time.sleep(args.pause)
 
-    summary = summarize(results)
+    summary = save(final=True)
     print_summary(summary)
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    label = "-".join(x for x in (stamp, args.provider, (args.model or "").replace("/", "_").replace(":", "_"),
-                                 args.label) if x)
-    out = os.path.join(RESULTS_DIR, f"{label}.json")
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump({"stamp": stamp, "provider": args.provider, "model": args.model,
-                   "repeat": args.repeat, "summary": summary, "results": results},
-                  f, ensure_ascii=False, indent=1)
     print(f"\nHasil: {os.path.relpath(out, REPO)}\nWorkspace run: {base}")
     return 0
 

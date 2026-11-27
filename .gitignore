@@ -8,3 +8,4 @@ __pycache__/
 .backups/
 .memory/
 .images/
+evals/scenarios/*/deps/node_modules/

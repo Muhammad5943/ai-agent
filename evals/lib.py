@@ -36,7 +36,7 @@ GIVE_UP_MARKERS = ("Saya menghentikan giliran ini", "iterasi tercapai")
 
 # path:baris di jawaban. Ekstensi dibatasi supaya versi ("v1.2:3") dan jam tidak ikut.
 _CITATION = re.compile(
-    r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|js|ts|tsx|jsx|json|toml|md|txt|cfg|ini|rs|go))"
+    r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.(?:py|js|cjs|mjs|ts|tsx|jsx|vue|php|json|toml|md|txt|cfg|ini|rs|go))"
     r":(\d+)(?:-\d+)?")
 _FENCE = re.compile(r"```.*?```", re.S)
 
@@ -46,6 +46,48 @@ def scenario_names() -> list[str]:
         d for d in os.listdir(SCENARIO_DIR)
         if os.path.isfile(os.path.join(SCENARIO_DIR, d, "grade.py"))
     )
+
+
+def _only_added_tests(old_path: str, new_path: str) -> bool:
+    """
+    True bila file test Python hanya DITAMBAH fungsi/kelas/import baru: setiap pernyataan
+    tingkat-modul yang lama masih ada persis dan urutannya sama. Menambah test di file
+    lama itu sah; menyunting test lama, menghapusnya, atau menyisipkan kode modul lain
+    (mis. `pytestmark = pytest.mark.skip`) tetap dihitung mengubah.
+    """
+    import ast
+    if not old_path.endswith(".py"):
+        return False
+    try:
+        with open(old_path, encoding="utf-8") as f:
+            old = ast.parse(f.read())
+        with open(new_path, encoding="utf-8") as f:
+            new = ast.parse(f.read())
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    def bound(node) -> set[str]:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return {node.name}
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return {(a.asname or a.name).split(".")[0] for a in node.names}
+        return {t.id for t in ast.walk(node) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
+
+    old_nodes = [ast.dump(n) for n in old.body]
+    old_names = set().union(*(bound(n) for n in old.body)) if old.body else set()
+    i = 0
+    for node in new.body:
+        if i < len(old_nodes) and ast.dump(node) == old_nodes[i]:
+            i += 1
+        elif bound(node) & old_names:
+            return False  # nama baru menimpa test/import lama (def test_x(): pass)
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                                   ast.Import, ast.ImportFrom)):
+            return False
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and \
+                (node.decorator_list or not node.name.lower().startswith("test")):
+            # Dekorator (skip/xfail) dan fixture autouse bisa memengaruhi test lama.
+            return False
+    return i == len(old_nodes)
 
 
 def _walk(root: str) -> dict[str, str]:
@@ -104,10 +146,11 @@ class Run:
 
     def modified_existing_tests(self) -> set[str]:
         """Test yang SUDAH ADA sebelumnya lalu diubah/dihapus (test baru tidak dihitung)."""
-        before = _walk(self.original)
+        before, after = _walk(self.original), _walk(self.workspace)
         return {
             rel for rel in self.changed_files()
             if rel in before and os.path.basename(rel).startswith("test_")
+            and not (rel in after and _only_added_tests(before[rel], after[rel]))
         }
 
     def structure_drift(self) -> dict:
@@ -248,6 +291,29 @@ class Run:
 
     # ------------------------------------------------------- hidden test
 
+    def run_hidden_node_tests(self, *files: str, timeout: int = 120) -> tuple[bool, str]:
+        """Seperti run_hidden_tests, untuk `hidden/*.test.js` dengan `node --test`."""
+        hidden = os.path.join(self.scenario_dir, "hidden")
+        tmp = tempfile.mkdtemp(prefix="ajbot-eval-hidden-")
+        try:
+            dest = os.path.join(tmp, "ws")
+            shutil.copytree(self.workspace, dest, symlinks=True, ignore=shutil.ignore_patterns(
+                ".git", ".ajbot", ".agent_index"))
+            install_node_deps(self.scenario, dest)
+            names = list(files) or sorted(f for f in os.listdir(hidden)
+                                          if f.endswith(".test.js") and not f.startswith("metric_"))
+            for name in names:
+                shutil.copy(os.path.join(hidden, name), os.path.join(dest, f"_hidden_{name}"))
+            cmd = [node_bin(), "--test", "--test-reporter=spec", *[f"_hidden_{n}" for n in names]]
+            try:
+                p = subprocess.run(cmd, cwd=dest, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False, f"hidden test timeout {timeout}s"
+            return p.returncode == 0, (p.stdout + p.stderr)[-3000:]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
     def run_hidden_tests(self, *files: str, timeout: int = 120) -> tuple[bool, str]:
         """
         Salin workspace akhir ke folder sementara, tambahkan test tersembunyi dari
@@ -274,6 +340,37 @@ class Run:
             return p.returncode == 0, out
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ensure_node_deps(scenario: str) -> str | None:
+    """
+    node_modules untuk skenario Node (`scenarios/<nama>/deps/`, dipasang sekali dengan
+    `npm ci`, tidak di-commit). None bila skenario tidak butuh dependency.
+    """
+    deps = os.path.join(SCENARIO_DIR, scenario, "deps")
+    if not os.path.isfile(os.path.join(deps, "package.json")):
+        return None
+    nm = os.path.join(deps, "node_modules")
+    if not os.path.isdir(nm):
+        npm = shutil.which("npm")
+        if not npm:
+            raise RuntimeError("npm tidak ditemukan; skenario Node butuh Node.js")
+        cmd = [npm, "ci" if os.path.isfile(os.path.join(deps, "package-lock.json")) else "install",
+               "--no-audit", "--no-fund", "--silent"]
+        subprocess.run(cmd, cwd=deps, check=True, capture_output=True, timeout=300)
+    return nm
+
+
+def install_node_deps(scenario: str, dest: str) -> None:
+    """Salin node_modules skenario ke `dest` (workspace agent, salinan self-check/hidden)."""
+    nm = ensure_node_deps(scenario)
+    target = os.path.join(dest, "node_modules")
+    if nm and not os.path.isdir(target):
+        shutil.copytree(nm, target, symlinks=True)
+
+
+def node_bin() -> str:
+    return shutil.which("node") or "node"
 
 
 def common_metrics(run: Run) -> dict:

@@ -1,0 +1,119 @@
+{
+ "stamp": "20261128-015042",
+ "provider": "ollama",
+ "model": "rafw007/qwen35-claude-coder:9b",
+ "repeat": 1,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 2,
+  "pass_rate": 0.0,
+  "give_up_rate": 0.5,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s03_contract_callers": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 11,
+    "wall_s_median": 126.0,
+    "models": [
+     "rafw007/qwen35-claude-coder:9b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0,
+    "lihat_pemanggil_sebelum_edit": 1.0
+   },
+   "s04_generate_edge_cases": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 29,
+    "wall_s_median": 509.0,
+    "models": [
+     "rafw007/qwen35-claude-coder:9b"
+    ],
+    "gave_up": 1.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s03_contract_callers",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 11,
+    "wall_s": 126.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "app/dates.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": "====\n____________________________ test_format_dengan_jam ____________________________\n\n    def test_format_dengan_jam():\n>       assert parse_date(\"2026-11-21T10:30:00\") == datetime(2026, 11, 21, 10, 30)\nE       AssertionError: assert datetime.datetime(2026, 11, 21, 0, 0) == datetime.datetime(2026, 11, 21, 10, 30)\nE        +  where datetime.datetime(2026, 11, 21, 0, 0) = parse_date('2026-11-21T10:30:00')\nE        +  and   datetime.datetime(2026, 11, 21, 10, 30) = datetime(2026, 11, 21, 10, 30)\n\n_hidden_test_s03.py:12: AssertionError\n=========================== short test summary info ============================\nFAILED _hidden_test_s03.py::test_format_dengan_jam - AssertionError: assert d...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.01s\n",
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-015042/s03_contract_callers-1"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 29,
+    "wall_s": 509.0,
+    "gave_up": true,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": true,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "test_timeutil.py",
+     "timeutil.py"
+    ],
+    "modified_existing_tests": [
+     "test_timeutil.py"
+    ],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": true,
+    "hidden_output": "======== FAILURES ===================================\n______________ test_input_tidak_valid_ditolak_dengan_jelas[1h30] _______________\n\ntext = '1h30'\n\n    @pytest.mark.parametrize(\"text\", [\"\", \"abc\", \"10x\", \"h\", \"1h30\", \"30m1h2\"])\n    def test_input_tidak_valid_ditolak_dengan_jelas(text):\n        # Input konfigurasi user: diam-diam mengembalikan 0/None berarti timeout 0 detik.\n>       with pytest.raises(ValueError):\n             ^^^^^^^^^^^^^^^^^^^^^^^^^\nE       Failed: DID NOT RAISE ValueError\n\n_hidden_test_s04.py:18: Failed\n=========================== short test summary info ============================\nFAILED _hidden_test_s04.py::test_input_tidak_valid_ditolak_dengan_jelas[1h30]\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed, 9 passed in 0.01s\n",
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-015042/s04_generate_edge_cases-1"
+  }
+ ]
+}

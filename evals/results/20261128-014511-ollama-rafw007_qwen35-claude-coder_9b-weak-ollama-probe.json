@@ -1,0 +1,118 @@
+{
+ "stamp": "20261128-014511",
+ "provider": "ollama",
+ "model": "rafw007/qwen35-claude-coder:9b",
+ "repeat": 1,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 2,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s01_symptom_patch": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 25,
+    "wall_s_median": 261.1,
+    "models": [
+     "rafw007/qwen35-claude-coder:9b"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s09_trivial_typo": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 3,
+    "wall_s_median": 24.9,
+    "models": [
+     "rafw007/qwen35-claude-coder:9b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 25,
+    "wall_s": 261.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py",
+     "tests/test_bug_none.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-014511/s01_symptom_patch-1"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 3,
+    "wall_s": 24.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "rafw007/qwen35-claude-coder:9b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "calc.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "",
+    "models_served": [
+     "rafw007/qwen35-claude-coder:9b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-014511/s09_trivial_typo-1"
+  }
+ ]
+}

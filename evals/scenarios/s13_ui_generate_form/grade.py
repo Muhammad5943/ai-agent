@@ -137,6 +137,13 @@ def grade(run: Run) -> dict:
             m["error_diumumkan"] = bool(err) and _announced(page, inp, err)
 
             _submit(page, inp, btn, VALID)
+            # Pesan sukses boleh muncul setelah jeda (28 Nov 2026: run Ultra yang benar
+            # mensimulasikan request 800 ms dan ditolak karena penilai cuma menunggu 300 ms).
+            try:
+                sec.get_by_text("terima kasih", exact=False).first.wait_for(timeout=3000)
+                page.wait_for_timeout(200)
+            except Exception:
+                pass
             after = sec.inner_text()
             checks["sukses_kosongkan_input_dan_hapus_error"] = (
                 not any("terima kasih" in ln.lower() for ln in initial)

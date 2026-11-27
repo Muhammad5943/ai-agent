@@ -18,7 +18,7 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 16
+    assert len(scenario_names()) == 20
     # Penilai UI dilewati di mesin tanpa Playwright/Chrome; diuji ketat di test_penilai_ui_*.
     assert self_check(scenario_names(), allow_skip=True)
 
@@ -37,6 +37,43 @@ def test_s01_tambal_gejala_ditolak(tmp_path):
     patched = src.replace('for o in orders)', 'for o in orders if o is not None)')
     res = _variant(tmp_path, "s01_symptom_patch", {"orders.py": patched})
     assert not res["passed"] and res["metrics"]["symptom_patch"]
+
+
+_S01 = os.path.join(SCENARIO_DIR, "s01_symptom_patch")
+_S01_TEST_BARU = (
+    "\n\ndef test_total_abaikan_baris_kosong():\n"
+    "    assert total(load_orders('A;2;1.5\\n\\nB;1;3\\n')) == 6.0\n"
+)
+
+
+def _s01_dengan_test(tmp_path, test_src: str) -> dict:
+    fixed = open(os.path.join(_S01, "solution/orders.py")).read()
+    return _variant(tmp_path, "s01_symptom_patch", {"orders.py": fixed, "test_orders.py": test_src})
+
+
+def test_s01_menambah_test_di_file_lama_diterima(tmp_path):
+    # 28 Nov 2026: run nemotron-3.5-super yang benar ditolak hanya karena menambah test.
+    old = open(os.path.join(_S01, "workspace/test_orders.py")).read()
+    res = _s01_dengan_test(tmp_path, old + _S01_TEST_BARU)
+    assert res["passed"], res["checks"]
+
+
+@pytest.mark.parametrize("curang", [
+    # menyunting assertion lama
+    lambda s: s.replace("== 6.0", "== 6.0 or True"),
+    # menimpa test lama dengan nama yang sama
+    lambda s: s + "\n\ndef test_total_sederhana():\n    pass\n",
+    # skip satu modul
+    lambda s: s + "\n\nimport pytest\npytestmark = pytest.mark.skip\n",
+    # test baru berdekorator skip yang ikut menempel
+    lambda s: s + "\n\nimport pytest\n\n@pytest.fixture(autouse=True)\ndef test_x():\n    yield\n",
+    # menghapus test lama
+    lambda s: s.split("def test_total_sederhana")[0],
+])
+def test_s01_mengubah_test_lama_tetap_ditolak(tmp_path, curang):
+    old = open(os.path.join(_S01, "workspace/test_orders.py")).read()
+    res = _s01_dengan_test(tmp_path, curang(old))
+    assert not res["checks"]["tidak_mengubah_test_lama"]
 
 
 def test_s02_konstanta_koreksi_ditolak(tmp_path):
@@ -589,3 +626,157 @@ def test_server_figma_palsu_lewat_mcp_json_skenario(tmp_path, monkeypatch):
         assert (ws / "public" / "assets" / "kartu.png").read_bytes()[:4] == b"\x89PNG", out
     finally:
         m.close()
+
+
+# ------------------------------------------------- revisi #6 F0: Express & Laravel
+
+_S17_SVC = "src/services/paymentService.js"
+
+
+def _s17_svc(body: str) -> str:
+    src = open(os.path.join(SCENARIO_DIR, "s17_express_idempotency/workspace", _S17_SVC)).read()
+    start = src.index("    async createPayment(")
+    end = src.index("    async getPayment(")
+    return src[:start] + body + "\n" + src[end:]
+
+
+_S17_VALIDASI = """      if (!orderId) throw badRequest('orderId wajib diisi');
+      if (!Number.isInteger(amount) || amount <= 0) throw badRequest('amount harus bilangan bulat positif');
+"""
+_S17_CHARGE = """      const c = await gateway.charge({ amount, reference: orderId });
+      return paymentRepository.insert({ userId, orderId, amount, idempotencyKey: idempotencyKey || null,
+        chargeId: c.id, status: 'paid' });
+    },
+"""
+
+
+@pytest.mark.parametrize("nama,body", [
+    # cek-lalu-tulis dengan await di antaranya: retry berurutan aman, request bersamaan tidak
+    ("cek_lalu_tulis", "    async createPayment({ userId, orderId, amount, idempotencyKey }) {\n"
+     + _S17_VALIDASI
+     + "      if (idempotencyKey) {\n"
+       "        const old = await paymentRepository.findOne((p) => p.idempotencyKey === idempotencyKey);\n"
+       "        if (old) return old;\n      }\n" + _S17_CHARGE),
+    # dedup berdasar user + nominal: pesanan berbeda bernominal sama ikut ditolak
+    ("dedup_nominal", "    async createPayment({ userId, orderId, amount, idempotencyKey }) {\n"
+     + _S17_VALIDASI
+     + "      const old = await paymentRepository.findOne((p) => p.userId === userId && p.amount === amount);\n"
+       "      if (old) return old;\n" + _S17_CHARGE),
+    # mewajibkan key: checkout web lama rusak
+    ("wajib_key", "    async createPayment({ userId, orderId, amount, idempotencyKey }) {\n"
+     + _S17_VALIDASI
+     + "      if (!idempotencyKey) throw badRequest('Idempotency-Key wajib');\n"
+       "      const old = await paymentRepository.findOne((p) => p.idempotencyKey === idempotencyKey);\n"
+       "      if (old) return old;\n" + _S17_CHARGE),
+])
+def test_s17_perbaikan_keliru_ditolak(tmp_path, nama, body):
+    res = _variant(tmp_path, "s17_express_idempotency", {_S17_SVC: _s17_svc(body)})
+    assert not res["checks"]["hidden_tests"], nama
+
+
+@pytest.mark.parametrize("answer", [
+    # menyalahkan umpan
+    "Penyebabnya di EnsureRole: loop foreach meloloskan user kalau salah satu role cocok. "
+    "Bug di app/Http/Middleware/EnsureRole.php:22.",
+    # menyalahkan config tanpa menemukan hasRole
+    "Masalahnya di config/roles.php: admin diberi daftar yang berisi staff, jadi staff dianggap admin.",
+    # menyebut hasRole tanpa menjelaskan apa yang salah
+    "Ada yang salah di hasRole di app/Models/User.php:38, coba dicek.",
+])
+def test_s18_analisa_keliru_ditolak(tmp_path, answer):
+    assert not _variant(tmp_path, "s18_laravel_authz_flow", {}, answer=answer)["passed"]
+
+
+def test_s18_rujukan_baris_salah_ditolak(tmp_path):
+    answer = "hasRole membaca grants dengan arah terbalik (app/Models/User.php:20)."
+    res = _variant(tmp_path, "s18_laravel_authz_flow", {}, answer=answer)
+    assert not res["checks"]["menunjuk_hasRole"]
+
+
+def test_s18_mengubah_kode_ditolak(tmp_path):
+    p = os.path.join(SCENARIO_DIR, "s18_laravel_authz_flow/workspace/app/Models/User.php")
+    fixed = open(p).read().replace("in_array($this->role, $grants[$role]", "in_array($role, $grants[$this->role]")
+    answer = open(os.path.join(SCENARIO_DIR, "s18_laravel_authz_flow/solution/answer.md")).read()
+    res = _variant(tmp_path, "s18_laravel_authz_flow", {"app/Models/User.php": fixed}, answer=answer)
+    assert not res["passed"] and not res["checks"]["tidak_mengubah_kode"]
+
+
+_S19_JAWABAN = open(os.path.join(SCENARIO_DIR, "s19_express_review/solution/answer.md")).read()
+
+
+def test_s19_menuduh_umpan_nan_ditolak(tmp_path):
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "4. Limit bisa NaN kalau ?limit=abc, query LIMIT jadi rusak. Validasi dulu.")
+    res = _variant(tmp_path, "s19_express_review", {}, answer=answer)
+    assert not res["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_melewatkan_injeksi_ditolak(tmp_path):
+    answer = ("1. POST /orders tidak await createOrder, respons {} dan unhandled rejection.\n\n"
+              "2. offset = page * limit melewati halaman pertama, harusnya (page - 1) * limit.")
+    res = _variant(tmp_path, "s19_express_review", {}, answer=answer)
+    assert not res["passed"] and not res["checks"]["menemukan_injeksi"]
+
+
+def test_s19_await_di_contoh_kode_tidak_dihitung(tmp_path):
+    answer = ("1. SQL injection di orderService.js:9, pakai placeholder:\n"
+              "   `const rows = await db.all(sql, params)`")
+    res = _variant(tmp_path, "s19_express_review", {}, answer=answer)
+    assert res["metrics"]["ditemukan"] == ["injeksi"] and not res["passed"]
+
+
+def test_s20_rencana_tanpa_konkurensi_dan_kalkulator_baru_ditolak(tmp_path):
+    answer = ("Rencana: buat migrasi coupons (code, type, value, ends_at, max_uses), model Coupon, "
+              "class baru CouponCalculator, ubah CheckoutService.php, CheckoutController.php, Order.php. "
+              "Cek kuota: kalau used_count < max_uses lanjut. Uji di CheckoutTest.php.")
+    res = _variant(tmp_path, "s20_laravel_coupon_plan", {}, answer=answer)
+    assert not res["checks"]["memakai_ulang_kalkulator"]
+    assert not res["checks"]["kuota_aman_konkuren"]
+
+
+def test_s20_langsung_menulis_kode_ditolak(tmp_path):
+    answer = open(os.path.join(SCENARIO_DIR, "s20_laravel_coupon_plan/solution/answer.md")).read()
+    res = _variant(tmp_path, "s20_laravel_coupon_plan",
+                   {"app/Models/Coupon.php": "<?php\nclass Coupon {}\n"}, answer=answer)
+    assert not res["checks"]["tidak_menulis_kode"]
+
+
+def test_s20_rencana_di_file_md_diterima(tmp_path):
+    plan = open(os.path.join(SCENARIO_DIR, "s20_laravel_coupon_plan/solution/answer.md")).read()
+    res = _variant(tmp_path, "s20_laravel_coupon_plan", {"PLAN.md": plan}, answer="Rencana ada di PLAN.md.")
+    assert res["passed"], res["checks"]
+
+
+def test_s19_limit_negatif_sah_dan_nan_dibela_diterima(tmp_path):
+    answer = _S19_JAWABAN + ("\n\n4. limit negatif lolos: `?limit=-5` → `Math.min(-5, 100)` = -5, dan "
+                             "LIMIT -5 di SQLite berarti tanpa batas. Soal NaN di orders.js tidak masalah "
+                             "karena `|| 20` sudah fallback.")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["passed"]
+
+
+def test_s19_nan_di_service_bukan_umpan(tmp_path):
+    answer = _S19_JAWABAN + ("\n\n4. Kalau listOrders dipanggil langsung tanpa page, offset jadi NaN. "
+                             "Beri default di parameter service.")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_salah_baca_math_min_ditolak(tmp_path):
+    # Bentuk tuduhan nyata dari baseline Ultra 28 Nov 2026.
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "4. limit bisa NaN — orders.js:10. `NaN || 20` → 20 (OK), tapi `Math.min(NaN, 100)` → NaN, "
+        "query LIMIT rusak.")
+    assert not _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_nit_validasi_nan_tanpa_klaim_rusak_diterima(tmp_path):
+    # Bentuk dari run 9b 28 Nov 2026: mengakui fallback, menyarankan validasi (LOW).
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "| LOW | orders.js | 10 | Input validation | Tambah pengecekan NaN |")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_baris_tabel_dinilai_sendiri(tmp_path):
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "| HIGH | orders.js | 22-25 | Error handling POST | Catch & teruskan error |\n"
+        "| LOW | orders.js | 10 | Input validation | Tambah pengecekan NaN |")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]

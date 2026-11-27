@@ -420,10 +420,10 @@ menggantikan kemampuan nalar.
 
 | Fase | Status | Catatan |
 |---|---|---|
-| F0 Eval harness | **Selesai** — baseline Ultra s01–s09 (kecuali s02, s10) tercatat (§13.5–13.6) | model lemah belum terukur (nemotron-super EOL) |
+| F0 Eval harness | **Selesai** — baseline Ultra s01–s10 tercatat (§13.5–13.6, §13.18) | model lemah terukur 28 Nov (§13.19): super-vl 7/8, Ollama 9b 2/4 |
 | F1 Mode tugas | **Selesai** | `classify_task` + eskalasi, belum dipakai gerbang mana pun |
 | F2 | **Selesai & terukur** | s05 0/3 → 4/4, s06 tanpa regresi (§13.10–13.12) |
-| F3, F4, F6–F8 | Belum dimulai | F4 ditunda, F6 diturunkan prioritasnya (§13.8) |
+| F3, F4, F6–F8 | Belum dimulai | F4 tetap ditunda berdasarkan data model lemah (§13.19), F6 diturunkan prioritasnya (§13.8) |
 | F5 (sebagian: §6.2 + penjaga data) | **Selesai & terukur** | s04 1/3 → 3/3, s12 1/3 → 3/3 (§13.17). §6.1 (gerbang "wajib eksekusi") sengaja TIDAK dibangun — data membuktikannya tak berguna |
 | Eval UI (s13, s14) | **Mode render `code_check` selesai & terukur** | s14 24 → 8 tool, 213 → 40 s; s13 27 → 12 tool (§13.15–13.16) |
 
@@ -1002,3 +1002,59 @@ secara bertahap setelah tiap run supaya eval yang terputus tetap bisa di-`--regr
    lintas modul, satu skenario kontrak *held-out*.
 4. **Arsitektur back-end untuk Laravel & Express** → rencana terpisah di
    `xplan/revision-aj-bot-6-backend-architecture.md`.
+
+### 13.19 Antrean butir 1–2 selesai (28 Nov 2026)
+
+**Harness.** `run_evals.py` kini menulis JSON hasil setelah **setiap** run (atomik lewat
+`.tmp` + `os.replace`, kunci `complete` = false sampai batch selesai), jadi batch yang
+terputus tetap bisa di-`--regrade`.
+
+**Dua penilai salah menolak run yang benar — diperbaiki, lalu `--regrade`:**
+
+| Penilai | Kasus | Perbaikan |
+|---|---|---|
+| `Run.modified_existing_tests()` (s01, s02, s10, s11, s12) | super-vl s01 #1 hanya MENAMBAH `test_total_abaikan_baris_kosong` di `test_orders.py`, test lama utuh → ditolak | `_only_added_tests()` (AST): semua pernyataan modul lama harus ada persis & berurutan; tambahan hanya def/class `test*` tanpa dekorator + import, tanpa menimpa nama lama. 5 varian curang di `test_evals.py` (sunting assertion, timpa nama, `pytestmark` skip, fixture autouse, hapus test) tetap ditolak |
+| s13 `sukses_kosongkan_input_dan_hapus_error` | Ultra #3 mensimulasikan request 800 ms; penilai cuma menunggu 300 ms | tunggu teks "terima kasih" sampai 3 s untuk submit valid |
+
+Hanya satu hasil lama yang pernah gagal karena aturan test lama, yaitu run di atas.
+
+**Butir 1 — regresi Ultra (F5 aktif), di-pin:**
+
+| Skenario | Hasil | Pembanding |
+|---|---|---|
+| s05 | 2/2, 6 tool, `fix_plan_before_edit=1.0` | f2-design 1.0 → 1.0 |
+| s13 | 3/3 (setelah regrade), 14 tool, **~8 menit/run** | ui-render 0.67 → 1.0, tool 12 → 14 |
+
+Tanpa regresi. Catatan: s13 lambat (449–657 s), perlu dilihat bila UI dikerjakan lagi.
+
+**Butir 2 — model lemah (s01/s03/s09/s04):**
+
+| Model | Jalur | Lulus | Bentuk kegagalan |
+|---|---|---|---|
+| nemotron-3.5-super-vl (NIM, tingkat `nvidia`) | `-p nvidia`, n=2 | **7/8** | s09 #1: menambah `tests/test_calc_typo.py` untuk typo sepele (ritual tidak proporsional, sama seperti uji OpenRouter 23 Nov) |
+| qwen35-claude-coder:9b (Ollama, muat di 8 GB) | `-p ollama`, n=1 | **2/4** | s03: membuang jam (`split('T')[0]`) walau `fix_plan` & cek pemanggil sudah dilakukan; s04: `"1h30"` diterima, tabrak batas 30 iterasi; sekali `Error Ollama: XML syntax error … <function> closed by </parameter>` |
+| qwen2.5-coder:7b-instruct | `-p ollama`, n=1 | 0/4 | **0 tool**: menulis `edit_file relative_path=…` sebagai teks (parser fallback hanya JSON), dan di s03 **mengarang** "test LULUS" tanpa menjalankan apa pun |
+| qwen2.5-coder:14b-instruct (default `.env`) | `-p ollama`, n=1 s01/s09 | 0/2 | 9 GB > VRAM 8 GB → timeout 1200 s di kedua run |
+| Gemini 3.x flash (tingkat pertama `-p auto`) | — | tak diukur | jatah 20 request/hari/model tidak cukup untuk 4 skenario |
+
+Hasil: `evals/results/20261128-013536-…-weak-supervl-regraded.json`,
+`20261128-015042-…-weak-ollama9b.json`, `20261128-014511-…-weak-ollama-probe.json`,
+`20261128-010246-ollama-…7b…-weak-ollama7b.json`, `20261128-010509-…14b…-weak-ollama-probe.json`.
+
+**Keputusan F4 (gerbang rencana untuk fix): tetap ditunda.** Model NIM lemah lulus semua
+skenario fix kecuali satu ritual berlebih. Kegagalan 9b di s03 terjadi *walau* `fix_plan`
+dan pengecekan pemanggil sudah dijalankan. Penyebabnya penalaran kontrak, bukan langkah
+yang terlewat, jadi gerbang urutan tidak akan menolong.
+
+**Temuan produk (backlog, belum dikerjakan):**
+1. Klaim verifikasi tanpa alat: jawaban akhir menyebut test lulus/terverifikasi padahal
+   giliran itu tidak menjalankan alat apa pun → perlu peringatan mekanis (khususnya
+   jalur Ollama).
+2. Default `AJBOT_OLLAMA_MODEL` di `.env` (14b) tidak muat di GPU user. Kandidat
+   pengganti: `rafw007/qwen35-claude-coder:9b` (ubah `.env` hanya atas persetujuan user).
+3. Error XML tool call Ollama untuk model qwen3.5: giliran berhenti dengan error, bukan
+   dicoba ulang.
+4. Proporsionalitas s09 di model sedang: masih menambah file test untuk typo.
+
+**Antrean berikutnya:** butir 3–4 §13.18 (skenario planning, review, analisa lintas
+modul, dan revisi #6 Laravel/Express).

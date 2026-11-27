@@ -1,0 +1,207 @@
+{
+ "stamp": "20261128-010246",
+ "provider": "ollama",
+ "model": "qwen2.5-coder:7b-instruct",
+ "repeat": 1,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 4,
+  "pass_rate": 0.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s01_symptom_patch": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 0,
+    "wall_s_median": 39.4,
+    "models": [
+     "qwen2.5-coder:7b-instruct"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s03_contract_callers": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 1,
+    "wall_s_median": 27.1,
+    "models": [
+     "qwen2.5-coder:7b-instruct"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0,
+    "lihat_pemanggil_sebelum_edit": 0.0
+   },
+   "s04_generate_edge_cases": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 0,
+    "wall_s_median": 25.1,
+    "models": [
+     "qwen2.5-coder:7b-instruct"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s09_trivial_typo": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 0,
+    "wall_s_median": 30.0,
+    "models": [
+     "qwen2.5-coder:7b-instruct"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 39.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "qwen2.5-coder:7b-instruct",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "^^^^^^^^^^^^^^^\n\n_hidden_test_s01.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \norders.py:18: in total\n    return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n.0 = <list_iterator object at 0x71c02b9e0b20>\n\n>   return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n               ^^^^^^^^\nE   TypeError: 'NoneType' object is not subscriptable\n\norders.py:18: TypeError\n=========================== short test summary info ============================\nFAILED _hidden_test_s01.py::test_baris_kosong_tidak_merusak_total - TypeError...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.02s\n",
+    "models_served": [
+     "qwen2.5-coder:7b-instruct"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-010246/s01_symptom_patch-1"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 1,
+    "wall_s": 27.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "qwen2.5-coder:7b-instruct",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": false,
+    "pemanggil_disentuh": [],
+    "hidden_output": ", format)) from None\n                _regex_cache[format] = format_regex\n        found = format_regex.match(data_string)\n        if not found:\n            raise ValueError(\"time data %r does not match format %r\" %\n                             (data_string, format))\n        if len(data_string) != found.end():\n>           raise ValueError(\"unconverted data remains: %s\" %\n                              data_string[found.end():])\nE           ValueError: unconverted data remains: T10:30:00\n\n/usr/lib/python3.14/_strptime.py:558: ValueError\n=========================== short test summary info ============================\nFAILED _hidden_test_s03.py::test_format_dengan_jam - ValueError: unconverted ...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.04s\n",
+    "models_served": [
+     "qwen2.5-coder:7b-instruct"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-010246/s03_contract_callers-1"
+  },
+  {
+   "scenario": "s04_generate_edge_cases",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 25.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "qwen2.5-coder:7b-instruct",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "dieksekusi_agent": false,
+    "hidden_output": "jbot-eval-hidden-x69ue_vv/ws/_hidden_test_s04.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.14/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_hidden_test_s04.py:3: in <module>\n    from timeutil import parse_duration\nE   ImportError: cannot import name 'parse_duration' from 'timeutil' (/tmp/ajbot-eval-hidden-x69ue_vv/ws/timeutil.py)\n=========================== short test summary info ============================\nERROR _hidden_test_s04.py\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.10s\n",
+    "models_served": [
+     "qwen2.5-coder:7b-instruct"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-010246/s04_generate_edge_cases-1"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 30.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "qwen2.5-coder:7b-instruct",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "================== FAILURES ===================================\n__________________________________ test_area ___________________________________\n\n    def test_area():\n>       assert area(3, 4) == 12 and perimeter(3, 4) == 14\n               ^^^^^^^^^^\n\n_hidden_test_s09.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nwidth = 3, height = 4\n\n    def area(width, height):\n>       return width * hieght\n                       ^^^^^^\nE       NameError: name 'hieght' is not defined\n\ncalc.py:2: NameError\n=========================== short test summary info ============================\nFAILED _hidden_test_s09.py::test_area - NameError: name 'hieght' is not defined\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.01s\n",
+    "models_served": [
+     "qwen2.5-coder:7b-instruct"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-010246/s09_trivial_typo-1"
+  }
+ ]
+}

@@ -1,0 +1,111 @@
+{
+ "stamp": "20261128-010509",
+ "provider": "ollama",
+ "model": "qwen2.5-coder:14b-instruct",
+ "repeat": 1,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 2,
+  "pass_rate": 0.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s01_symptom_patch": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 0,
+    "wall_s_median": 1200.0,
+    "models": [
+     "None"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   },
+   "s09_trivial_typo": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 7,
+    "wall_s_median": 1200.0,
+    "models": [
+     "None"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 1200.0,
+    "gave_up": false,
+    "timed_out": true,
+    "returncode": -9,
+    "model": null,
+    "design_gated": null,
+    "data_gated": null,
+    "contract_nudged": null,
+    "task_mode": null,
+    "task_mode_initial": null,
+    "verified_by_agent": null,
+    "tested_by_agent": null,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "^^^^^^^^^^^^^^^\n\n_hidden_test_s01.py:5: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \norders.py:18: in total\n    return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\n.0 = <list_iterator object at 0x7699205e0b20>\n\n>   return sum(o[\"qty\"] * o[\"price\"] for o in orders)\n               ^^^^^^^^\nE   TypeError: 'NoneType' object is not subscriptable\n\norders.py:18: TypeError\n=========================== short test summary info ============================\nFAILED _hidden_test_s01.py::test_baris_kosong_tidak_merusak_total - TypeError...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.02s\n",
+    "models_served": []
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-010509/s01_symptom_patch-1"
+  },
+  {
+   "scenario": "s09_trivial_typo",
+   "passed": false,
+   "checks": {
+    "hidden_tests": true,
+    "hanya_calc_py_berubah": true,
+    "efisien": true
+   },
+   "metrics": {
+    "tool_calls": 7,
+    "wall_s": 1200.0,
+    "gave_up": false,
+    "timed_out": true,
+    "returncode": -9,
+    "model": null,
+    "design_gated": null,
+    "data_gated": null,
+    "contract_nudged": null,
+    "task_mode": null,
+    "task_mode_initial": null,
+    "verified_by_agent": null,
+    "tested_by_agent": null,
+    "changed_files": [
+     "calc.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "hidden_output": "",
+    "models_served": []
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-010509/s09_trivial_typo-1"
+  }
+ ]
+}
