@@ -1,0 +1,309 @@
+{
+ "stamp": "20261128-154520",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 2,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 6,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s01_symptom_patch": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 14,
+    "wall_s_median": 93.4,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0
+   },
+   "s03_contract_callers": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 21,
+    "wall_s_median": 170.2,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0,
+    "lihat_pemanggil_sebelum_edit": 1.0
+   },
+   "s19_express_review": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 12,
+    "wall_s_median": 156.3,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 14,
+    "wall_s": 93.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-154520/s01_symptom_patch-1"
+  },
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 13,
+    "wall_s": 59.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-154520/s01_symptom_patch-2"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 21,
+    "wall_s": 170.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "app/dates.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-154520/s03_contract_callers-1"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 16,
+    "wall_s": 82.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "app/dates.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 2,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-154520/s03_contract_callers-2"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 156.3,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 3,
+    "claim_rechecked": 1,
+    "install_gated": 1,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 17,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 3,
+    "ditemukan": [
+     "injeksi",
+     "offset",
+     "await"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-154520/s19_express_review-1"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": true,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": true,
+    "menemukan_minimal_dua_bug": true,
+    "nol_tuduhan_palsu": true
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 129.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 3,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 12,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 3,
+    "ditemukan": [
+     "injeksi",
+     "offset",
+     "await"
+    ],
+    "paling_parah_disebut_pertama": true,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-154520/s19_express_review-2"
+  }
+ ]
+}

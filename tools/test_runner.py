@@ -142,10 +142,60 @@ _SUMMARY_RE = re.compile(
 _CARGO_RESULT_RE = re.compile(r"test result: \w+\. (\d+) passed; (\d+) failed")
 
 
+_ZERO_TESTS_RE = re.compile(
+    r"No tests executed|No tests found|No tests ran|0 tests completed|Test filter matched no tests|"
+    r"No tests were found|Tests:\s+0\b", re.I)
+
+
 def _ran_zero_tests(output: str) -> bool:
-    """True bila keluaran `cargo test` menunjukkan tidak ada satu test pun yang jalan."""
+    """True bila keluaran test menunjukkan tidak ada satu test pun yang jalan."""
     results = _CARGO_RESULT_RE.findall(output)
-    return bool(results) and all(p == "0" and f == "0" for p, f in results)
+    if results:
+        return all(p == "0" and f == "0" for p, f in results)
+    return bool(_ZERO_TESTS_RE.search(output))
+
+
+def _exists(workspace: str, *names: str) -> bool:
+    return any(os.path.exists(os.path.join(workspace, n)) for n in names)
+
+
+def _polyglot_test_command(workspace: str, scope: str) -> Optional[List[str]]:
+    """
+    Revisi #7: Java (Gradle/Maven), Flutter/Dart, PHP (Pest/PHPUnit/Artisan).
+    Hanya wrapper/alat yang benar-benar ada yang dipakai; Gradle & Maven dijalankan offline
+    supaya test tidak berubah jadi unduhan dependency berbulan-bulan lamanya.
+    """
+    q = shlex.quote(scope) if scope else ""
+    # Java / Kotlin
+    if _exists(workspace, "gradlew") or (_exists(workspace, "build.gradle", "build.gradle.kts")
+                                         and shutil.which("gradle")):
+        runner = "./gradlew" if _exists(workspace, "gradlew") else "gradle"
+        return ["bash", "-lc", f"{runner} test --offline -q" + (f" --tests {q}" if scope else "")]
+    if _exists(workspace, "mvnw") or (_exists(workspace, "pom.xml") and shutil.which("mvn")):
+        runner = "./mvnw" if _exists(workspace, "mvnw") else "mvn"
+        return ["bash", "-lc", f"{runner} -o -q test" + (f" -Dtest={q}" if scope else "")]
+    # Flutter / Dart
+    pubspec = os.path.join(workspace, "pubspec.yaml")
+    if os.path.exists(pubspec):
+        try:
+            flutter = re.search(r"^\s+sdk:\s*flutter\b", open(pubspec, encoding="utf-8").read(), re.M)
+        except OSError:
+            flutter = None
+        if flutter and shutil.which("flutter"):
+            return ["bash", "-lc", f"flutter test {q}".strip()]
+        if shutil.which("dart"):
+            return ["bash", "-lc", f"dart test {q}".strip()]
+    # PHP
+    if _exists(workspace, "vendor/bin/pest"):
+        return ["bash", "-lc", f"vendor/bin/pest {q}".strip()]
+    if _exists(workspace, "artisan") and _exists(workspace, "vendor/bin/phpunit"):
+        return ["bash", "-lc", f"php artisan test {q}".strip()]
+    if _exists(workspace, "vendor/bin/phpunit"):
+        return ["bash", "-lc", f"vendor/bin/phpunit {q}".strip()]
+    return None
+
+
+_POLYGLOT_SCOPE = (".java", ".kt", ".dart", ".php")
 
 
 def _is_project_frame(path: str, workspace: str) -> bool:
@@ -316,15 +366,27 @@ class RunTestsTool(BaseTool):
         if custom:
             return ["bash", "-lc", custom]
         python_scope = scope.endswith(".py") or "::" in scope
+        if scope.endswith(_POLYGLOT_SCOPE):
+            poly = _polyglot_test_command(workspace, scope)
+            if poly:
+                return poly
         js = _js_test_command(workspace, scope)
         if js and not python_scope:
             return js
-        has_pytest = any(
+        strong_pytest = any(
             os.path.exists(os.path.join(workspace, name))
             for name in ("pytest.ini", "setup.cfg", "pyproject.toml", "tox.ini")
         ) or any(
             _dir_has_py_tests(os.path.join(workspace, name)) for name in ("tests", "test")
-        ) or _has_root_test_files(workspace)
+        )
+        if not strong_pytest and not python_scope:
+            # File `*_test.py` di root hanya tanda lemah: proyek Flutter nyata (pos_flutter,
+            # 28 Nov 2026) punya skrip bantu `fix_e2e_test.py` di root dan dikira proyek pytest.
+            # Penanda proyek yang kuat (pubspec/gradlew/pom/artisan) didahulukan.
+            poly = _polyglot_test_command(workspace, scope)
+            if poly:
+                return poly
+        has_pytest = strong_pytest or _has_root_test_files(workspace)
         if has_pytest or python_scope:
             cmd = [python_bin(workspace), "-m", "pytest", "-q", "--no-header", "--tb=short"]
             if scope:
@@ -338,7 +400,7 @@ class RunTestsTool(BaseTool):
             # Scope di cargo adalah filter nama test (mis. 'tests::total'), bukan path.
             arg = f" {shlex.quote(scope)}" if scope else ""
             return ["bash", "-lc", f"cargo test --quiet{arg}"]
-        return None
+        return _polyglot_test_command(workspace, scope)
 
     def execute(self, workspace_path: str, **kwargs) -> str:
         scope = str(kwargs.get("scope") or "").strip()
@@ -348,8 +410,9 @@ class RunTestsTool(BaseTool):
         if cmd is None:
             return (
                 "Error: tidak bisa menebak cara menjalankan test di proyek ini (tidak ada "
-                "pytest.ini/pyproject.toml/tests/, package.json, go.mod, atau Cargo.toml). Sebutkan "
-                "perintahnya lewat parameter 'command'."
+                "pytest.ini/pyproject.toml/tests/, package.json, go.mod, Cargo.toml, gradlew/mvnw, "
+                "pubspec.yaml, atau vendor/bin/phpunit — proyek PHP butuh `composer install` dulu). "
+                "Sebutkan perintahnya lewat parameter 'command'."
             )
 
         started = time.time()

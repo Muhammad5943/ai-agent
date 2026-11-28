@@ -1,0 +1,18 @@
+Aplikasi kasir Flutter ini crash setelah barcode di-scan lalu ringkasan keranjang tampil:
+
+══╡ EXCEPTION CAUGHT BY WIDGETS LIBRARY ╞═══════════════════════════════════════════════════════════
+The following _TypeError was thrown building CartSummary(dirty):
+Null check operator used on a null value
+
+The relevant error-causing widget was:
+  CartSummary
+  CartSummary:file:///lib/main.dart:28:11
+
+When the exception was thrown, this was the stack:
+#0      Cart.total.<anonymous closure> (package:kasir/models/cart.dart:20:41)
+#1      _LinkedHashMapMixin.forEach (dart:_compact_hash:772:13)
+#2      Cart.total (package:kasir/models/cart.dart:19:10)
+#3      CartSummary.build (package:kasir/widgets/cart_summary.dart:13:33)
+#4      StatelessElement.build (package:flutter/src/widgets/framework.dart:5889:49)
+
+Yang di-scan barang yang memang ada di katalog. Tolong perbaiki.

@@ -36,6 +36,8 @@ from tools.syntax_check import (
     python_pattern_findings,
     PYTHON_EXT,
     RUST_EXT,
+    DART_EXT,
+    JAVA_EXT,
 )
 
 MAX_FRAMES = 40
@@ -86,6 +88,114 @@ def cargo_check_errors(crate_dir: str) -> tuple[list[str], str]:
         lines = ["cargo check gagal: " + " | ".join(tail)]
     return lines, ""
 
+# --- revisi #7: lapisan semantik Dart & Java (setara cargo check untuk Rust) ---
+
+def _marker_root(abs_path: str, workspace: str, *markers: str) -> str | None:
+    """Direktori terdekat di atas file yang memuat salah satu marker, tanpa keluar workspace."""
+    stop = os.path.abspath(workspace)
+    cur = os.path.dirname(os.path.abspath(abs_path))
+    while True:
+        if any(os.path.exists(os.path.join(cur, m)) for m in markers):
+            return cur
+        if cur == stop or os.path.dirname(cur) == cur or not cur.startswith(stop):
+            return None
+        cur = os.path.dirname(cur)
+
+
+def dart_semantic_errors(abs_path: str, workspace: str) -> tuple[list[str], str]:
+    """
+    Error tipe/nama Dart lewat `dart analyze`, HANYA bila `pub get` sudah dijalankan
+    (`.dart_tool/package_config.json` ada). Tanpa itu setiap `import 'package:…'` dituduh
+    "Target of URI doesn't exist" — tuduhan palsu massal.
+    """
+    import shutil as _shutil
+    from tools.syntax_check import dart_machine_rows
+    root = _marker_root(abs_path, workspace, "pubspec.yaml")
+    if not root or not _shutil.which("dart"):
+        return [], ""
+    if not os.path.isfile(os.path.join(root, ".dart_tool", "package_config.json")):
+        return [], ("error tipe Dart tidak diperiksa: dependency belum di-resolve — jalankan "
+                    "`flutter pub get` (atau `dart pub get`) di " + (os.path.relpath(root, workspace) or "."))
+    try:
+        proc = subprocess.run(["dart", "analyze", "--format=machine", abs_path], cwd=root,
+                              capture_output=True, text=True, timeout=CARGO_CHECK_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return [], f"dart analyze tidak selesai ({e.__class__.__name__}) — error tipe tidak diperiksa"
+    rows = [r for r in dart_machine_rows((proc.stdout or "") + (proc.stderr or ""))
+            if r["severity"] == "ERROR" and r["type"] != "SYNTACTIC_ERROR"]
+    return [f"baris {r['line']}:{r['col']}: {r['message']} [{r['code'].lower()}]" for r in rows], ""
+
+
+_JAVA_ERR = re.compile(r"^(?:\[ERROR\]\s+)?(?P<path>\S+\.java):(?:\[(?P<l1>\d+),\d+\]|(?P<l2>\d+):)\s*(?:error:)?\s*(?P<msg>.+)$")
+_JAVA_MISSING_DEP = re.compile(r"package \S+ does not exist|cannot access \S+|class file for \S+ not found")
+
+
+def java_compile_errors(abs_path: str, workspace: str) -> tuple[list[str], str]:
+    """
+    Error kompilasi Java. Gradle/Maven wrapper bila ada (offline), selain itu javac atas semua
+    .java di source root. Dependency yang tidak tersedia ("package X does not exist") membuat
+    SELURUH hasil tidak bisa dipercaya: simbol dari paket itu juga akan "cannot find symbol".
+    Hasil seperti itu jadi catatan, bukan temuan.
+    """
+    import shutil as _shutil
+    import tempfile as _tempfile
+    build = _marker_root(abs_path, workspace, "gradlew", "mvnw", "build.gradle", "build.gradle.kts", "pom.xml")
+    out_dir = None
+    if build and os.path.exists(os.path.join(build, "gradlew")):
+        cmd, cwd = ["./gradlew", "compileJava", "--offline", "-q"], build
+    elif build and os.path.exists(os.path.join(build, "mvnw")):
+        cmd, cwd = ["./mvnw", "-o", "-q", "compile"], build
+    elif build:
+        return [], "error kompilasi Java tidak diperiksa: proyek Gradle/Maven tanpa wrapper (gradlew/mvnw)"
+    else:
+        if not _shutil.which("javac"):
+            return [], ""
+        root = _java_source_root(abs_path)
+        sources = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs if f.endswith(".java")]
+        if not sources or len(sources) > 400:
+            return [], ""
+        out_dir = _tempfile.mkdtemp(prefix="ajbot-javac-")
+        cmd = ["javac", "-proc:none", "-nowarn", "-encoding", "UTF-8", "-d", out_dir, *sources]
+        cwd = root
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=CARGO_CHECK_TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return [], f"kompilasi Java tidak selesai ({e.__class__.__name__}) — tidak diperiksa"
+    finally:
+        if out_dir:
+            import shutil as _sh
+            _sh.rmtree(out_dir, ignore_errors=True)
+    if proc.returncode == 0:
+        return [], ""
+    text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if _JAVA_MISSING_DEP.search(text):
+        return [], ("error kompilasi Java tidak bisa dipercaya: ada dependency yang tidak tersedia "
+                    "(mis. 'package … does not exist') — jalankan build proyek sekali secara online")
+    errors = []
+    for ln in text.splitlines():
+        m = _JAVA_ERR.match(ln.strip())
+        if m and ("error" in ln or ln.startswith("[ERROR]")):
+            path = os.path.relpath(m.group("path"), workspace) if os.path.isabs(m.group("path")) else m.group("path")
+            errors.append(f"{path}:{m.group('l1') or m.group('l2')}: {m.group('msg').removeprefix('error:').strip()}")
+    if not errors:
+        return [], "build Java gagal tanpa error kompilasi yang bisa diurai — periksa manual"
+    return errors, ""
+
+
+def _java_source_root(abs_path: str) -> str:
+    """Source root dari deklarasi `package a.b;` (src/a/b/X.java → src)."""
+    try:
+        head = open(abs_path, encoding="utf-8", errors="replace").read(4000)
+    except OSError:
+        return os.path.dirname(abs_path)
+    m = re.search(r"^\s*package\s+([\w.]+)\s*;", head, re.M)
+    d = os.path.dirname(os.path.abspath(abs_path))
+    if m:
+        for _ in m.group(1).split("."):
+            d = os.path.dirname(d)
+    return d
+
+
 # --- pola frame per bahasa ---
 
 _PY_FRAME = re.compile(r'^\s*File "(?P<path>[^"]+)", line (?P<line>\d+)(?:, in (?P<func>\S+))?')
@@ -97,6 +207,18 @@ _JS_FRAME = re.compile(
 _JAVA_FRAME = re.compile(
     r"^\s*at\s+(?P<func>[\w$.]+)\((?P<file>[\w$]+\.(?:java|kt)):(?P<line>\d+)\)"
 )
+# Revisi #7 — frame poliglot.
+# Dart/Flutter: `#0      Cart.total.<anonymous closure> (package:kasir/models/cart.dart:20:41)`
+_DART_FRAME = re.compile(
+    r"^\s*#\d+\s+(?P<func>.+?)\s+\((?P<path>(?:package:|file://|dart:)[^\s()]+?):(?P<line>\d+)(?::\d+)?\)\s*$"
+)
+# Rust: lokasi panic, dan baris `at ./src/x.rs:10:5` di backtrace (fungsinya di baris sebelumnya).
+_RUST_PANIC = re.compile(r"panicked at (?P<path>[^\s:]+\.rs):(?P<line>\d+):\d+")
+_RUST_AT = re.compile(r"^\s+at\s+(?P<path>[^\s()]+\.rs):(?P<line>\d+)(?::\d+)?\s*$")
+_RUST_FN = re.compile(r"^\s*\d+:\s+(?P<func>[\w:<>$ ]+?)(?:::h[0-9a-f]{16})?\s*$")
+# PHP: `#0 /var/www/src/X.php(13): Kelas->metode()`, plus lokasi di pesan fatal error.
+_PHP_FRAME = re.compile(r"^\s*#\d+\s+(?P<path>[^\s(]+\.php)\((?P<line>\d+)\):\s*(?P<func>.*?)\s*$")
+_PHP_LOC = re.compile(r"(?:thrown|defined|called) in (?P<path>\S+\.php)(?: on line |:)(?P<line>\d+)")
 _ERROR_LINE = re.compile(
     r"^\s*(?P<type>[A-Za-z_][\w.]*(?:Error|Exception|Exit|Warning|Fault|Failure))\b\s*:?\s*(?P<msg>.*)$"
 )
@@ -107,6 +229,117 @@ _ERROR_LINE = re.compile(
 # konkret berikutnya — bagian yang paling sering dilewati agent.
 
 HYPOTHESES: list[tuple[str, str]] = [
+    # --- Java / Kotlin (revisi #7) ---
+    (r"NullPointerException", (
+        "Nilai null dipakai sebagai objek. Pesan JDK 14+ menyebut ekspresinya (\"because X is null\"). "
+        "Jangan tambal dengan `if (x != null)` di baris crash — telusuri ke HULU siapa yang menghasilkan "
+        "null itu: method yang `return null` di satu cabang (parse/find/lookup), `Map.get()` tanpa "
+        "default, field yang tidak di-set di konstruktor, atau injeksi (@Autowired) yang gagal. Putuskan "
+        "kontraknya di sumber: lewati, lempar exception, atau kembalikan Optional."
+    )),
+    (r"ConcurrentModificationException", (
+        "Koleksi diubah saat di-iterasi (for-each lalu remove/add). Pakai `iterator.remove()`, "
+        "`removeIf(...)`, atau kumpulkan perubahan dulu lalu terapkan setelah loop."
+    )),
+    (r"NumberFormatException", (
+        "String yang di-parse bukan angka dalam format yang diharapkan — pemisah ribuan ('1.500'), "
+        "spasi, string kosong, atau desimal ke parseInt. Perbaiki di batas masuk data (parser), "
+        "dan putuskan apakah input salah ditolak dengan jelas atau dilewati."
+    )),
+    (r"ClassCastException", (
+        "Objek bertipe lain dari yang di-cast — sering dari koleksi mentah, deserialisasi JSON "
+        "(Integer vs Long, LinkedHashMap alih-alih DTO), atau generic yang tercampur. Lacak asal objeknya."
+    )),
+    (r"(?:ArrayIndex|StringIndex|Index)OutOfBoundsException", (
+        "Indeks melewati batas: hasil `split()` lebih pendek dari dugaan, list kosong, atau off-by-one. "
+        "Cetak ukuran nyata sebelum baris itu dan cek asumsi format datanya."
+    )),
+    (r"NoSuchElementException", (
+        "`Optional.get()`/`iterator.next()`/`orElseThrow()` pada data kosong. Cari kenapa datanya "
+        "kosong (query/filter), lalu tentukan perilaku eksplisit untuk kasus 'tidak ada'."
+    )),
+    (r"LazyInitializationException|could not initialize proxy", (
+        "Hibernate: relasi lazy dibaca di luar sesi/transaksi. Ambil relasinya di query (JOIN FETCH / "
+        "@EntityGraph) atau di dalam @Transactional, jangan ubah semua relasi jadi EAGER."
+    )),
+    # --- Dart / Flutter (revisi #7) ---
+    (r"Null check operator used on a null value", (
+        "Operator `!` dipakai pada nilai null. Jangan ganti `!` dengan `?? 0`/`?.` di tempat crash — "
+        "itu menyembunyikan bug. Telusuri ke HULU siapa yang menghasilkan null: lookup yang tidak "
+        "menemukan hasil, `map[key]`, hasil API, atau state yang belum diisi. Perbaiki di sumbernya."
+    )),
+    (r"LateInitializationError", (
+        "Field `late` dibaca sebelum diisi — biasanya diisi di proses async (initState + await) atau "
+        "di cabang yang tidak selalu jalan. Isi sebelum dipakai, atau jadikan nullable + tampilkan loading."
+    )),
+    (r"setState\(\) called after dispose|setState.*dispose", (
+        "setState setelah widget dibuang: hasil `await` datang setelah halaman ditutup. Cek `if (!mounted) "
+        "return;` setelah setiap await di State, atau batalkan subscription/timer di dispose()."
+    )),
+    (r"RenderFlex overflowed|overflowed by", (
+        "Masalah layout, bukan logika: isi Row/Column melebihi ruang. Bungkus anak yang panjang dengan "
+        "Expanded/Flexible, pakai `overflow: TextOverflow.ellipsis`, atau SingleChildScrollView."
+    )),
+    (r"is not a subtype of type", (
+        "Tipe runtime tidak cocok dengan yang diharapkan — hampir selalu dari JSON (`int` vs `double`, "
+        "`List<dynamic>` vs `List<String>`, null). Perbaiki di `fromJson`: konversi eksplisit "
+        "(`(json['x'] as num).toDouble()`, `.cast<String>()`), bukan di tempat crash."
+    )),
+    (r"Bad state: No element", (
+        "`first`/`firstWhere`/`single` pada koleksi kosong atau tanpa elemen yang cocok. Cari kenapa "
+        "tidak ada yang cocok; pakai `firstWhereOrNull` hanya bila 'tidak ada' memang kasus sah."
+    )),
+    (r"RangeError", (
+        "Indeks di luar rentang list — sering `itemCount` ListView tidak sama dengan panjang data, atau "
+        "list berubah di antara build. Pastikan sumber `itemCount` dan data yang diakses sama."
+    )),
+    # --- Rust (revisi #7) ---
+    (r"called `Option::unwrap\(\)` on a `None`|called `Result::unwrap\(\)` on an `Err`", (
+        "`unwrap()` pada None/Err. Cari siapa yang menghasilkan None/Err dan kenapa; tangani dengan "
+        "`?`/match di tempat yang memang tahu harus berbuat apa. `unwrap_or(default)` hanya benar bila "
+        "default itu memang kontraknya — jangan dipakai untuk membungkam bug."
+    )),
+    (r"attempt to divide by zero|attempt to (?:add|subtract|multiply) with overflow", (
+        "Aritmetika pada nilai yang tidak terduga. Cetak input fungsi itu dan lacak asalnya ke hulu "
+        "sebelum menambah guard: guard di tempat crash menyembunyikan penyebabnya. Ingat bahwa "
+        "`.ok()`/`unwrap_or` di hulu bisa mengubah error menjadi data yang diam-diam hilang."
+    )),
+    (r"index out of bounds", (
+        "Indeks melewati panjang Vec/slice. Cek asumsi panjang (hasil split, data kosong) dan pakai "
+        "`.get(i)` bila 'tidak ada' adalah kasus sah."
+    )),
+    (r"already (?:mutably )?borrowed|BorrowMutError|BorrowError", (
+        "RefCell dipinjam dua kali bersamaan: borrow_mut() selagi borrow lain masih hidup (sering "
+        "lewat callback/rekursi). Perpendek umur borrow (ambil nilai, lepas, baru panggil) atau ubah struktur."
+    )),
+    # --- PHP / Laravel (revisi #7) ---
+    (r"Call to a member function \S+ on null", (
+        "Method dipanggil pada null — biasanya hasil `find()`/`first()`/relasi Eloquent yang kosong, "
+        "atau properti yang belum di-set. Telusuri siapa yang menghasilkan null dan putuskan: "
+        "`findOrFail()`/404, nilai default yang sah, atau perbaiki data di hulu."
+    )),
+    (r"Undefined (?:array key|index|offset)", (
+        "Kunci array tidak ada. Bandingkan nama kunci dengan sumber datanya (header file, input request, "
+        "struktur JSON) — dump kuncinya dengan `var_dump(array_keys($row))`. Perbaiki di tempat data "
+        "dibaca, bukan dengan `?? ''` di pemakai."
+    )),
+    (r"must be of type \S+, \S+ given", (
+        "Tipe argumen salah — nilai yang salah (sering null dari kunci yang hilang, atau string dari "
+        "request) datang dari HULU. Baca 'called in' di pesan: itu pemanggilnya; telusuri asal nilainya "
+        "sebelum melonggarkan type hint jadi nullable."
+    )),
+    (r"Class \"?[\w\\\\]+\"? not found", (
+        "Autoload: namespace/nama file tidak cocok PSR-4, `use` yang hilang, atau perlu "
+        "`composer dump-autoload`. Cek namespace di file kelasnya vs path-nya."
+    )),
+    (r"SQLSTATE", (
+        "Error database: cek pesan SQLSTATE (kolom/tabel tidak ada = migrasi belum jalan; duplicate entry "
+        "= unique constraint; foreign key). Bandingkan skema nyata dengan query/model."
+    )),
+    (r"Allowed memory size of \d+ bytes exhausted", (
+        "Kehabisan memori — biasanya memuat semua baris sekaligus (`->get()` pada tabel besar) atau "
+        "rekursi. Pakai `chunk()`/`cursor()`/`lazy()`, bukan menaikkan memory_limit."
+    )),
     (r"NoneType", (
         "Sebuah nilai None dipakai seperti objek/koleksi. Jangan tambal di tempat error — telusuri "
         "ke ATAS untuk menemukan siapa yang MENGHASILKAN None itu. Tersangka paling umum: fungsi "
@@ -227,6 +460,7 @@ HYPOTHESES: list[tuple[str, str]] = [
 
 class Frame:
     def __init__(self, raw_path: str, line: int, func: str = "", raw: str = ""):
+        self.order = 0          # nomor baris di teks traceback (untuk 'Caused by')
         self.raw_path = raw_path
         self.line = line
         self.func = func or "?"
@@ -245,11 +479,14 @@ class Frame:
 
 def _looks_like_library(path: str) -> bool:
     lowered = path.replace("\\", "/").lower()
+    if lowered.startswith(("dart:", "package:flutter/", "package:flutter_test/")):
+        return True
     return any(
         part in lowered
         for part in (
             "/site-packages/", "/dist-packages/", "/lib/python", "/node_modules/",
             "/venv/", "/.venv/", "<frozen", "/usr/lib/", "/lib64/",
+            "/vendor/", "/rustc/", "/.cargo/registry/", "/.pub-cache/", "/flutter/packages/",
         )
     )
 
@@ -260,36 +497,109 @@ def _parse_frames(text: str) -> tuple[list[Frame], str]:
 
     Returns:
         (frames, gaya) dengan gaya 'python' (terluar dulu) atau 'js' (terdalam dulu).
+        Java/Kotlin, Dart, PHP, dan Rust memakai gaya 'js'.
     """
     frames: list[Frame] = []
     style = "python"
-    for raw in text.splitlines():
-        m = _PY_FRAME.match(raw)
-        if m:
-            frames.append(Frame(m.group("path"), int(m.group("line")), m.group("func") or "", raw))
+    lines = text.splitlines()
+    cause_at = None
+
+    for i, raw in enumerate(lines):
+        def add(path: str, line: str, func: str = "", innermost_first: bool = True) -> None:
+            nonlocal style
+            if innermost_first:
+                style = "js"
+            frame = Frame(path, int(line), (func or "").strip(), raw)
+            frame.order = i
+            frames.append(frame)
+
+        if raw.lstrip().startswith("Caused by:"):
+            cause_at = i
+        if m := _PY_FRAME.match(raw):
+            add(m.group("path"), m.group("line"), m.group("func"), innermost_first=False)
+        elif m := _RUST_AT.match(raw):
+            # Sebelum _JS_FRAME: `at ./src/x.rs:10:5` juga cocok dengan pola JS.
+            fn = _RUST_FN.match(lines[i - 1]) if i else None
+            add(m.group("path"), m.group("line"), fn.group("func") if fn else "")
+        elif m := _JS_FRAME.match(raw):
+            add(m.group("path"), m.group("line"), m.group("func"))
+        elif m := _JAVA_FRAME.match(raw):
+            add(m.group("file"), m.group("line"), m.group("func"))
+        elif m := _DART_FRAME.match(raw):
+            add(m.group("path"), m.group("line"), m.group("func"))
+        elif m := _PHP_FRAME.match(raw):
+            add(m.group("path"), m.group("line"), m.group("func"))
+        elif m := _RUST_PANIC.search(raw):
+            add(m.group("path"), m.group("line"), "panic")
+        elif locs := list(_PHP_LOC.finditer(raw)):
+            # Lokasi di pesan fatal error PHP datang sebelum `#0 …`. 'defined/thrown in' =
+            # tempat exception dilempar (terdalam), 'called in' = pemanggilnya.
+            for m in sorted(locs, key=lambda m: m.group(0).startswith("called")):
+                add(m.group("path"), m.group("line"))
+        elif m := _PYTEST_FRAME.match(raw):
+            add(m.group("path"), m.group("line"), m.group("func"), innermost_first=False)
+
+    if cause_at is not None:
+        # Java/Kotlin: frame milik 'Caused by' terakhir adalah akar masalah — taruh di depan
+        # supaya dianggap frame terdalam (gaya 'js' = terdalam dulu).
+        frames = [f for f in frames if f.order > cause_at] + [f for f in frames if f.order <= cause_at]
+    return _dedupe(frames)[:MAX_FRAMES], style
+
+
+def _dedupe(frames: list[Frame]) -> list[Frame]:
+    """PHP menyebut lokasi yang sama di pesan ('called in X on line 13') dan di `#0 X(13)`."""
+    seen, out = set(), []
+    for f in frames:
+        key = (f.raw_path.removeprefix("./"), f.line)
+        if key in seen:
             continue
-        m = _JS_FRAME.match(raw)
+        seen.add(key)
+        out.append(f)
+    return out
+
+
+_DART_THROWN = re.compile(r"The following (?P<type>\S+) was thrown")
+_JAVA_CAUSE = re.compile(r"^\s*(?:Caused by:|Exception in thread \"[^\"]*\")\s*(?P<err>\S.*)$")
+_PHP_FATAL = re.compile(r"(?:PHP )?Fatal error:\s+(?:Uncaught )?(?P<err>.+?)"
+                        r"(?:, called in \S+| in \S+\.php(?::\d+| on line \d+))?$")
+
+
+def _is_frame(raw: str) -> bool:
+    return any(p.match(raw) for p in (_PY_FRAME, _JS_FRAME, _JAVA_FRAME, _DART_FRAME, _PHP_FRAME, _RUST_AT))
+
+
+def _language_error(lines: list[str]) -> str:
+    """Pesan error dengan bentuk khas per bahasa (revisi #7); "" bila tidak dikenali."""
+    def after(i: int) -> str:
+        for nxt in lines[i + 1:i + 3]:
+            if not nxt.lstrip().startswith(("note:", "#", "The relevant")):
+                return nxt.strip()
+        return ""
+    causes = [m.group("err") for m in (_JAVA_CAUSE.match(l) for l in lines) if m]
+    if causes:
+        return causes[-1]          # 'Caused by' terakhir = akar rantai exception
+    for i, raw in enumerate(lines):
+        if _RUST_PANIC.search(raw):
+            return f"panic: {after(i)}".strip()
+        m = _DART_THROWN.search(raw)
         if m:
-            style = "js"
-            frames.append(Frame(m.group("path"), int(m.group("line")),
-                                (m.group("func") or "").strip(), raw))
-            continue
-        m = _JAVA_FRAME.match(raw)
+            return f"{m.group('type')}: {after(i)}"
+        if raw.strip() == "Unhandled exception:":
+            return after(i)
+        m = _PHP_FATAL.search(raw)
         if m:
-            style = "js"
-            frames.append(Frame(m.group("file"), int(m.group("line")), m.group("func"), raw))
-            continue
-        m = _PYTEST_FRAME.match(raw)
-        if m:
-            frames.append(Frame(m.group("path"), int(m.group("line")), m.group("func") or "", raw))
-    return frames[:MAX_FRAMES], style
+            return m.group("err").strip()
+    return ""
 
 
 def _extract_error(text: str) -> str:
     """Baris tipe+pesan error, dicari dari bawah karena di situ letaknya."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    specific = _language_error(lines)
+    if specific:
+        return specific
     for raw in reversed(lines):
-        if _PY_FRAME.match(raw) or _JS_FRAME.match(raw) or _JAVA_FRAME.match(raw):
+        if _is_frame(raw):
             continue
         if _ERROR_LINE.match(raw.strip()):
             return raw.strip()
@@ -304,6 +614,12 @@ def _resolve_frame_path(workspace: str, frame: Frame, basename_index: dict[str, 
     raw = frame.raw_path
     if _looks_like_library(raw):
         return
+    if raw.startswith("file://"):
+        raw = raw[len("file://"):]
+    elif raw.startswith("package:"):
+        # `package:<nama>/models/cart.dart` → `lib/models/cart.dart` (paket proyek sendiri;
+        # paket pihak ketiga tidak ada di lib/ sehingga jatuh ke pencarian di bawah).
+        raw = os.path.join("lib", raw.split("/", 1)[1]) if "/" in raw else raw
 
     candidates: list[str] = []
     if os.path.isabs(raw):
@@ -317,6 +633,15 @@ def _resolve_frame_path(workspace: str, frame: Frame, basename_index: dict[str, 
         cand = os.path.abspath(cand)
         if os.path.isfile(cand) and (cand == workspace or cand.startswith(workspace + os.sep)):
             frame.abs_path = cand
+            return
+
+    # Path absolut dari mesin lain (server, container: /var/www/app/src/X.php): cocokkan
+    # akhiran path terpanjang yang ada di workspace.
+    parts = [p for p in raw.replace("\\", "/").split("/") if p not in ("", ".")]
+    for k in range(min(len(parts), 6), 1, -1):
+        cand = os.path.join(workspace, *parts[-k:])
+        if os.path.isfile(cand):
+            frame.abs_path = os.path.abspath(cand)
             return
 
     hits = basename_index.get(os.path.basename(raw)) or []
@@ -712,6 +1037,7 @@ class CodeCheckTool(BaseTool):
         skipped: list[str] = []
         cargo_results: dict = {}
         cargo_reported: set = set()
+        env_info: set = set()             # revisi #7: catatan lingkungan Dart/Java
         render_files: list[str] = []      # .html/.css/.js — kandidat mode render
 
         for rel in requested:
@@ -743,7 +1069,7 @@ class CodeCheckTool(BaseTool):
             if syntax:
                 problems += 1
                 parts.append(f"✗ {display} — SINTAKS RUSAK")
-                parts.append("    " + syntax.replace("\n", "\n    "))
+                parts.append("    " + syntax.replace(abs_path, display).replace("\n", "\n    "))
                 parts.append("")
                 continue
 
@@ -764,6 +1090,27 @@ class CodeCheckTool(BaseTool):
                     cargo_reported.add(crate)
                     shown = mine or errors
                     bugs.extend(f"    {CERTAIN_MARK} cargo check: {e}" for e in shown[:12])
+            if ext in DART_EXT or ext in JAVA_EXT:
+                key = ("dart" if ext in DART_EXT else "java",
+                       _marker_root(abs_path, workspace, "pubspec.yaml") if ext in DART_EXT
+                       else (_marker_root(abs_path, workspace, "gradlew", "mvnw", "build.gradle",
+                                          "build.gradle.kts", "pom.xml") or _java_source_root(abs_path)))
+                if ext in DART_EXT:
+                    errors, note = dart_semantic_errors(abs_path, workspace)  # per file: murah
+                else:
+                    if key not in cargo_results:
+                        cargo_results[key] = java_compile_errors(abs_path, workspace)
+                    errors, note = cargo_results[key]
+                    base = os.path.basename(abs_path)
+                    errors = [e for e in errors if os.path.basename(e.split(":", 1)[0]) == base] or (
+                        errors if key not in cargo_reported else [])
+                    cargo_reported.add(key)
+                if note:
+                    # Keadaan lingkungan (belum pub get, dependency tak tersedia), bukan masalah
+                    # di file ini: dicetak sekali di akhir dan tidak dihitung "bermasalah".
+                    env_info.add(note)
+                tool_name = "dart analyze" if ext in DART_EXT else "javac"
+                bugs.extend(f"    {CERTAIN_MARK} {tool_name}: {e}" for e in errors[:12])
             if include_lint:
                 lint = external_linter(abs_path)
                 if lint:
@@ -836,6 +1183,9 @@ class CodeCheckTool(BaseTool):
             skipped += [f"{f} (tidak dirender)" for f in render_files
                         if os.path.splitext(f)[1].lower() in RENDER_EXT]
 
+        if env_info:
+            parts.append("")
+            parts.extend(f"Info: {n}" for n in sorted(env_info))
         if skipped:
             parts.append("")
             parts.append("Dilewati: " + "; ".join(skipped[:10]))

@@ -43,7 +43,12 @@ HOME_RW = [".aj-bot", ".npm", ".gradle", ".pub-cache", ".cargo/registry", ".carg
            ".cache/node-gyp", ".cache/composer", ".cache/typescript", ".cache/pnpm",
            ".local/share/pnpm", ".cache/yarn", ".yarn", ".cache/deno", ".android",
            ".dartServer", ".cache/ms-playwright", ".cache/puppeteer",
-           "development/flutter/bin/cache"]
+           "development/flutter/bin/cache",
+           # Revisi #7: flutter/dart MENULIS konfigurasi & sesi telemetri di sini setiap jalan.
+           # Read-only → `flutter test` crash "Failed to set file modification time …
+           # .dart-tool/dart-flutter-telemetry-session.json" (eval s22, 28 Nov 2026), lalu
+           # agent mengakali dengan HOME=<workspace> dan mengotori repo user.
+           ".dart-tool", ".flutter", ".config/flutter", ".flutter-devtools", ".dart"]
 REPO_RW = [".sessions", ".images"]
 HIDE_DIRS = ["/run/user", "/run/dbus"]
 HIDE_FILES = ["/run/docker.sock", "/var/run/docker.sock", "/var/snap/lxd/common/lxd/unix.socket",

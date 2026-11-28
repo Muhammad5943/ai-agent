@@ -1,0 +1,11 @@
+`php bin/invoice.php data/orders.csv` error (CSV-nya hasil export dari Excel admin):
+
+PHP Warning:  Undefined array key "email" in /var/www/kasir/src/OrderImporter.php on line 21
+PHP Fatal error:  Uncaught TypeError: CustomerRepository::find(): Argument #1 ($email) must be of type string, null given, called in /var/www/kasir/src/InvoiceService.php on line 13 and defined in /var/www/kasir/src/CustomerRepository.php:16
+Stack trace:
+#0 /var/www/kasir/src/InvoiceService.php(13): CustomerRepository->find()
+#1 /var/www/kasir/bin/invoice.php(15): InvoiceService->create()
+#2 {main}
+  thrown in /var/www/kasir/src/CustomerRepository.php on line 16
+
+Tolong perbaiki.

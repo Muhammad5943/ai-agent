@@ -1,0 +1,6 @@
+# nominal transaksi kas harian (Rupiah)
+15.000
+7.500
+120.000
+
+32.500

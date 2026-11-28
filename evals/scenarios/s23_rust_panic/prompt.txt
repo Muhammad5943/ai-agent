@@ -1,0 +1,10 @@
+`cargo run` di proyek ini panic:
+
+Jumlah transaksi: 0
+Total: 0
+
+thread 'main' panicked at src/report.rs:8:5:
+attempt to divide by zero
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+Padahal transaksi.txt ada isinya. Tolong perbaiki.

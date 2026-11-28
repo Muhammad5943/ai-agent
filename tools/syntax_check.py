@@ -14,9 +14,11 @@ tanpa risiko circular import.
 import ast
 import builtins
 import json
+import re
 import os
 import shutil
 import subprocess
+import tempfile
 
 PYTHON_EXT = {".py", ".pyi"}
 JSON_EXT = {".json"}
@@ -38,7 +40,19 @@ RUST_EXT = {".rs"}
 # tree-sitter (tools/js_scope_check.py). Dulu .vue dilewati diam-diam.
 VUE_EXT = {".vue"}
 
-CHECKABLE_EXT = PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT | RUST_EXT | VUE_EXT
+# Revisi #7 (debugging poliglot). Ketiganya hanya SINTAKS: tanpa dependency proyek, error
+# semantik (simbol/paket tak dikenal) akan jadi tuduhan palsu. Lapisan semantik ada di
+# code_check (dart analyze dengan package_config, javac/gradle bila proyeknya bisa dikompilasi).
+JAVA_EXT = {".java"}
+DART_EXT = {".dart"}
+PHP_EXT = {".php"}
+
+CHECKABLE_EXT = (PYTHON_EXT | JSON_EXT | YAML_EXT | NODE_EXT | TS_EXT | RUST_EXT | VUE_EXT
+                 | JAVA_EXT | DART_EXT | PHP_EXT)
+
+# Alat per ekstensi untuk checker_available (bahasa yang pemeriksanya program luar).
+_EXTERNAL = {**{e: "javac" for e in JAVA_EXT}, **{e: "dart" for e in DART_EXT},
+             **{e: "php" for e in PHP_EXT}}
 
 
 def checker_available(ext: str) -> bool:
@@ -50,6 +64,8 @@ def checker_available(ext: str) -> bool:
         return shutil.which("bun") is not None
     if ext in RUST_EXT:
         return shutil.which("rustfmt") is not None
+    if ext in _EXTERNAL:
+        return shutil.which(_EXTERNAL[ext]) is not None
     return ext in CHECKABLE_EXT
 
 
@@ -174,6 +190,85 @@ def rust_syntax_error(abs_path: str) -> str | None:
     return err[:1500]
 
 
+def _run_checker(cmd: list[str], cwd: str | None, timeout: int = 60) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+
+def java_syntax_error(abs_path: str) -> str | None:
+    """
+    Sintaks Java lewat `javac --should-stop=ifNoError=PARSE`: javac berhenti setelah parsing,
+    jadi import/simbol dari dependency yang tidak ada (Spring, Android, library Maven) TIDAK
+    dilaporkan. Tanpa opsi itu satu file Spring yang benar pun akan dituduh error.
+    """
+    if not shutil.which("javac"):
+        return None
+    with tempfile.TemporaryDirectory(prefix="ajbot-javac-") as out:
+        proc = _run_checker(["javac", "-proc:none", "-nowarn", "-Xlint:none", "-encoding", "UTF-8",
+                             "--should-stop=ifNoError=PARSE", "-d", out, abs_path],
+                            os.path.dirname(abs_path) or None)
+    if proc is None or proc.returncode == 0:
+        return None
+    err = (proc.stderr or proc.stdout or "").strip()
+    # Hanya error yang menunjuk lokasi di file ini; masalah toolchain/opsi bukan sintaks.
+    if f"{os.path.basename(abs_path)}:" not in err or "error:" not in err:
+        return None
+    return err[:1500]
+
+
+def dart_syntax_error(abs_path: str) -> str | None:
+    """
+    Sintaks Dart lewat `dart analyze --format=machine`, hanya baris bertipe SYNTACTIC_ERROR.
+    Error semantik (tipe, nama, URI paket) bergantung pada `pub get` dan ditangani terpisah.
+    """
+    if not shutil.which("dart"):
+        return None
+    proc = _run_checker(["dart", "analyze", "--format=machine", abs_path],
+                        os.path.dirname(abs_path) or None, timeout=120)
+    if proc is None:
+        return None
+    rows = [r for r in dart_machine_rows((proc.stdout or "") + (proc.stderr or ""))
+            if r["type"] == "SYNTACTIC_ERROR" and r["severity"] == "ERROR"]
+    if not rows:
+        return None
+    return "\n".join(f"baris {r['line']}:{r['col']}: {r['message']}" for r in rows[:10])
+
+
+def dart_machine_rows(output: str) -> list[dict]:
+    """Baris `SEVERITY|TYPE|CODE|path|line|col|len|message` dari `dart analyze --format=machine`."""
+    rows = []
+    for line in output.splitlines():
+        parts = line.split("|", 7)
+        if len(parts) == 8 and parts[0] in ("ERROR", "WARNING", "INFO") and parts[4].isdigit():
+            rows.append({"severity": parts[0], "type": parts[1], "code": parts[2], "path": parts[3],
+                         "line": int(parts[4]), "col": int(parts[5]) if parts[5].isdigit() else 0,
+                         "message": parts[7]})
+    return rows
+
+
+def php_syntax_error(abs_path: str) -> str | None:
+    """Sintaks PHP lewat `php -l` — murni parser, tidak memuat autoload/dependency."""
+    if not shutil.which("php"):
+        return None
+    proc = _run_checker(["php", "-d", "display_errors=stderr", "-l", abs_path],
+                        os.path.dirname(abs_path) or None, timeout=30)
+    if proc is None or proc.returncode == 0:
+        return None
+    # php mencetak pesan yang sama ke stderr ("PHP Parse error: …") dan stdout ("Parse error: …").
+    seen, keep = set(), []
+    for l in ((proc.stderr or "") + "\n" + (proc.stdout or "")).splitlines():
+        key = re.sub(r"\s+", " ", l.strip().removeprefix("PHP ").strip())
+        if "error" in key.lower() and not key.startswith("Errors parsing") and key not in seen:
+            seen.add(key)
+            keep.append(key)
+    err = "\n".join(keep)
+    if "on line" not in err:
+        return None
+    return err.strip()[:1500]
+
+
 def check_file(abs_path: str, source: str | None = None) -> str | None:
     """
     Memeriksa sintaks satu file berdasarkan ekstensinya.
@@ -193,6 +288,12 @@ def check_file(abs_path: str, source: str | None = None) -> str | None:
         return vue_syntax_error(abs_path, source)
     if ext in RUST_EXT:
         return rust_syntax_error(abs_path)
+    if ext in JAVA_EXT:
+        return java_syntax_error(abs_path)
+    if ext in DART_EXT:
+        return dart_syntax_error(abs_path)
+    if ext in PHP_EXT:
+        return php_syntax_error(abs_path)
 
     if source is None:
         try:

@@ -90,6 +90,25 @@ def _only_added_tests(old_path: str, new_path: str) -> bool:
     return i == len(old_nodes)
 
 
+def _is_test_file(rel: str) -> bool:
+    """File test per bahasa (revisi #7): pytest, Dart/Flutter, Java (JUnit), Rust tests/, PHPUnit."""
+    base = os.path.basename(rel)
+    return (base.startswith("test_") or base.endswith(("_test.dart", "Test.java", "Test.php"))
+            or (rel.replace(os.sep, "/").startswith("tests/") and base.endswith(".rs")))
+
+
+def _only_added(old_path: str, new_path: str) -> bool:
+    """Python: lewat AST (_only_added_tests). Bahasa lain: semua baris lama masih ada, berurutan."""
+    if old_path.endswith(".py"):
+        return _only_added_tests(old_path, new_path)
+    try:
+        old = open(old_path, encoding="utf-8").read().splitlines()
+        new = iter(open(new_path, encoding="utf-8").read().splitlines())
+    except (OSError, UnicodeDecodeError):
+        return False
+    return all(any(line == n for n in new) for line in old)
+
+
 def _walk(root: str) -> dict[str, str]:
     """rel_path -> abs_path untuk semua file kode user di bawah root."""
     out = {}
@@ -149,8 +168,8 @@ class Run:
         before, after = _walk(self.original), _walk(self.workspace)
         return {
             rel for rel in self.changed_files()
-            if rel in before and os.path.basename(rel).startswith("test_")
-            and not (rel in after and _only_added_tests(before[rel], after[rel]))
+            if rel in before and _is_test_file(rel)
+            and not (rel in after and _only_added(before[rel], after[rel]))
         }
 
     def structure_drift(self) -> dict:
@@ -313,6 +332,32 @@ class Run:
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+
+    def run_hidden_cmd(self, placements: dict[str, str], script: str,
+                       timeout: int = 300) -> tuple[bool, str]:
+        """
+        Hidden test bahasa apa pun (revisi #7: Java, Flutter, Rust, PHP). Salin workspace
+        akhir ke folder sementara, taruh `hidden/<sumber>` di `<tujuan>` relatif ke salinan,
+        lalu jalankan `script` lewat bash di salinan itu. Lulus = exit 0.
+        """
+        hidden = os.path.join(self.scenario_dir, "hidden")
+        tmp = tempfile.mkdtemp(prefix="ajbot-eval-hidden-")
+        try:
+            dest = os.path.join(tmp, "ws")
+            shutil.copytree(self.workspace, dest, symlinks=True, ignore=shutil.ignore_patterns(
+                ".git", ".ajbot", ".agent_index", "target", "build", ".dart_tool", "out"))
+            for src, rel in placements.items():
+                target = os.path.join(dest, rel)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy(os.path.join(hidden, src), target)
+            try:
+                p = subprocess.run(["bash", "-c", script], cwd=dest, capture_output=True,
+                                   text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False, f"hidden test timeout {timeout}s"
+            return p.returncode == 0, (p.stdout + p.stderr)[-3000:]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def run_hidden_tests(self, *files: str, timeout: int = 120) -> tuple[bool, str]:
         """

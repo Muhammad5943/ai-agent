@@ -1,7 +1,7 @@
 ---
 name: debugging
 description: Prosedur problem solving bug — reproduksi, buktikan akar masalah, pilih perbaikan dengan trade-off, eksekusi, verifikasi
-triggers: error:, uncaught, is not a function, cannot read, is not defined, bug, error, errornya, debug, debugging, crash, traceback, stack trace, exception, gagal, failed, failing, broken, rusak, tidak jalan, ga jalan, gak jalan, nggak jalan, kenapa, why, tidak bekerja, hang, freeze, lambat sekali, salah hasil, unexpected, regression, regresi, test gagal, exit code, problem solving, troubleshoot, akar masalah, root cause, solusi, trade off, tradeoff
+triggers: error:, uncaught, panic, panicked, fatal error, is not a function, cannot read, is not defined, bug, error, errornya, debug, debugging, crash, traceback, stack trace, exception, gagal, failed, failing, broken, rusak, tidak jalan, ga jalan, gak jalan, nggak jalan, kenapa, why, tidak bekerja, hang, freeze, lambat sekali, salah hasil, unexpected, regression, regresi, test gagal, exit code, problem solving, troubleshoot, akar masalah, root cause, solusi, trade off, tradeoff
 always: false
 ---
 
@@ -55,7 +55,7 @@ menempel perbaikan mentah. Detail: skill `web-debugging`.
 Setiap hipotesis wajib menyebut **prediksi**: "kalau H1 benar, maka saya akan melihat ___".
 Hipotesis yang tidak memprediksi apa pun tidak bisa diuji, jadi buang. Minimal satu hipotesis
 harus dari lapisan di luar logika (build, versi, env, data). Urutkan menurut
-(kemungkinan × murahnya diuji). Uji dengan cara termurah: baca kode → `grep` assignment → `python3 -c "..."` → print sementara →
+(kemungkinan × murahnya diuji). Uji dengan cara termurah: baca kode → `grep` assignment → `python3 -c "..."`/`node -e`/`php -r`/`jshell`/`dart run` → print sementara →
 test penuh. Bila lokasinya belum jelas, bisection: cek nilai di batas antar modul sampai ketemu
 titik PERTAMA data mulai salah. Bila repro besar, kecilkan dengan **delta debugging**: buang
 separuh input/kode/langkah, cek apakah masih gagal, ulangi sampai tersisa bagian minimal.

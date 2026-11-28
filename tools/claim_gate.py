@@ -51,7 +51,8 @@ MAX_LISTED = 6
 # menjalankan `node -e "Math.min(NaN, 100)"` — POTONGAN yang tidak pernah ada di kode — lalu
 # melaporkan tuduhannya sebagai "terbukti". Instruksi "salin persis" tidak cukup; gerbang
 # sendiri yang harus menunjukkan baris aslinya.
-_SOURCE_EXTS = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".py", ".php", ".rb", ".go"}
+_SOURCE_EXTS = {".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".vue", ".py", ".php", ".rb", ".go",
+                ".java", ".kt", ".dart", ".rs"}
 _SKIP_DIRS = {"node_modules", "vendor", ".git", "dist", "build", "__pycache__", ".venv", "venv",
               ".next", ".nuxt", "coverage", ".ajbot"}
 _MAX_FILES = 400
@@ -174,7 +175,9 @@ def nudge(claims: list[str], sources: dict[str, list[str]] | None = None) -> str
         "Tuduhan bug yang salah lebih mahal daripada bug yang terlewat: user akan 'memperbaiki' "
         "kode yang sudah benar. Sebelum melaporkan, buktikan tiap klaim dengan "
         "`run_terminal_command` (`node -e \"console.log(...)\"` untuk JS/TS, "
-        "`python3 -c \"print(...)\"` untuk Python, `php -r` untuk PHP). Salin ekspresinya "
+        "`python3 -c \"print(...)\"` untuk Python, `php -r` untuk PHP, `jshell` atau "
+        "`java /tmp/Cek.java` untuk Java, `dart run /tmp/cek.dart` untuk Dart; Rust: test kecil "
+        "di crate salinan di /tmp). Salin ekspresinya "
         "PERSIS dari baris kode yang Anda rujuk — lengkap dengan fallback/operator di sekitarnya, "
         "bukan potongan bagiannya — dan isi dengan input konkret yang Anda tuduhkan "
         "(mis. `'abc'`, `''`, `undefined`).\n"
@@ -250,7 +253,8 @@ def stale_nudge(claims: list[str], flagged: dict[str, list[str]],
 # Jadi larangan dipindah ke sini: mekanis, tanpa biaya prompt.
 _INSTALL = re.compile(
     r"\b(?:npm|pnpm|bun)\s+(?:install|i|add|ci)\b|\byarn(?:\s+(?:install|add))?\s*(?:$|&&|;|\|)|"
-    r"\bcomposer\s+(?:install|require|update)\b|\b(?:pip3?|python3?\s+-m\s+pip)\s+install\b",
+    r"\bcomposer\s+(?:install|require|update)\b|\b(?:pip3?|python3?\s+-m\s+pip)\s+install\b|"
+    r"\b(?:flutter|dart)\s+pub\s+(?:add|upgrade)\b|\bcargo\s+(?:add|install|update)\b",
     re.I | re.M)
 _ASKS_INSTALL = re.compile(r"\b(install|instal|pasang)\w*", re.I)
 
@@ -264,7 +268,8 @@ def install_block(mode_initial: str, tool_name: str, args: dict, user_text: str)
     return (
         "[DITOLAK] Ini permintaan analisa/review: memasang dependency menulis lockfile dan "
         "folder vendor di repo user. Buktikan perilaku dengan ekspresi murni dan data tiruan "
-        "(`node -e`, `python3 -c`, `php -r`) — salin baris yang dirujuk, ganti pemanggilan DB/"
+        "(`node -e`, `python3 -c`, `php -r`, `jshell`, atau file sementara di /tmp untuk "
+        "Java/Dart) — salin baris yang dirujuk, ganti pemanggilan DB/"
         "modul luar dengan nilai tiruan. Klaim yang benar-benar butuh aplikasi utuh tulis sebagai "
         "dugaan beserta cara user membuktikannya."
     )

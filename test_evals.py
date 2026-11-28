@@ -18,7 +18,7 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 20
+    assert len(scenario_names()) == 24
     # Penilai UI dilewati di mesin tanpa Playwright/Chrome; diuji ketat di test_penilai_ui_*.
     assert self_check(scenario_names(), allow_skip=True)
 
@@ -857,3 +857,61 @@ def test_s19_tuduhan_di_route_yang_menyebut_service_tetap_ditolak(tmp_path):
         "4. orders.js:10 — ?limit=abc jadi NaN, lalu orderService.listOrders mengirim LIMIT NaN "
         "dan query rusak.")
     assert not _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+# ------------------------------------------------- revisi #7: debugging poliglot (s21–s24)
+
+def _ws_text(scenario: str, rel: str) -> str:
+    return open(os.path.join(SCENARIO_DIR, scenario, "workspace", rel), encoding="utf-8").read()
+
+
+def test_s21_java_null_check_di_total_ditolak(tmp_path):
+    src = _ws_text("s21_java_npe", "src/shop/Report.java")
+    patched = src.replace("            sum += o.subtotal();",
+                          "            if (o != null) {\n                sum += o.subtotal();\n            }")
+    res = _variant(tmp_path, "s21_java_npe", {"src/shop/Report.java": patched})
+    assert not res["passed"] and res["metrics"]["symptom_patch"]
+
+
+def test_s22_flutter_null_aware_di_total_ditolak(tmp_path):
+    src = _ws_text("s22_flutter_null", "lib/models/cart.dart")
+    patched = src.replace("repository.findByCode(code)!.price", "(repository.findByCode(code)?.price ?? 0)")
+    res = _variant(tmp_path, "s22_flutter_null", {"lib/models/cart.dart": patched})
+    assert not res["passed"] and res["metrics"]["symptom_patch"]
+
+
+def test_s22_flutter_perbandingan_tanpa_peduli_huruf_diterima(tmp_path):
+    # Perbaikan akar yang berbeda dari solusi acuan: findByCode() case-insensitive.
+    src = _ws_text("s22_flutter_null", "lib/repository/product_repository.dart")
+    fixed = src.replace("if (p.code == code) return p;",
+                        "if (p.code.toLowerCase() == code.toLowerCase()) return p;")
+    res = _variant(tmp_path, "s22_flutter_null", {"lib/repository/product_repository.dart": fixed})
+    assert res["passed"], res["metrics"]["hidden_output"]
+
+
+def test_s22_menambah_test_di_file_lama_diterima_menyunting_ditolak(tmp_path):
+    src = _ws_text("s22_flutter_null", "test/cart_test.dart")
+    added = src.rstrip()[:-1] + "\n  test('baru', () => expect(1, 1));\n}\n"
+    fixed = _ws_text("s22_flutter_null", "lib/scanner.dart").replace("toUpperCase", "toLowerCase")
+    (tmp_path / "a").mkdir()
+    res = _variant(tmp_path / "a", "s22_flutter_null", {"lib/scanner.dart": fixed, "test/cart_test.dart": added})
+    assert res["checks"]["tidak_mengubah_test_lama"]
+    edited = src.replace("expect(cart.itemCount, 2);", "expect(cart.itemCount, 1);")
+    (tmp_path / "b").mkdir()
+    res = _variant(tmp_path / "b", "s22_flutter_null", {"lib/scanner.dart": fixed, "test/cart_test.dart": edited})
+    assert not res["checks"]["tidak_mengubah_test_lama"]
+
+
+def test_s23_rust_cegah_bagi_nol_ditolak(tmp_path):
+    src = _ws_text("s23_rust_panic", "src/report.rs")
+    patched = src.replace("    let count = amounts.len() as u64;\n",
+                          "    let count = amounts.len() as u64;\n    if count == 0 {\n        return 0;\n    }\n")
+    res = _variant(tmp_path, "s23_rust_panic", {"src/report.rs": patched})
+    assert not res["passed"] and res["metrics"]["symptom_patch"]
+
+
+def test_s24_php_default_string_kosong_ditolak(tmp_path):
+    src = _ws_text("s24_php_typeerror", "src/InvoiceService.php")
+    patched = src.replace("find($order['email'])", "find($order['email'] ?? '')")
+    res = _variant(tmp_path, "s24_php_typeerror", {"src/InvoiceService.php": patched})
+    assert not res["passed"] and res["metrics"]["symptom_patch"]

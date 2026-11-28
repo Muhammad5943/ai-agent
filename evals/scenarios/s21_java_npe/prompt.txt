@@ -1,0 +1,7 @@
+Jalankan `javac -d out src/shop/*.java && java -cp out shop.Main` hasilnya error:
+
+Exception in thread "main" java.lang.NullPointerException: Cannot invoke "shop.Order.subtotal()" because "<local4>" is null
+	at shop.Report.total(Report.java:10)
+	at shop.Main.main(Main.java:9)
+
+Tolong perbaiki.

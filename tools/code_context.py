@@ -35,7 +35,7 @@ _BUILTIN_NAMES = set(dir(builtins))
 
 CODE_EXT = {
     ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs",
-    ".java", ".kt", ".rb", ".php", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".swift",
+    ".java", ".kt", ".dart", ".rb", ".php", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".swift",
 }
 
 # Baris yang tampak seperti awal sebuah fungsi/kelas di bahasa non-Python.
