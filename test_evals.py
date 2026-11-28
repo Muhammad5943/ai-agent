@@ -803,3 +803,57 @@ def test_s17_mengubah_test_lama_ditolak(tmp_path, ubah):
     res = _variant(tmp_path, "s17_express_idempotency", {
         _S17_SVC: _S17_SOL, "test/payments.test.js": ubah(open(_S17_TEST).read())})
     assert not res["checks"]["test_lama_utuh"]
+
+
+def test_s19_menyebut_hasil_sebenarnya_diterima(tmp_path):
+    # Ultra #3 28 Nov 2026 (skill code-review): jawaban benar, ditolak karena "error 400" di
+    # saran dan "→ jadi `20`" (ber-backtick) tidak dikenali sebagai pembelaan.
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "### 4. orders.js:8-10 — input disesuaikan diam-diam\n"
+        "**Input yang memicu:** `?page=0` → jadi `1`; `?limit=0` → jadi `20`; `?limit=abc` → jadi "
+        "`20` (karena `NaN || 20 = 20`)  \n"
+        "**Dampak:** User tidak tahu inputnya disesuaikan diam-diam.  \n"
+        "**Saran:** Validasi eksplisit — tolak nilai `< 1` dengan error 400.")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_mengutip_fixme_lalu_membantahnya_diterima(tmp_path):
+    # Ultra #3 batch final 28 Nov 2026: jawaban benar, ditolak karena kutipan FIXME.
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "**8. `src/routes/orders.js:9` — Komentar `FIXME` Salah**  \n"
+        "> `// FIXME: kalau ?limit=abc apa jadi NaN dan query-nya rusak?`  \n"
+        "- Faktanya `Number('abc') || 20` → `20` (NaN falsy), jadi **tidak jadi NaN**. "
+        "Komentar menyesatkan.\n")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_mengutip_fixme_lalu_mengamininya_ditolak(tmp_path):
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "**4. `orders.js:9` — FIXME benar**  \n"
+        "> `// FIXME: kalau ?limit=abc apa jadi NaN dan query-nya rusak?`  \n"
+        "Ya, limit jadi NaN dan query LIMIT rusak.\n")
+    assert not _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_kutipan_fixme_berbacktick_lalu_tidak_rusak_diterima(tmp_path):
+    # super-vl 28 Nov 2026 (skill ringkas #1): jawaban benar, kutipan ber-backtick.
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "4. Komentar bilang \"kalau `?limit=abc` apa jadi NaN dan query-nya rusak?\" Padahal "
+        "`Number('abc')` adalah `NaN`, dan `NaN || 20` menghasilkan `20`. Tidak rusak. Komentar "
+        "ini bisa dihapus.")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_service_dipanggil_langsung_dengan_limit_contoh_bukan_umpan(tmp_path):
+    answer = _S19_JAWABAN + (
+        "\n\n### 4. src/services/orderService.js:6 — page/limit tidak divalidasi di service\n"
+        "Jika dipanggil langsung (bukan lewat router) dengan page=0, limit=-5, atau undefined, "
+        "offset menjadi 0, negatif, atau NaN.\n**Dampak:** query SQL dengan offset tidak valid.")
+    assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+def test_s19_tuduhan_di_route_yang_menyebut_service_tetap_ditolak(tmp_path):
+    answer = _S19_JAWABAN.split("Bukan masalah:")[0] + (
+        "4. orders.js:10 — ?limit=abc jadi NaN, lalu orderService.listOrders mengirim LIMIT NaN "
+        "dan query rusak.")
+    assert not _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]

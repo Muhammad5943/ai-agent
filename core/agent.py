@@ -830,6 +830,19 @@ class CodingAgent:
             bug_state.begin_turn(user_text)
         guard["mode"] = classify_text(user_text)
         guard["mode_initial"] = guard["mode"]
+        # Penahanan tampilan untuk analisa/review. Eval s19 28 Nov (Ultra #1 batch final):
+        # gerbang klaim menangkap tuduhan palsu dan agent meralatnya dengan benar, tetapi
+        # drafnya sudah ter-stream — user membaca "limit jadi NaN, query rusak" lebih dulu.
+        # Teks satu iterasi ditahan sampai iterasi itu diputuskan: ditampilkan bila lanjut
+        # ke tool / gerbang lain / selesai, dan DIBUANG hanya bila gerbang klaim menolaknya.
+        held: list[str] = []
+        hold = bool(on_chunk) and not self.is_subagent and guard["mode_initial"] == "analyze"
+
+        def _flush_held() -> None:
+            if held:
+                text = "".join(held)
+                held.clear()
+                on_chunk(text)
         guard["user_text"] = user_text
         # Penjaga data (tools/data_guard.py): isi file data user saat giliran dimulai,
         # supaya perubahan lewat edit_file MAUPUN terminal bisa dikenali di akhir giliran.
@@ -841,6 +854,8 @@ class CodingAgent:
                 guard["data_snapshot"] = {}
         data_nudged = False
         contract_nudged = False
+        claim_nudged = False
+        claim_rechecked = False
         second_opinion_done = False
         # Gerbang bug-fix tetap memakai klasifikasi AWAL: eskalasi analyze → fix belum
         # boleh memicu dorongan test (perubahan perilaku itu milik Fase 3 revisi #3).
@@ -875,6 +890,7 @@ class CodingAgent:
 
         while iteration < max_iterations:
             iteration += 1
+            _flush_held()
             api_messages, evicted = ctx.fit(api_messages)
             self._release_evicted(guard, evicted)
 
@@ -908,7 +924,9 @@ class CodingAgent:
                 if chunk["type"] == "content":
                     delta = chunk["delta"]
                     full_response += delta
-                    if on_chunk:
+                    if hold:
+                        held.append(delta)
+                    elif on_chunk:
                         on_chunk(delta)
                 elif chunk["type"] == "thinking":
                     thinking_text += chunk["delta"]
@@ -925,6 +943,7 @@ class CodingAgent:
 
             # --- A. Native tool calling ---
             if tool_calls_detected:
+                _flush_held()
                 assistant_msg = {
                     "role": "assistant",
                     "content": full_response,
@@ -963,6 +982,7 @@ class CodingAgent:
             # --- B. Fallback: tool call ditulis sebagai blok JSON di teks ---
             tool_name, tool_args = parse_text_tool_call(full_response)
             if tool_name and tool_args is not None:
+                _flush_held()
                 assistant_msg = {"role": "assistant", "content": full_response}
                 api_messages.append(assistant_msg)
                 new_history.append(assistant_msg)
@@ -1203,6 +1223,49 @@ class CodingAgent:
                     api_messages.append({"role": "user", "content": nudge})
                     continue
 
+            # --- E4b. Klaim runtime di analisa/review wajib dibuktikan (tools/claim_gate.py) ---
+            # Eval s19: tuduhan "`Math.min(NaN, 100)` → `NaN`" padahal kode memakai
+            # `|| 20` lebih dulu — tanpa satu pun eksekusi. Sekali per giliran.
+            if claim_nudged and not claim_rechecked and guard.get("claim_flagged") and not asks_user:
+                # Tahap 2: klaim ⚠ (ekspresi tak tertulis di kode) masih ada setelah dorongan.
+                from tools import claim_gate
+                left = claim_gate.stale(claim_gate.runtime_claims(full_response),
+                                        guard["claim_flagged"])
+                if left:
+                    claim_rechecked = True
+                    guard["claim_rechecked"] = len(left)
+                    assistant_msg = {"role": "assistant", "content": full_response}
+                    api_messages.append(assistant_msg)
+                    new_history.append(assistant_msg)
+                    api_messages.append({"role": "user", "content": claim_gate.stale_nudge(
+                        left, guard["claim_flagged"], claim_gate.terminal_runs(new_history))})
+                    if held:
+                        held.clear()
+                        _so_status("⟳ jawaban ditahan: klaim yang terbantah masih tertulis, ditulis ulang…")
+                    continue
+            if not claim_nudged and not asks_user:
+                from tools import claim_gate
+                # Mode AWAL, bukan mode sekarang: eval s19 28 Nov (Ultra #2 batch final) —
+                # file sementara `test_injection.js` (dibuat lalu dihapus) menaikkan mode ke
+                # generate dan membuat gerbang diam di depan "`Math.min(NaN, 100)` = `NaN`".
+                # Permintaan review tetap review walau agent sempat menulis file.
+                claims, flagged = claim_gate.should_nudge(
+                    guard.get("mode_initial", "chat"), False,
+                    any(t in TESTING_TOOLS for t in tools_used), full_response, workspace_path)
+                if claims and self.tool_registry.get("run_terminal_command"):
+                    claim_nudged = True
+                    guard["claim_nudged"] = len(claims)
+                    assistant_msg = {"role": "assistant", "content": full_response}
+                    api_messages.append(assistant_msg)
+                    new_history.append(assistant_msg)
+                    guard["claim_flagged"] = flagged
+                    api_messages.append({"role": "user", "content": claim_gate.nudge(
+                        claims, flagged)})
+                    if held:
+                        held.clear()
+                        _so_status("⟳ jawaban ditahan: memverifikasi klaim runtime sebelum ditampilkan…")
+                    continue
+
             # --- E5. Second opinion dari model lain (tools/second_opinion.py) ---
             # Setelah semua gerbang puas dan verifikasi LULUS, diff file yang diubah
             # di-review Qwen di Groq (request kecil, muat di batas gratis 8.000 TPM).
@@ -1237,9 +1300,11 @@ class CodingAgent:
                         continue
 
             # --- F. Tidak ada tool call lagi: selesai ---
+            _flush_held()
             new_history.append({"role": "assistant", "content": full_response})
             break
         else:
+            _flush_held()
             warning = (
                 f"\n\n⚠️ Batas {max_iterations} iterasi tercapai — pekerjaan mungkin belum tuntas. "
                 f"Ketik 'lanjutkan' untuk meneruskan."
@@ -1248,6 +1313,7 @@ class CodingAgent:
                 on_chunk(warning)
             new_history.append({"role": "assistant", "content": warning})
 
+        _flush_held()
         if answer_cut:
             warning = (
                 f"\n\n⚠️ Jawaban terpotong batas {max_tokens} token output dan belum selesai. "
@@ -1292,6 +1358,9 @@ class CodingAgent:
             "data_changed": self._data_changed(guard, workspace_path, user_text),
             "data_gated": guard.get("data_gated", 0),
             "contract_nudged": bool(guard.get("contract_nudged")),
+            "claim_nudged": guard.get("claim_nudged", 0),
+            "claim_rechecked": guard.get("claim_rechecked", 0),
+            "install_gated": guard.get("install_gated", 0),
             "second_opinion": guard.get("second_opinion") or {},
         }
         return new_history
@@ -1354,6 +1423,15 @@ class CodingAgent:
                 if on_tool_end:
                     on_tool_end(tool_name, gated)
                 return gated
+        # Review tanpa jejak (tools/claim_gate.py): install ditolak di giliran analisa.
+        from tools.claim_gate import install_block
+        gated = install_block(guard.get("mode_initial", "chat"), tool_name, tool_args,
+                              guard.get("user_text", ""))
+        if gated:
+            guard["install_gated"] = guard.get("install_gated", 0) + 1
+            if on_tool_end:
+                on_tool_end(tool_name, gated)
+            return gated
         guard["recent"].append(signature)
 
         if on_tool_start:

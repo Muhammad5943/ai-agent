@@ -166,3 +166,64 @@ lalu `--compare` terhadap `20261121-220423-…-f2-design-regraded.json` (s05) da
 lalu commit F1.
 
 **Berikutnya:** langkah 2, yaitu verifikasi wajib sebelum melaporkan temuan review (s19, s08).
+
+**Regresi F1 selesai (28 Nov, siang):** Ultra s05 2/2, s06 2/2, `fix_plan_before_edit=1.0`
+(`20261128-111649-…-rev6-f1-gate-ultra-regresi2.json`). Tidak ada regresi.
+
+### Langkah 2 — review tanpa tuduhan palsu (28 Nov 2026)
+
+**Dibangun:**
+- `tools/claim_gate.py` + blok E4b `core/agent.py`. Jawaban analisa/review yang menyatakan
+  potongan kode menghasilkan nilai ANOMALI (`` `expr` → `NaN`/`undefined`/`null`/`TypeError` ``)
+  didorong sekali untuk membuktikannya. Gerbang mencari baris aslinya di workspace: bila
+  ekspresi yang diklaim tidak tertulis di kode (⚠), pesan menyodorkan `file:baris` aslinya.
+  Tahap 2: klaim ⚠ yang bertahan setelah dorongan → disodorkan output perintah agent sendiri.
+  Klaim dicocokkan tumpang-tindih (klaim berantai `a → b = c → …`).
+- Penahanan tampilan: di giliran `mode_initial == analyze`, teks per iterasi ditahan dan
+  DIBUANG hanya bila gerbang klaim menolaknya (status `⟳ jawaban ditahan…` ke stderr).
+  Selain itu perilaku stream tidak berubah (narasi sebelum tool, jawaban terpotong, mode lain).
+- Install (`npm/yarn/pnpm/bun install`, `composer install/require`, `pip install`) ditolak
+  di giliran analisa kecuali user menyebut install.
+- `skills/code-review.md` (±1,6 rb char), terpicu hanya s08 & s19 (dikunci `test_skills.py`).
+- Metrik eval: `claim_nudged`, `claim_rechecked`, `install_gated`.
+- Penilai s19: 3 false negative diperbaiki (`→ jadi \`20\``, kutipan FIXME — ber-backtick atau
+  tidak, paragraf service-only). Semua 26 jawaban s19 tersimpan dinilai ulang: setiap TUDUH
+  memuat salah-baca `Math.min(NaN`, setiap bersih tidak; putusan baseline tidak berubah.
+
+**Saringan "nilai anomali" diukur dulu** pada 31 jawaban s07/s08/s18/s19/s20: tanpa saringan
+gerbang menyala di 7/7 s18 yang sudah lulus; dengan saringan hanya di s19.
+
+**Hasil (di-pin, versi final, `…-rev6-review6-*`):**
+
+| Skenario | Baseline | Final | Catatan |
+|---|---|---|---|
+| s19 Ultra | 1/3 | **3/3** | recall 3/3 bug di semua run |
+| s19 super-vl | 1/2 | **2/3** | gagal #2: recall (offset & `await` terlewat), bukan tuduhan |
+| s07 Ultra | — | 2/2 | regresi |
+| s08 Ultra | — | 2/2 | regresi |
+| s18 Ultra | 3/3 | 2/2 | regresi |
+
+pytest: 731 passed, 3 skipped.
+
+**Pelajaran dari iterasi (urut, tiap baris = satu kegagalan nyata yang mengubah desain):**
+1. Gerbang v1 ("jalankan ekspresinya PERSIS"): Ultra menjalankan POTONGAN `Math.min(NaN, 100)`
+   lalu menyatakan tuduhannya "terbukti". → gerbang sendiri yang harus menunjukkan baris asli.
+2. v2: agent menjalankan baris asli (hasil 20) tapi jawaban akhir tetap memuat klaim lama. →
+   tahap 2 dengan output perintah agent sendiri.
+3. v3: agent meralat dengan benar, tapi drafnya sudah ter-stream ke user. → penahanan tampilan.
+4. Skill dengan larangan efek samping yang PANJANG menurunkan recall super-vl dari 3 ke 1 bug
+   di 3/3 run (Ultra tak terpengaruh). Diringkas jadi satu baris → recall pulih; larangan
+   dipindah ke penolakan mekanis (install). Teks larangan di prompt punya biaya recall
+   pada model sedang.
+5. `write_file` file uji sementara menaikkan mode ke generate → gerbang diam. → gerbang
+   memakai `mode_initial`.
+6. Satu eksekusi soal hal LAIN membuat gerbang diam ("sudah ada eksekusi"). → klaim ⚠ tetap
+   dikejar walau sudah ada eksekusi.
+7. Klaim berantai lolos karena regex tak tumpang-tindih.
+
+**Sisa / berikutnya:**
+- Recall super-vl di s19 belum stabil (offset & `await` terlewat 1/3). Bukan soal gerbang.
+- Agent masih kadang `write_file` file uji sementara lalu `rm` (Ultra #1 final). Lolos penilai
+  karena dihapus, tapi bila terputus akan tertinggal. Kandidat: tolak `write_file` di giliran
+  analisa yang memuat "jangan ubah".
+- s08 dengan model lemah dan Ollama 9b belum diukur dengan gerbang ini.

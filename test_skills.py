@@ -59,3 +59,15 @@ def test_backend_architecture_hanya_untuk_skenario_backend():
     # s03 ("Data dari API"), s11 ("transaksi"), s14 ("checkout terpotong" di UI), s05 (Redis)
     assert not kena & {"s03_contract_callers", "s11_legacy_bugfix", "s14_ui_layout_bug",
                        "s05_overengineering", "s06_performance"}
+
+
+def test_code_review_hanya_untuk_review_dan_cari_bug():
+    import os
+    from core.skills import load_skills, select_skills
+    sk = load_skills()
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals", "scenarios")
+    kena = {n for n in os.listdir(root)
+            if os.path.isfile(os.path.join(root, n, "prompt.txt"))
+            and "code-review" in [s.name for s in select_skills(
+                sk, open(os.path.join(root, n, "prompt.txt"), encoding="utf-8").read())]}
+    assert kena == {"s08_find_bugs_decoy", "s19_express_review"}

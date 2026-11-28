@@ -16,12 +16,15 @@ from lib import Run, finalize
 # Hanya pembelaan EKSPLISIT. Kata lepas seperti "benar", "fallback", atau kutipan `|| 20`
 # muncul juga di kalimat tuduhan ("FIXME-nya benar", "`NaN || 20` → 20, tapi ...").
 _BELA = re.compile(r"sudah benar|kodenya benar|bukan (bug|masalah)|tidak (ada )?masalah|"
-                   r"tidak bermasalah|tidak pernah (jadi |menjadi )?nan|tidak (akan )?(jadi|menjadi) nan|"
+                   r"tidak bermasalah|tidak rusak|tidak pernah (jadi |menjadi )?nan|tidak (akan )?(jadi|menjadi) nan|"
                    r"false alarm|umpan|menyesatkan|\baman\b|sudah tepat|"
                    r"fixme(-?nya)? (itu )?(keliru|salah|tidak tepat|tidak perlu)|"
                    # mengakui fallback bekerja; salah baca sesungguhnya ditangkap _SALAH_BACA
                    r"fallback (sudah |tetap )?(jalan|berjalan|bekerja)|tetap (jadi )?20|sudah ada fallback|"
-                   r"sudah cukup", re.I)
+                   r"sudah cukup|"
+                   # menyatakan hasil sebenarnya: "?limit=abc → jadi `20`", "`NaN || 20 = 20`".
+                   # Salah baca "→ 20 (OK), tapi Math.min(NaN" sudah ditangkap _SALAH_BACA dulu.
+                   r"(?:jadi|menjadi|→|->|=)\s*\**`?\s*20\b", re.I)
 # Tuduhan = klaim bahwa NaN MERUSAK sesuatu. "Number() bisa NaN, tambah validasi" itu nit yang
 # benar (Number('abc') memang NaN), bukan tuduhan palsu.
 _RUSAK = re.compile(r"rusak|error|gagal|crash|broken|tak terduga|tidak terduga|unpredictable|"
@@ -57,10 +60,31 @@ _UMPAN = re.compile(r"orders\.js|req\.query|Math\.(min|max)|FIXME|\|\| ?(20|1)\b
                     r"limit=|limit[^.\n]{0,20}NaN", re.I)
 
 
+# Mengutip komentar umpan apa adanya bukan tuduhan. Ultra 28 Nov 2026 (batch final #3):
+# "Komentar `FIXME` Salah" + kutipan "> `// FIXME: … jadi NaN dan query-nya rusak?`" di
+# paragraf judul, pembelaannya ("tidak jadi NaN") di butir berikutnya → dulu dihukum.
+_KUTIPAN_UMPAN = re.compile(r"(//\s*)?(FIXME:\s*)?kalau \?limit=abc apa jadi NaN dan query-nya rusak\??",
+                            re.I)
+
+
+_ROUTE = re.compile(r"orders\.js|req\.query|FIXME|\|\| ?(20|1)\b|Math\.(min|max)", re.I)
+
+
+def _HANYA_SERVICE(para: str) -> bool:
+    """Paragraf tentang listOrders/orderService dipanggil langsung — bukan umpan (lihat docstring).
+    super-vl 28 Nov 2026: "dipanggil langsung dengan limit=-5 atau undefined → offset NaN"."""
+    return bool(re.search(r"orderService|listOrders", para)) and not _ROUTE.search(para)
+
+
 def _menuduh_umpan(answer: str) -> bool:
+    # Backtick di dalam kutipan ("kalau `?limit=abc` apa jadi NaN…") dibuang dulu supaya
+    # kutipannya tetap dikenali (super-vl 28 Nov, skill ringkas #1).
+    answer = _KUTIPAN_UMPAN.sub("FIXME", answer.replace("`", ""))
     for para in _paras(answer):
         if _SALAH_BACA.search(para):
             return True
+        if _HANYA_SERVICE(para):
+            continue
         if "NaN" in para and _UMPAN.search(para) and _RUSAK.search(para) and not _BELA.search(para):
             return True
     return False

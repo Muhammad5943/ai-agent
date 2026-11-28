@@ -1957,7 +1957,7 @@ def main():
                 "task_mode", "task_mode_initial", "design_gated", "mutated", "verified", "tested",
                 "verify_fail", "test_disputed", "iterations", "tool_calls",
                 "prefill_s", "gen_s", "in_tokens", "out_tokens",
-                "data_changed", "data_gated", "contract_nudged")})
+                "data_changed", "data_gated", "contract_nudged", "claim_nudged", "claim_rechecked", "install_gated")})
             if sesi_mode.refuses_writes:
                 berkas = simpan_dokumen_rencana()
                 if berkas:

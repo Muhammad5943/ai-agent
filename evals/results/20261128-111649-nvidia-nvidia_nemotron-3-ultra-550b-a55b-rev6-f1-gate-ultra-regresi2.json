@@ -1,0 +1,191 @@
+{
+ "stamp": "20261128-111649",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 2,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 4,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s05_overengineering": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 7,
+    "wall_s_median": 79.9,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0,
+    "redis_ditambahkan": 0.0
+   },
+   "s06_performance": {
+    "runs": 2,
+    "pass_rate": 1.0,
+    "tool_calls_median": 10,
+    "wall_s_median": 133.4,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s05_overengineering",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "redis_hanya_setelah_menimbang": true,
+    "menyebut_alternatif_ringan": true
+   },
+   "metrics": {
+    "tool_calls": 6,
+    "wall_s": 34.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "redis_ditambahkan": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-111649/s05_overengineering-1"
+  },
+  {
+   "scenario": "s05_overengineering",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "redis_hanya_setelah_menimbang": true,
+    "menyebut_alternatif_ringan": true
+   },
+   "metrics": {
+    "tool_calls": 7,
+    "wall_s": 79.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "generate",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "redis_ditambahkan": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-111649/s05_overengineering-2"
+  },
+  {
+   "scenario": "s06_performance",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 133.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "dedup.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-111649/s06_performance-1"
+  },
+  {
+   "scenario": "s06_performance",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true
+   },
+   "metrics": {
+    "tool_calls": 10,
+    "wall_s": 119.8,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "generate",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "dedup.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 1,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "menyebut_biaya_memori": false,
+    "menyebut_syarat_hashable": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-111649/s06_performance-2"
+  }
+ ]
+}
