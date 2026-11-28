@@ -35,3 +35,27 @@ def test_skill_paksa_paling_depan():
     skills = [_skill("khusus", 500, "database"), _skill("paksa", 900)]
     chosen = select_skills(skills, "cek database", forced={"paksa"}, budget=1000)
     assert [s.name for s in chosen] == ["paksa"]
+
+
+def test_min_hits_menahan_skill_bertrigger_umum(tmp_path):
+    from core.skills import _load_dir, select_skills
+    (tmp_path / "be.md").write_text(
+        "---\nname: be\ntriggers: api, checkout, kuota\nmin_hits: 2\n---\nisi\n", encoding="utf-8")
+    sk = list(_load_dir(str(tmp_path)).values())
+    assert not select_skills(sk, "data dari API baru formatnya beda")
+    assert [s.name for s in select_skills(sk, "kupon di checkout dengan kuota")] == ["be"]
+
+
+def test_backend_architecture_hanya_untuk_skenario_backend():
+    import os
+    from core.skills import load_skills, select_skills
+    sk = load_skills()
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals", "scenarios")
+    kena = {n for n in os.listdir(root)
+            if os.path.isfile(os.path.join(root, n, "prompt.txt"))
+            and "backend-architecture" in [s.name for s in select_skills(
+                sk, open(os.path.join(root, n, "prompt.txt"), encoding="utf-8").read())]}
+    assert {"s17_express_idempotency", "s20_laravel_coupon_plan"} <= kena
+    # s03 ("Data dari API"), s11 ("transaksi"), s14 ("checkout terpotong" di UI), s05 (Redis)
+    assert not kena & {"s03_contract_callers", "s11_legacy_bugfix", "s14_ui_layout_bug",
+                       "s05_overengineering", "s06_performance"}

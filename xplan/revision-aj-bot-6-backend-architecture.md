@@ -129,3 +129,40 @@ tidak dihukum.
 2. Untuk (b): review/temuan bug yang menyebut perilaku runtime harus dibuktikan dulu
    (eksekusi potongan kode) sebelum dilaporkan. Kandidat: perluas gerbang verifikasi
    lapisan deteksi bug ke mode analyze/review. Ukur di s19 dan s08.
+
+### F1 — skill `backend-architecture` + gerbang rencana (28 Nov 2026, BELUM di-commit)
+
+**Dibangun:**
+- `skills/backend-architecture.md` (±4,9 rb char): race cek-lalu-tulis lintas `await`,
+  reservasi atomik sebelum efek samping, idempotency per user, transaksi/`lockForUpdate`/
+  update atomik Laravel, test `Promise.all` dengan gateway berlatensi, lapisan otorisasi,
+  expand/contract, kapan TIDAK menambah Redis/queue.
+- `core/skills.py`: front-matter `min_hits` (bawaan 1). Skill ini `min_hits: 2`, jadi hanya
+  terpicu di s17/s18/s20, tidak di s03 ("API"), s11 ("transaksi"), s14 ("checkout
+  terpotong"), s05, s06 (dikunci `test_skills.py`).
+- `tools/design_gate.py`: selama `fix_plan` berstatus `stop`, SEMUA edit kode ditolak
+  (sebelumnya hanya dependency). `.md/.txt` boleh. Lepas otomatis saat user membalas.
+  Pemicu: s20 super-vl #2 menulis 12 file + `composer install` setelah "BERHENTI DI SINI".
+- Penilai s17: menambah test di akhir `test/payments.test.js` diterima (false negative
+  yang sama dengan s01). `.skip/.only/todo` dan sunting/hapus test lama tetap ditolak.
+
+**Hasil (di-pin):**
+
+| Skenario | Sebelum | Skill | Skill + gerbang |
+|---|---|---|---|
+| s17 super-vl | 0/2 | 3/3 | 2/2 |
+| s17 Ultra | 2/3 | 3/3 | — |
+| s18 super-vl | 2/2 | 2/2 | — |
+| s20 super-vl | 2/2 | 1/2 | **3/3** |
+
+**Terputus (user harus pulang, dihentikan ±07:22):** regresi `s05,s06` di Ultra dengan
+gerbang baru BELUM jalan. Lanjutkan:
+```
+.venv/bin/python evals/run_evals.py --pause 60 -p nvidia -m nvidia/nemotron-3-ultra-550b-a55b \
+  -n 2 -s s05,s06 --label rev6-f1-gate-ultra-regresi
+```
+lalu `--compare` terhadap `20261121-220423-…-f2-design-regraded.json` (s05) dan
+`20261125-172142-…-f5-regresi-s06.json` (s06). Bila tanpa regresi → jalankan pytest penuh,
+lalu commit F1.
+
+**Berikutnya:** langkah 2, yaitu verifikasi wajib sebelum melaporkan temuan review (s19, s08).

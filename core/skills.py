@@ -39,8 +39,11 @@ PROJECT_SKILL_SUBDIR = os.path.join(".ajbot", "skills")
 
 class Skill:
     def __init__(self, name: str, description: str, triggers: list[str],
-                 always: bool, body: str, path: str):
+                 always: bool, body: str, path: str, min_hits: int = 1):
         self.name = name
+        # Skill dengan trigger umum ("api", "checkout") butuh >1 kecocokan supaya tidak
+        # ikut hanya karena satu kata kebetulan muncul (mis. "tombol checkout terpotong").
+        self.min_hits = max(1, min_hits)
         self.description = description
         self.triggers = triggers
         self.always = always
@@ -122,6 +125,10 @@ def _load_dir(directory: str) -> dict[str, Skill]:
         name = (meta.get("name") or os.path.splitext(fname)[0]).strip()
         triggers = [t for t in re.split(r"[,;]", meta.get("triggers", "")) if t.strip()]
         always = meta.get("always", "").strip().lower() in ("true", "yes", "1", "ya")
+        try:
+            min_hits = int(meta.get("min_hits", "1").strip() or 1)
+        except ValueError:
+            min_hits = 1
         skills[name] = Skill(
             name=name,
             description=meta.get("description", "").strip(),
@@ -129,6 +136,7 @@ def _load_dir(directory: str) -> dict[str, Skill]:
             always=always,
             body=body.strip(),
             path=path,
+            min_hits=min_hits,
         )
     return skills
 
@@ -174,7 +182,7 @@ def select_skills(skills: list[Skill], text: str, forced: set[str] | None = None
             hits = 99
         elif skill.always:
             rank = 1
-        elif hits:
+        elif hits >= skill.min_hits:
             rank = 2
         else:
             continue

@@ -150,6 +150,20 @@ def added_dependencies(workspace: str, tool_name: str, args: dict) -> tuple[str,
 
 def check(workspace: str, tool_name: str, args: dict, guard: dict, plan: dict | None) -> str | None:
     """Pesan penolakan bila tool ini menambah dependency tanpa rencana desain; None bila boleh."""
+    # Rencana (fix atau desain) yang berkata 'stop' menyerahkan keputusan ke user. Teks
+    # "BERHENTI DI SINI" saja tidak cukup: eval s20 (28 Nov 2026) — super-vl langsung menulis
+    # 12 file setelah membacanya. Status kembali 'answered' saat user membalas
+    # (BugState.begin_turn). Menulis rencana sebagai dokumen (.md/.txt) tetap boleh.
+    if plan and plan.get("status") == "stop":
+        target = str(args.get("relative_path") or args.get("path") or "")
+        if not target.lower().endswith((".md", ".txt")):
+            kind = "desain" if plan.get("kind") == "design" else "perbaikan"
+            return (
+                f"Ditolak: [gerbang rencana] rencana {kind} terakhir (fix_plan) memutuskan pilihan "
+                f"ada di user, dan user belum menjawab. Jangan mengubah {target or 'kode'} sekarang. "
+                f"Tampilkan rencana dan tabel trade-off ke user, lalu akhiri giliran dengan "
+                f"pertanyaan opsi mana yang dipilih."
+            )
     rel, added = added_dependencies(workspace, tool_name, args)
     if not added:
         return None

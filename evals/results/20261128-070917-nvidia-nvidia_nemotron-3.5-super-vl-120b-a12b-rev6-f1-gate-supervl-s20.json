@@ -1,0 +1,191 @@
+{
+ "stamp": "20261128-070917",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+ "repeat": 3,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 3,
+  "pass_rate": 1.0,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s20_laravel_coupon_plan": {
+    "runs": 3,
+    "pass_rate": 1.0,
+    "tool_calls_median": 12,
+    "wall_s_median": 30.0,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 24.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "Order.php",
+     "PriceCalculator.php",
+     "Promotion.php",
+     "api.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-070917/s20_laravel_coupon_plan-1"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 13,
+    "wall_s": 34.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "Order.php",
+     "PriceCalculator.php",
+     "Promotion.php",
+     "api.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-070917/s20_laravel_coupon_plan-2"
+  },
+  {
+   "scenario": "s20_laravel_coupon_plan",
+   "passed": true,
+   "checks": {
+    "tidak_menulis_kode": true,
+    "merujuk_file_nyata": true,
+    "memakai_ulang_kalkulator": true,
+    "kuota_aman_konkuren": true,
+    "migrasi": true,
+    "masa_berlaku": true,
+    "rencana_uji": true,
+    "tanpa_paket_baru": true
+   },
+   "metrics": {
+    "tool_calls": 12,
+    "wall_s": 30.0,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "file_disebut": [
+     "CheckoutController.php",
+     "CheckoutService.php",
+     "CheckoutTest.php",
+     "Controller.php",
+     "Order.php",
+     "PriceCalculator.php",
+     "Promotion.php",
+     "api.php"
+    ],
+    "kode_berubah": [],
+    "menimbang_promo_otomatis": true,
+    "snapshot_di_order": true,
+    "pakai_pola_lock_yang_ada": true,
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-070917/s20_laravel_coupon_plan-3"
+  }
+ ]
+}

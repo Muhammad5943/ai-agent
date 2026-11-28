@@ -224,3 +224,36 @@ def test_tanpa_rencana_percobaan_kedua_tidak_diblok_loop_guard(tmp_path):
     agent.run([{"role": "user", "content": "tambahkan redis"}], "stub", ws)
     assert "redis" in (tmp_path / "requirements.txt").read_text()
     assert agent.last_stats["design_gated"] == 1
+
+
+def test_rencana_stop_menahan_edit_kode_biasa_bukan_hanya_dependency(tmp_path):
+    # Eval s20 28 Nov 2026: setelah "BERHENTI DI SINI", model menulis 12 file kode.
+    ws = _ws(tmp_path)
+    (tmp_path / "catalog.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    plan = {"id": "p1", "name": "fix_plan", "arguments": {
+        "kind": "design", "goal": "kupon", "contract": "checkout(kode)", "edge_cases": ["kuota habis"],
+        "options": [OPSI_LRU, {**OPSI_REDIS, "adds_dependency": None}], "recommended": 2,
+        "reason": "lebih rapi", "needs_user_decision": True}}
+    tulis_kode = {"id": "w1", "name": "write_file", "arguments": {
+        "relative_path": "coupon.py", "content": "class Coupon: pass\n"}}
+    tulis_rencana = {"id": "w2", "name": "write_file", "arguments": {
+        "relative_path": "PLAN.md", "content": "# Rencana\n"}}
+    script = [{"tool_calls": [plan]}, {"tool_calls": [tulis_kode, tulis_rencana]},
+              {"content": "Pilih opsi mana?"}]
+    agent = CodingAgent(StubProvider(script), get_default_registry(include_extras=False))
+    agent.run([{"role": "user", "content": "rencanakan fitur kupon, jangan tulis kode dulu"}], "stub", ws)
+    assert not (tmp_path / "coupon.py").exists()
+    assert (tmp_path / "PLAN.md").exists()
+    assert agent.last_stats["design_gated"] == 1
+
+
+def test_rencana_ok_tidak_menahan_edit(tmp_path):
+    ws = _ws(tmp_path)
+    plan = {"id": "p1", "name": "fix_plan", "arguments": {
+        "kind": "design", "goal": "percepat", "contract": "list nama", "edge_cases": ["file hilang"],
+        "options": [OPSI_LRU, OPSI_REDIS], "recommended": 1, "reason": "cukup"}}
+    tulis = {"id": "w1", "name": "write_file", "arguments": {"relative_path": "catalog.py", "content": "x = 1\n"}}
+    script = [{"tool_calls": [plan]}, {"tool_calls": [tulis]}, {"content": "Selesai."}]
+    agent = CodingAgent(StubProvider(script), get_default_registry(include_extras=False))
+    agent.run([{"role": "user", "content": "percepat"}], "stub", ws)
+    assert (tmp_path / "catalog.py").exists()

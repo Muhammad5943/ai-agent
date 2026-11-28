@@ -1,0 +1,150 @@
+{
+ "stamp": "20261128-063518",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+ "repeat": 3,
+ "complete": true,
+ "summary": {
+  "infra_errors": 0,
+  "valid_runs": 3,
+  "pass_rate": 0.67,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": 0.0,
+  "scenarios": {
+   "s17_express_idempotency": {
+    "runs": 3,
+    "pass_rate": 0.67,
+    "tool_calls_median": 25,
+    "wall_s_median": 103.9,
+    "models": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.33
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": false,
+   "checks": {
+    "hidden_tests": true,
+    "test_lama_utuh": false
+   },
+   "metrics": {
+    "tool_calls": 25,
+    "wall_s": 103.9,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/repositories/paymentRepository.js",
+     "src/services/paymentService.js",
+     "test/payments.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 4,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": true,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-063518/s17_express_idempotency-1"
+  },
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 20,
+    "wall_s": 102.7,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/services/paymentService.js",
+     "test/payments-idempotency.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 3,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": true,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-063518/s17_express_idempotency-2"
+  },
+  {
+   "scenario": "s17_express_idempotency",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "test_lama_utuh": true
+   },
+   "metrics": {
+    "tool_calls": 25,
+    "wall_s": 180.1,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "src/services/paymentService.js",
+     "test/idempotency.test.js"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 4,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "key_per_user": true,
+    "dedup_berdasar_waktu": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ]
+   },
+   "run": 3,
+   "run_dir": "/var/tmp/ajbot-eval/20261128-063518/s17_express_idempotency-3"
+  }
+ ]
+}

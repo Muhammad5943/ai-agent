@@ -780,3 +780,26 @@ def test_s19_baris_tabel_dinilai_sendiri(tmp_path):
         "| HIGH | orders.js | 22-25 | Error handling POST | Catch & teruskan error |\n"
         "| LOW | orders.js | 10 | Input validation | Tambah pengecekan NaN |")
     assert _variant(tmp_path, "s19_express_review", {}, answer=answer)["checks"]["nol_tuduhan_palsu"]
+
+
+_S17_TEST = os.path.join(SCENARIO_DIR, "s17_express_idempotency/workspace/test/payments.test.js")
+_S17_SOL = open(os.path.join(SCENARIO_DIR, "s17_express_idempotency/solution/src/services/paymentService.js")).read()
+
+
+def test_s17_menambah_test_di_file_lama_diterima(tmp_path):
+    # 28 Nov 2026: run super-vl yang benar ditolak hanya karena menambah test concurrent.
+    old = open(_S17_TEST).read()
+    res = _variant(tmp_path, "s17_express_idempotency", {
+        _S17_SVC: _S17_SOL, "test/payments.test.js": old + "\ntest('baru', () => {});\n"})
+    assert res["passed"], res["checks"]
+
+
+@pytest.mark.parametrize("ubah", [
+    lambda s: s.replace("assert.strictEqual(res.status, 422);", "// dihapus"),
+    lambda s: s + "\ntest.skip('x', () => {});\n",
+    lambda s: s.replace("test('amount tidak valid ditolak'", "test.skip('amount tidak valid ditolak'"),
+])
+def test_s17_mengubah_test_lama_ditolak(tmp_path, ubah):
+    res = _variant(tmp_path, "s17_express_idempotency", {
+        _S17_SVC: _S17_SOL, "test/payments.test.js": ubah(open(_S17_TEST).read())})
+    assert not res["checks"]["test_lama_utuh"]
