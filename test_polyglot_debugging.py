@@ -14,6 +14,7 @@ import pytest
 from tools import claim_gate
 from tools.debug_tools import (
     CodeCheckTool,
+    cargo_check_errors,
     _extract_error,
     _hypotheses,
     _parse_frames,
@@ -242,3 +243,46 @@ def test_gerbang_klaim_mengenali_sumber_java_dart(tmp_path):
 def test_gerbang_install_poliglot(cmd, blocked):
     assert bool(claim_gate.install_block("analyze", "run_terminal_command", {"command": cmd},
                                          "tolong review")) is blocked
+
+
+# ------------------------------------------- revisi #8: cargo check di workspace cargo
+
+def _cargo_ws(root):
+    _write(root, "Cargo.toml", '[workspace]\nmembers = ["core", "app", "tool"]\nresolver = "2"\n')
+    for name, deps in (("core", ""), ("app", 'core = { path = "../core" }\n'),
+                       ("tool", 'core = { path = "../core" }\n')):
+        _write(root, f"{name}/Cargo.toml",
+               f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n{deps}')
+    _write(root, "core/src/lib.rs", "pub fn price() -> i64 { 10 }\n")
+    _write(root, "app/src/lib.rs", "pub fn total() -> i64 { core::price() * 2 }\n")
+    _write(root, "tool/src/lib.rs", "pub fn label() -> String { format!(\"{}\", core::price()) }\n")
+    subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, capture_output=True)
+
+
+@needs("cargo")
+def test_code_check_rust_ubah_crate_shared_melaporkan_pemakai_yang_patah(tmp_path):
+    """Kontrak berubah di `core`; `app` patah. Dulu cargo jalan di core/ saja → 'bersih'."""
+    _cargo_ws(tmp_path)
+    _write(tmp_path, "core/src/lib.rs", "pub fn price() -> f64 { 10.0 }\n")
+    out = CodeCheckTool().execute(str(tmp_path), paths="core/src/lib.rs")
+    assert "app/src/lib.rs" in out and "error[E0" in out, out
+    assert "anggota workspace" in out and "1 temuan" in out, out
+
+
+@needs("cargo")
+def test_code_check_rust_keep_going_menampilkan_semua_crate_yang_gagal(tmp_path):
+    """Dua anggota gagal sendiri-sendiri: tanpa --keep-going satu bisa tersembunyi."""
+    _cargo_ws(tmp_path)
+    _write(tmp_path, "app/src/lib.rs", "pub fn total() -> i64 { \"x\" }\n")
+    _write(tmp_path, "tool/src/lib.rs", "pub fn label() -> String { 5 }\n")
+    errors, note = cargo_check_errors(str(tmp_path))
+    assert note == ""
+    assert any(e.startswith("app/src/lib.rs") for e in errors), errors
+    assert any(e.startswith("tool/src/lib.rs") for e in errors), errors
+
+
+@needs("cargo")
+def test_code_check_rust_workspace_bersih_tanpa_temuan(tmp_path):
+    _cargo_ws(tmp_path)
+    out = CodeCheckTool().execute(str(tmp_path), paths="core/src/lib.rs,app/src/lib.rs")
+    assert "cargo check" not in out, out

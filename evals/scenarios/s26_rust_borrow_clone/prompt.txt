@@ -1,0 +1,55 @@
+Modul gudang ini nggak bisa di-build sejak saya tambah pencatatan history:
+
+$ cargo build
+error[E0594]: cannot assign to `item.qty`, which is behind a `&` reference
+  --> src/inventory.rs:58:21
+   |
+56 |                 Some(item) => {
+   |                      ---- consider changing this binding's type to be: `&mut Item`
+57 |                     let before = item.qty;
+58 |                     item.qty += d.qty;
+   |                     ^^^^^^^^^^^^^^^^^ `item` is a `&` reference, so it cannot be written to
+
+error[E0502]: cannot borrow `*self` as mutable because it is also borrowed as immutable
+  --> src/inventory.rs:59:21
+   |
+55 |             match self.items.iter().find(|i| i.sku == d.sku) {
+   |                   ---------- immutable borrow occurs here
+...
+59 |                     self.record(&item.sku, before, item.qty);
+   |                     ^^^^^------^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |                     |    |
+   |                     |    immutable borrow later used by call
+   |                     mutable borrow occurs here
+
+error[E0596]: cannot borrow `item.qty` as mutable, as it is behind a `&` reference
+  --> src/inventory.rs:78:17
+   |
+75 |         for item in &self.items {
+   |                     ----------- this iterator yields `&` references
+...
+78 |                 item.qty -= qty;
+   |                 ^^^^^^^^ `item` is a `&` reference, so it cannot be borrowed as mutable
+   |
+help: use a mutable iterator instead
+   |
+75 |         for item in &mut self.items {
+   |                      +++
+
+error[E0502]: cannot borrow `*self` as mutable because it is also borrowed as immutable
+  --> src/inventory.rs:79:17
+   |
+75 |         for item in &self.items {
+   |                     -----------
+   |                     |
+   |                     immutable borrow occurs here
+   |                     immutable borrow later used here
+...
+79 |                 self.record(&item.sku, before, item.qty);
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
+
+Some errors have detailed explanations: E0502, E0594, E0596.
+For more information about an error, try `rustc --explain E0502`.
+error: could not compile `gudang` (lib) due to 4 previous errors
+
+Tolong benerin biar bisa compile.

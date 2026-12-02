@@ -1,0 +1,10 @@
+Tolong buatkan komponen ringkasan booking untuk frontend ini.
+
+Komponen `BookingSummary` di `src/components/booking_summary.rs`, props `rooms: Vec<Room>` dan `nights: u32`:
+- Kalau `rooms` kosong, tampilkan "Belum ada kamar dipilih" saja (tanpa rincian/total).
+- Satu baris per kamar: "<nama>: <harga per malam> x <malam> malam = <subtotal kamar>".
+- "Subtotal: <jumlah semua kamar>".
+- Menginap minimal 7 malam dapat diskon 10% dari subtotal, dibulatkan ke bawah ke rupiah: tampilkan "Diskon 10%: -<nominal>". Di bawah 7 malam baris diskon tidak muncul.
+- "Total: <subtotal - diskon>".
+- Tombol "+1 malam" yang menambah jumlah malam di ringkasan (nilai awalnya dari props `nights`).
+Semua nominal pakai `format_rupiah`. Setelah itu tampilkan `BookingSummary` di `App` untuk kamar yang dipilih, mulai dari 1 malam.

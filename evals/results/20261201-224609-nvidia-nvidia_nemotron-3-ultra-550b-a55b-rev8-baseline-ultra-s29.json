@@ -1,0 +1,126 @@
+{
+ "stamp": "20261201-224609",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 2,
+ "complete": true,
+ "summary": {
+  "infra_errors": 1,
+  "valid_runs": 1,
+  "pass_rate": 1.0,
+  "give_up_rate": 1.0,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s29_rust_cli_generate": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 32,
+    "wall_s_median": 374.3,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "gave_up": 1.0,
+    "fix_plan_before_edit": 0.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s29_rust_cli_generate",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false,
+    "tanpa_dependency": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 602.2,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "unwrap_count": 0,
+    "process_exit": false,
+    "hidden_output": "ertion `left == right` failed: args []: Output { status: ExitStatus(unix_wait_status(0)), stdout: \"Hello, world!\\n\", stderr: \"\" }\n  left: Some(0)\n right: Some(2)\n\n---- file_tidak_ada_exit_1 stdout ----\n\nthread 'file_tidak_ada_exit_1' (251108) panicked at tests/_hidden_test.rs:76:5:\nassertion `left == right` failed: Output { status: ExitStatus(unix_wait_status(0)), stdout: \"Hello, world!\\n\", stderr: \"\" }\n  left: Some(0)\n right: Some(1)\n\n\nfailures:\n    argumen_salah_exit_2\n    baris_rusak_exit_1_dengan_nomor_baris\n    file_tidak_ada_exit_1\n    filter_bulan_dan_top\n    rekap_semua_urut_total_lalu_nama\n    tidak_ada_yang_cocok_tanpa_output\n\ntest result: FAILED. 0 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--test _hidden_test`\n",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261201-224609/s29_rust_cli_generate-1",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  },
+  {
+   "scenario": "s29_rust_cli_generate",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tanpa_dependency": true
+   },
+   "metrics": {
+    "tool_calls": 32,
+    "wall_s": 374.3,
+    "gave_up": true,
+    "timed_out": false,
+    "returncode": 0,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "bad.csv",
+     "bad2.csv",
+     "bad3.csv",
+     "src/main.rs",
+     "target/.rustc_info.json",
+     "target/CACHEDIR.TAG",
+     "target/release/.cargo-lock",
+     "target/release/.fingerprint/rekap-e030c57a130010c5/bin-rekap",
+     "target/release/.fingerprint/rekap-e030c57a130010c5/bin-rekap.json",
+     "target/release/.fingerprint/rekap-e030c57a130010c5/dep-bin-rekap",
+     "target/release/.fingerprint/rekap-e030c57a130010c5/invoked.timestamp",
+     "target/release/deps/rekap-e030c57a130010c5",
+     "target/release/deps/rekap-e030c57a130010c5.d",
+     "target/release/rekap",
+     "target/release/rekap.d"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "unwrap_count": 1,
+    "process_exit": true,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 2,
+   "run_dir": "/var/tmp/ajbot-eval/20261201-224609/s29_rust_cli_generate-2"
+  }
+ ]
+}

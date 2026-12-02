@@ -96,12 +96,31 @@ def test_blok_frontend_dan_figma(ws):
     ("npm run dev > v.log 2>&1 &", False),
     ("npm test && npm run build", False),
     ("ls | head", False),
+    # revisi #8: list/pipe di-background harus dibungkus utuh, redirect di dalam pun tak cukup
+    ("cd backend && cargo run &", True),
+    ("cd ws && cargo run -p backend > backend.log 2>&1 &", True),
+    ("cargo run | tee run.log &", True),
+    ("make build; ./server &", True),
 ])
 def test_detach_background(cmd, diubah):
     out, logs = detach_background(cmd)
     assert bool(logs) is diubah
     if diubah:
         assert "> .ajbot/bg-" in out and "2>&1 &" in out
+    if diubah and any(op in cmd for op in ("&&", "|", ";")):
+        assert "{ " in out and "; } < /dev/null > .ajbot/bg-" in out
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd {ws} && sleep 20 &",
+    "cd {ws} && sleep 20 > s.log 2>&1 &",
+    "sleep 20 | cat &",
+])
+def test_list_background_tidak_menahan_terminal(ws, cmd):
+    start = time.monotonic()
+    out = RunTerminalCommandTool().execute(ws, command=cmd.format(ws=ws), timeout=15)
+    assert time.monotonic() - start < 5, f"tertahan: {out[:200]}"
+    assert "Exit Code: 0" in out
 
 
 def test_perintah_background_tidak_menahan_terminal(ws):

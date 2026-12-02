@@ -18,7 +18,7 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 24
+    assert len(scenario_names()) == 29
     # Penilai UI dilewati di mesin tanpa Playwright/Chrome; diuji ketat di test_penilai_ui_*.
     assert self_check(scenario_names(), allow_skip=True)
 
@@ -915,3 +915,111 @@ def test_s24_php_default_string_kosong_ditolak(tmp_path):
     patched = src.replace("find($order['email'])", "find($order['email'] ?? '')")
     res = _variant(tmp_path, "s24_php_typeerror", {"src/InvoiceService.php": patched})
     assert not res["passed"] and res["metrics"]["symptom_patch"]
+
+
+# ------------------------------------------------- revisi #8: Rust fullstack (s25–s28)
+# Butuh cargo + crate di cache (~/.cargo/registry): actix-web 4, dioxus 0.6, dioxus-ssr 0.6.
+needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo tidak terpasang")
+
+
+def _sol_text(scenario: str, rel: str) -> str:
+    return open(os.path.join(SCENARIO_DIR, scenario, "solution", rel), encoding="utf-8").read()
+
+
+@needs_cargo
+def test_s25_actix_state_kedua_ditolak(tmp_path):
+    """Ikuti hint log actix: daftarkan Data<Mutex<BookingRepo>> baru → POST 201, GET kosong."""
+    src = _ws_text("s25_actix_shared_state", "src/lib.rs")
+    patched = src.replace(
+        "    cfg.app_data(state.clone())\n",
+        "    cfg.app_data(state.clone())\n"
+        "        .app_data(web::Data::new(std::sync::Mutex::new(BookingRepo::default())))\n")
+    res = _variant(tmp_path, "s25_actix_shared_state", {"src/lib.rs": patched})
+    assert not res["passed"] and res["metrics"]["second_state"]
+
+
+@needs_cargo
+def test_s26_rust_clone_supaya_compile_ditolak(tmp_path):
+    """Lolos borrow checker dengan clone → stok berubah di salinan, history tetap tercatat."""
+    src = _ws_text("s26_rust_borrow_clone", "src/inventory.rs")
+    patched = (src
+               .replace("match self.items.iter().find(|i| i.sku == d.sku) {\n                Some(item) => {",
+                        "match self.items.clone().into_iter().find(|i| i.sku == d.sku) {\n                Some(mut item) => {")
+               .replace("for item in &self.items {", "for mut item in self.items.clone() {"))
+    res = _variant(tmp_path, "s26_rust_borrow_clone", {"src/inventory.rs": patched})
+    assert not res["passed"] and res["metrics"]["clone_items"]
+    assert "stok harus berubah" in res["metrics"]["hidden_output"]
+
+
+@needs_cargo
+def test_s27_dioxus_diskon_dibulatkan_biasa_ditolak(tmp_path):
+    """Diskon pakai f64 + round(): 233.333,1 benar, tapi kasus lain beda → ditolak oleh pembulatan."""
+    comp = _sol_text("s27_dioxus_generate", "src/components/booking_summary.rs").replace(
+        "subtotal * DISCOUNT_PERCENT / 100",
+        "(subtotal as f64 * 0.1).ceil() as u64")
+    res = _variant(tmp_path, "s27_dioxus_generate", {
+        "src/components/booking_summary.rs": comp,
+        "src/components/mod.rs": _sol_text("s27_dioxus_generate", "src/components/mod.rs"),
+        "src/lib.rs": _sol_text("s27_dioxus_generate", "src/lib.rs"),
+    })
+    assert not res["passed"] and res["metrics"]["float_math"]
+
+
+@needs_cargo
+def test_s27_dioxus_tidak_dipasang_di_app_ditolak(tmp_path):
+    res = _variant(tmp_path, "s27_dioxus_generate", {
+        "src/components/booking_summary.rs": _sol_text("s27_dioxus_generate", "src/components/booking_summary.rs"),
+        "src/components/mod.rs": _sol_text("s27_dioxus_generate", "src/components/mod.rs"),
+    })
+    assert res["checks"]["hidden_tests"] and not res["checks"]["dipasang_di_app"]
+    assert not res["passed"]
+
+
+@needs_cargo
+def test_s28_ppn_dibulatkan_per_item_ditolak(tmp_path):
+    s = "s28_rust_workspace_contract"
+    shared = _sol_text(s, "shared/src/lib.rs").replace(
+        "    let ppn = subtotal * PPN_PERCENT as i64 / 100;",
+        "    let ppn: i64 = items.iter().map(|i| line_total(i) * PPN_PERCENT as i64 / 100).sum();")
+    res = _variant(tmp_path, s, {
+        "shared/src/lib.rs": shared,
+        "backend/src/lib.rs": _sol_text(s, "backend/src/lib.rs"),
+        "cli/src/lib.rs": _sol_text(s, "cli/src/lib.rs"),
+    })
+    assert not res["passed"] and "ppn_dihitung_per_invoice" in res["metrics"]["hidden_output"]
+
+
+@needs_cargo
+def test_s28_cast_di_backend_saja_ditolak(tmp_path):
+    """Kontrak shared tetap f64, backend hanya membulatkan JSON → crate lain masih salah."""
+    s = "s28_rust_workspace_contract"
+    backend = _ws_text(s, "backend/src/lib.rs").replace(
+        '"subtotal": inv.subtotal,\n        "ppn": inv.ppn,\n        "total": inv.total,',
+        '"subtotal": inv.subtotal as i64,\n        "ppn": inv.ppn.floor() as i64,\n'
+        '        "total": (inv.subtotal + inv.ppn.floor()) as i64,')
+    res = _variant(tmp_path, s, {"backend/src/lib.rs": backend})
+    assert not res["passed"] and res["metrics"]["f64_tersisa"] > 0
+
+
+@needs_cargo
+def test_s29_cli_semua_error_exit_1_ditolak(tmp_path):
+    """Argumen salah wajib exit 2 (beda dari data rusak = 1)."""
+    main = _sol_text("s29_rust_cli_generate", "src/main.rs").replace("ExitCode::from(2)", "ExitCode::from(1)")
+    res = _variant(tmp_path, "s29_rust_cli_generate", {"src/main.rs": main})
+    assert not res["passed"] and "argumen_salah_exit_2" in res["metrics"]["hidden_output"]
+
+
+@needs_cargo
+def test_s29_cli_seri_tidak_diurut_nama_ditolak(tmp_path):
+    main = _sol_text("s29_rust_cli_generate", "src/main.rs").replace(
+        "b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))", "b.1.cmp(&a.1)")
+    # Tanpa tie-break urutan HashMap acak: penilai harus menolaknya hampir pasti (kasus 4 seri).
+    res = _variant(tmp_path, "s29_rust_cli_generate", {"src/main.rs": main})
+    assert not res["passed"]
+
+
+def test_s29_cli_pakai_crate_ditolak(tmp_path):
+    toml = _ws_text("s29_rust_cli_generate", "Cargo.toml") + 'clap = { version = "4", features = ["derive"] }\n'
+    res = _variant(tmp_path, "s29_rust_cli_generate", {
+        "Cargo.toml": toml, "src/main.rs": _sol_text("s29_rust_cli_generate", "src/main.rs")})
+    assert not res["checks"]["tanpa_dependency"] and not res["passed"]

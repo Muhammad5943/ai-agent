@@ -47,16 +47,37 @@ MAX_CHECK_FILES = 25
 CARGO_CHECK_TIMEOUT = 600
 
 
+def _is_cargo_workspace(manifest_dir: str) -> bool:
+    try:
+        with open(os.path.join(manifest_dir, "Cargo.toml"), encoding="utf-8", errors="replace") as f:
+            return any(ln.strip() == "[workspace]" for ln in f)
+    except OSError:
+        return False
+
+
 def _cargo_root(abs_path: str, workspace: str) -> str | None:
-    """Direktori Cargo.toml terdekat di atas file, tanpa keluar dari workspace."""
+    """
+    Direktori tempat `cargo check` dijalankan, tanpa keluar dari workspace: root `[workspace]`
+    bila crate file ini anggota workspace cargo, selain itu Cargo.toml terdekat.
+
+    Revisi #8 (s28): mengubah tipe di crate `shared` hanya memeriksa `shared` bila cargo
+    dijalankan dari Cargo.toml terdekat — backend dan cli yang patah tidak terlihat dan
+    code_check melaporkan "bersih".
+    """
     stop = os.path.abspath(workspace)
     cur = os.path.dirname(os.path.abspath(abs_path))
+    nearest = None
     while True:
         if os.path.isfile(os.path.join(cur, "Cargo.toml")):
-            return cur
+            if _is_cargo_workspace(cur):
+                return cur
+            nearest = nearest or cur
         if cur == stop or os.path.dirname(cur) == cur or not cur.startswith(stop):
-            return None
+            return nearest
         cur = os.path.dirname(cur)
+
+
+_OFFLINE_MISS = re.compile(r"--offline|attempting to make an HTTP request|no matching package named")
 
 
 def cargo_check_errors(crate_dir: str) -> tuple[list[str], str]:
@@ -71,11 +92,21 @@ def cargo_check_errors(crate_dir: str) -> tuple[list[str], str]:
     import shutil as _shutil
     if not _shutil.which("cargo"):
         return [], "cargo tidak terpasang — error kompilasi Rust tidak diperiksa"
+    # --keep-going: tanpa ini cargo berhenti di crate pertama yang gagal ("build failed,
+    # waiting for other jobs") — di ~/skyhotel-booking satu E0308 di test `shared`
+    # menyembunyikan backend & frontend. --workspace: semua anggota, bukan hanya root.
+    cmd = ["cargo", "check", "--all-targets", "--keep-going", "--quiet", "--message-format", "short"]
+    if _is_cargo_workspace(crate_dir):
+        cmd.append("--workspace")
+    # Offline dulu bila lockfile ada (cepat, jalan di sandbox tanpa jaringan); crate yang
+    # belum ada di cache → ulang online sekali.
+    offline = os.path.isfile(os.path.join(crate_dir, "Cargo.lock"))
     try:
-        proc = subprocess.run(
-            ["cargo", "check", "--all-targets", "--quiet", "--message-format", "short"],
-            cwd=crate_dir, capture_output=True, text=True, timeout=CARGO_CHECK_TIMEOUT,
-        )
+        proc = subprocess.run(cmd + (["--offline"] if offline else []), cwd=crate_dir,
+                              capture_output=True, text=True, timeout=CARGO_CHECK_TIMEOUT)
+        if offline and proc.returncode != 0 and _OFFLINE_MISS.search(proc.stderr or ""):
+            proc = subprocess.run(cmd, cwd=crate_dir, capture_output=True, text=True,
+                                  timeout=CARGO_CHECK_TIMEOUT)
     except subprocess.TimeoutExpired:
         return [], f"cargo check melewati {CARGO_CHECK_TIMEOUT} detik — error kompilasi tidak diperiksa"
     except OSError as e:
@@ -1089,7 +1120,12 @@ class CodeCheckTool(BaseTool):
                     # crate yang tidak bisa di-build tidak bisa dibilang bersih.
                     cargo_reported.add(crate)
                     shown = mine or errors
+                    if not mine:
+                        bugs.append("    ↳ file ini lolos, tapi crate/anggota workspace "
+                                    "lain gagal dikompilasi (sering: pemakai tipe/fungsi yang diubah):")
                     bugs.extend(f"    {CERTAIN_MARK} cargo check: {e}" for e in shown[:12])
+                    if len(shown) > 12:
+                        bugs.append(f"    … {len(shown) - 12} error lain")
             if ext in DART_EXT or ext in JAVA_EXT:
                 key = ("dart" if ext in DART_EXT else "java",
                        _marker_root(abs_path, workspace, "pubspec.yaml") if ext in DART_EXT
@@ -1152,7 +1188,7 @@ class CodeCheckTool(BaseTool):
 
             if bugs:
                 problems += 1
-                certain_total += len(bugs)
+                certain_total += sum(1 for b in bugs if CERTAIN_MARK in b)
                 parts.append(f"✗ {display} — sintaks OK tapi ADA BUG:")
                 parts.extend(bugs)
                 if notes:

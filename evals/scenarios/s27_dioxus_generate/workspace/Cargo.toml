@@ -1,0 +1,18 @@
+[package]
+name = "skyhotel-frontend"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "frontend"
+path = "src/lib.rs"
+
+[[bin]]
+name = "skyhotel-frontend"
+path = "src/main.rs"
+
+[dependencies]
+dioxus = { version = "0.6", features = ["web"] }
+
+[dev-dependencies]
+dioxus-ssr = "0.6"

@@ -1,0 +1,9 @@
+Nominal di sistem invoice kami nggak konsisten. API:
+
+$ curl -s -X POST localhost:8081/api/invoice -H 'content-type: application/json' \
+    -d '{"items":[{"name":"Kemeja","unit_price":19999,"qty":3}]}'
+{"items":1,"ppn":6599.67,"subtotal":59997.0,"total":66596.67}
+
+Payment gateway menolak karena rupiah harus bulat. CLI untuk file yang sama malah cetak PPN 6600 dan Total 66597, sementara keuangan pakai 66596.
+
+Aturan kantor: PPN 11% dibulatkan ke BAWAH per invoice. Tolong ubah semua nominal uang jadi integer rupiah (i64), mulai dari crate shared sampai backend dan cli — jangan ada f64 untuk uang lagi. API harus mengembalikan angka bulat.

@@ -1,0 +1,10 @@
+API booking hotel ini (actix-web) error. GET /api/bookings jalan, tapi setiap POST /api/bookings balas 500:
+
+$ curl -s -X POST localhost:8080/api/bookings -H 'content-type: application/json' \
+    -d '{"room":"101","guest":"Sari","check_in":"2026-12-10","check_out":"2026-12-12"}'
+Requested application data is not configured correctly. View/enable debug logs for more details.
+
+Di log server dengan RUST_LOG=debug:
+[DEBUG actix_web::data] Failed to extract `Data<std::sync::Mutex<hotel::repo::BookingRepo>>` for `hotel::handlers::create_booking` handler. For the Data extractor to work correctly, wrap the data with `Data::new()` and pass it to `App::app_data()`. Ensure that types align in both the set and retrieve calls.
+
+Tolong perbaiki.

@@ -45,6 +45,7 @@ except Exception:
 
 from core import CodingAgent, OllamaProvider, OpenAIProvider, RouterProvider, build_router
 from core.frontend_context import figma_turn_block, frontend_turn_block
+from core.rust_context import rust_turn_block
 from core.task_category import NON_CODING_CATEGORIES, classify_category, messages_have_images
 from core.agent import ToolDenied
 from core.config import OLLAMA_BASE_URL
@@ -1915,6 +1916,21 @@ def main():
                 blok = frontend_turn_block(workspace_path, nama_tool)
             return blok
 
+        def konteks_rust() -> str:
+            """
+            Versi crate terkunci + cara verifikasi Rust (revisi #8 F3). Dikirim sekali per sesi
+            seperti skill — blok ini tersimpan di riwayat; dikirim ulang hanya bila isinya
+            berubah (mis. Cargo.lock diperbarui). Tidak untuk giliran RAB/desain/media.
+            """
+            if classify_category(recent_user_text(limit=1)) in NON_CODING_CATEGORIES:
+                return ""
+            blok = rust_turn_block(workspace_path)
+            kunci = f"rust-context:{hash(blok)}"
+            if not blok or kunci in already:
+                return ""
+            already.add(kunci)
+            return blok
+
         start_status()
         try:
             new_messages = agent.run(
@@ -1935,7 +1951,7 @@ def main():
                 # dihitung deterministik — paling dekat dengan permintaan user.
                 turn_extra="\n\n".join(
                     blok for blok in (
-                        sesi_mode.begin_turn(), render_skills(fresh), konteks_frontend(),
+                        sesi_mode.begin_turn(), render_skills(fresh), konteks_rust(), konteks_frontend(),
                     ) if blok
                 ),
             )

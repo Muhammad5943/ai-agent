@@ -104,15 +104,32 @@ _DEV_SERVER = re.compile(r"\b(run\s+(dev|start|serve)|vite|next\s+dev|nuxt\s+dev
                          r"webpack\s+serve|ng\s+serve)\b")
 
 
+# Baris background berupa list/pipe: `cd x && cargo run > a.log &` mem-background SUBSHELL
+# list itu, dan redirect hanya kena perintah terakhir — subshell-nya tetap memegang pipa stdout
+# tool sampai cargo selesai (revisi #8, eval s28: tertahan 120 s; diukur 5,03 s vs 0,02 s
+# untuk `sleep 5`). Seluruh list harus dibungkus `{ …; }` lalu dialihkan.
+_LIST_OP = re.compile(r"&&|\|\||;|(?<![|>])\|(?!\|)")
+
+
 def detach_background(command: str) -> tuple[str, list[str]]:
-    """Arahkan output tiap baris `... &` tanpa redirect ke log di .ajbot/. (perintah, log)."""
+    """
+    Lepaskan tiap baris `... &` dari pipa output tool; output-nya ke log di .ajbot/.
+    Baris sederhana yang sudah punya redirect dibiarkan. (perintah, log).
+    """
     logs: list[str] = []
     lines = command.split("\n")
     for i, line in enumerate(lines):
-        if not _BG_LINE.search(line) or ">" in line:
+        if not _BG_LINE.search(line):
+            continue
+        body = _BG_LINE.sub("", line).rstrip().rstrip(";").rstrip()
+        is_list = bool(_LIST_OP.search(body))
+        if ">" in body and not is_list:
             continue
         log = os.path.join(".ajbot", f"bg-{int(time.time() * 1000)}-{len(logs)}.log")
-        lines[i] = _BG_LINE.sub(f"> {log} 2>&1 &", line)
+        if is_list:
+            lines[i] = f"{{ {body}; }} < /dev/null > {log} 2>&1 &"
+        else:
+            lines[i] = f"{body} < /dev/null > {log} 2>&1 &"
         logs.append(log)
     if logs:
         lines.insert(0, "mkdir -p .ajbot")

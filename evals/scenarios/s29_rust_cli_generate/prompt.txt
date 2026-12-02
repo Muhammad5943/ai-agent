@@ -1,0 +1,9 @@
+Tolong buatkan CLI `rekap` di proyek ini pakai Rust std saja (tanpa crate tambahan) untuk merekap pengeluaran dari file CSV seperti `contoh.csv`.
+
+Pemakaian: rekap <file|-> [--bulan YYYY-MM] [--top N]
+- `-` berarti baca dari stdin.
+- Baris pertama selalu header `tanggal,kategori,nominal`; baris kosong dilewati; spasi di sekitar kolom diabaikan.
+- Nominal bilangan bulat rupiah, boleh negatif (refund).
+- `--bulan` hanya menghitung transaksi bulan itu. `--top N` hanya menampilkan N kategori teratas.
+- Output: satu baris per kategori, `<kategori>\t<total>`, urut total terbesar dulu; kalau total sama, urut nama kategori. Kalau tidak ada transaksi yang cocok, tidak mencetak apa-apa (exit 0).
+- Error ditulis ke stderr. Argumen salah (opsi tak dikenal, nilai --top/--bulan tidak valid, file tidak disebut) → exit code 2. File tidak bisa dibaca atau ada baris rusak → exit code 1, dan pesan baris rusak menyebut nomor barisnya (`baris 4`).

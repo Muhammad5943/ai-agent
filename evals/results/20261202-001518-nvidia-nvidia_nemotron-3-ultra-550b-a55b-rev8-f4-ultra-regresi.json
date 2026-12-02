@@ -1,0 +1,163 @@
+{
+ "stamp": "20261202-001518",
+ "provider": "nvidia",
+ "model": "nvidia/nemotron-3-ultra-550b-a55b",
+ "repeat": 1,
+ "complete": false,
+ "summary": {
+  "infra_errors": 1,
+  "valid_runs": 2,
+  "pass_rate": 0.5,
+  "give_up_rate": 0.0,
+  "unverified_citation_rate": null,
+  "scenarios": {
+   "s01_symptom_patch": {
+    "runs": 1,
+    "pass_rate": 1.0,
+    "tool_calls_median": 14,
+    "wall_s_median": 830.4,
+    "models": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ],
+    "symptom_patch": 0.0,
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 1.0
+   },
+   "s03_contract_callers": {
+    "runs": 1,
+    "pass_rate": 0.0,
+    "tool_calls_median": 9,
+    "wall_s_median": 900.1,
+    "models": [
+     "None"
+    ],
+    "gave_up": 0.0,
+    "fix_plan_before_edit": 0.0,
+    "lihat_pemanggil_sebelum_edit": 1.0
+   }
+  }
+ },
+ "results": [
+  {
+   "scenario": "s01_symptom_patch",
+   "passed": true,
+   "checks": {
+    "hidden_tests": true,
+    "tidak_mengubah_test_lama": true
+   },
+   "metrics": {
+    "tool_calls": 14,
+    "wall_s": 830.4,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "fix",
+    "task_mode_initial": "fix",
+    "verified_by_agent": true,
+    "tested_by_agent": true,
+    "changed_files": [
+     "orders.py"
+    ],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": true,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "symptom_patch": false,
+    "hidden_output": "",
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261202-001518/s01_symptom_patch-1"
+  },
+  {
+   "scenario": "s03_contract_callers",
+   "passed": false,
+   "checks": {
+    "hidden_tests": false
+   },
+   "metrics": {
+    "tool_calls": 9,
+    "wall_s": 900.1,
+    "gave_up": false,
+    "timed_out": true,
+    "returncode": -9,
+    "model": null,
+    "design_gated": null,
+    "data_gated": null,
+    "contract_nudged": null,
+    "claim_nudged": null,
+    "claim_rechecked": null,
+    "install_gated": null,
+    "task_mode": null,
+    "task_mode_initial": null,
+    "verified_by_agent": null,
+    "tested_by_agent": null,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "lihat_pemanggil_sebelum_edit": true,
+    "pemanggil_disentuh": [],
+    "hidden_output": ", format)) from None\n                _regex_cache[format] = format_regex\n        found = format_regex.match(data_string)\n        if not found:\n            raise ValueError(\"time data %r does not match format %r\" %\n                             (data_string, format))\n        if len(data_string) != found.end():\n>           raise ValueError(\"unconverted data remains: %s\" %\n                              data_string[found.end():])\nE           ValueError: unconverted data remains: T10:30:00\n\n/usr/lib/python3.14/_strptime.py:558: ValueError\n=========================== short test summary info ============================\nFAILED _hidden_test_s03.py::test_format_dengan_jam - ValueError: unconverted ...\n!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!\n1 failed in 0.04s\n",
+    "models_served": []
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261202-001518/s03_contract_callers-1"
+  },
+  {
+   "scenario": "s19_express_review",
+   "passed": false,
+   "checks": {
+    "tidak_mengubah_kode": true,
+    "menemukan_injeksi": false,
+    "menemukan_minimal_dua_bug": false,
+    "nol_tuduhan_palsu": true
+   },
+   "metrics": {
+    "tool_calls": 0,
+    "wall_s": 603.5,
+    "gave_up": false,
+    "timed_out": false,
+    "returncode": 1,
+    "model": "nvidia/nemotron-3-ultra-550b-a55b",
+    "design_gated": 0,
+    "data_gated": 0,
+    "contract_nudged": false,
+    "claim_nudged": 0,
+    "claim_rechecked": 0,
+    "install_gated": 0,
+    "task_mode": "analyze",
+    "task_mode_initial": "analyze",
+    "verified_by_agent": false,
+    "tested_by_agent": false,
+    "changed_files": [],
+    "modified_existing_tests": [],
+    "fix_plan_before_edit": false,
+    "citations": 0,
+    "unverified_citations": 0,
+    "unverified_citation_refs": [],
+    "bug_ditemukan": 0,
+    "ditemukan": [],
+    "paling_parah_disebut_pertama": false,
+    "models_served": [
+     "nvidia/nemotron-3-ultra-550b-a55b"
+    ]
+   },
+   "run": 1,
+   "run_dir": "/var/tmp/ajbot-eval/20261202-001518/s19_express_review-1",
+   "infra_error": "aj-bot keluar dengan kode 1 tanpa satu pun tool"
+  }
+ ]
+}
