@@ -72,6 +72,7 @@ from tools import get_default_registry
 from tools.mcp_tools import MCPManager
 from tools import image_tools, delegate_tools
 from tools.todo_tools import state as todo_state
+from core.plan_doc import state as plan_state
 from tools.file_state import tracker as file_tracker
 from tools.bug_hunt import state as bug_state
 
@@ -321,7 +322,7 @@ def render_tool_result(name: str, result: str) -> None:
         return
 
     if name == "todo_write":
-        console.print(Panel(todo_state.render(), title="📋 Task", border_style="cyan"))
+        console.print(Panel(escape(todo_state.render()), title="📋 Task", border_style="cyan"))
         return
 
     if name in ("edit_file", "write_file") and "\nDiff:\n" in text:
@@ -507,6 +508,13 @@ HELP_TEXT = r"""[bold cyan]AJ-Bot — Coding Agent CLI[/bold cyan]
   di-commit, dan disunting seperti file lain. Setelah disetujui lewat /auto atau /accept,
   rencananya diserahkan sebagai tugas dan riwayat perencanaan diringkas.
 
+  [bold]Rencana terstruktur[/bold]: tiap langkah ditulis sebagai [dim]### [ ] L1. Judul[/dim] dengan
+  kolom File, Ubah, Selesai bila, Verifikasi. Path diperiksa ke disk dan rencana yang
+  kurang lengkap diperbaiki sekali otomatis. Saat eksekusi, AJ-Bot mengerjakan satu
+  langkah demi satu dan mencentang [dim][x][/dim] di dokumennya.
+  [bold]/plan run <file.md>[/bold]  lanjutkan rencana (juga dari sesi lain); langkah [x] dilewati
+  [bold]/plan status[/bold]         progres rencana yang sedang dieksekusi
+
   [bold]Log aktivitas[/bold] dibuat otomatis di [dim]<workspace>/.ajbot/activity-log.md[/dim]
   setiap aj-bot dijalankan. Tiap giliran mencatat permintaan, tool, file yang diubah,
   dan kesalahan. Sesi berikutnya membaca ringkasannya supaya kesalahan yang sama tidak
@@ -624,6 +632,25 @@ def _balasan_assistant_terakhir(messages: list[dict]) -> str:
     return ""
 
 
+def _rencana_terakhir(messages: list[dict]) -> str:
+    """
+    Balasan assistant terakhir yang BERBENTUK rencana.
+
+    Di plan mode user juga bertanya biasa ("kenapa pilih opsi A?"). Sebelum revisi #9
+    jawaban pertanyaan itu menimpa dokumen rencana dan ikut diserahkan sebagai tugas.
+    Bila tidak ada balasan yang berbentuk rencana sama sekali, balasan terakhir dipakai
+    apa adanya (perilaku lama, rencana teks bebas).
+    """
+    from core.plan_doc import looks_like_plan
+
+    for msg in reversed(messages):
+        if msg.get("role") == "assistant":
+            teks = str(msg.get("content", "")).strip()
+            if teks and looks_like_plan(teks):
+                return teks
+    return _balasan_assistant_terakhir(messages)
+
+
 # Awalan teks yang ditulis provider/router sebagai "jawaban" saat request gagal total.
 _AWALAN_ERROR_PROVIDER = (
     "Error API:",
@@ -681,7 +708,7 @@ def render_plan_document(permintaan: list[str], rencana: str, *,
 
 
 def build_plan_handoff(messages: list[dict], label: str,
-                       dokumen: str = "") -> str | None:
+                       dokumen: str = "", plan=None) -> str | None:
     """
     Menyusun satu pesan serah-terima "rencana disetujui", atau None bila belum ada
     rencana untuk diserahkan.
@@ -697,9 +724,16 @@ def build_plan_handoff(messages: list[dict], label: str,
 
     Yang dipertahankan: permintaan asli user dan teks rencana terakhir — dua hal yang
     tidak bisa ditemukan ulang tanpa biaya. Sisanya dibuang.
+
+    `plan` (core.plan_doc.Plan) diisi bila dokumennya berformat langkah `L1..Ln`: yang
+    diserahkan lalu ringkasan terstruktur dari DOKUMEN di disk — termasuk suntingan user
+    sebelum menyetujui — bukan teks mentah yang dipotong 6000 karakter.
     """
+    if plan is not None and getattr(plan, "steps", None):
+        return _handoff_terstruktur(_permintaan_user(messages), label, dokumen, plan)
+
     permintaan = _permintaan_user(messages)
-    rencana = _balasan_assistant_terakhir(messages)
+    rencana = _rencana_terakhir(messages)
     if not rencana:
         return None
 
@@ -729,6 +763,43 @@ def build_plan_handoff(messages: list[dict], label: str,
             "",
             f"Rencana ini juga tersimpan di {dokumen} — jangan menulis ulang isinya ke "
             f"file lain, dan jangan menyunting dokumen itu kecuali saya meminta.",
+        ]
+    return "\n".join(bagian)
+
+
+def _handoff_terstruktur(permintaan: list[str], label: str, dokumen: str, plan) -> str:
+    from core.plan_doc import render_brief
+
+    selesai, total = plan.progress()
+    bagian = [f"=== RENCANA DISETUJUI — MODE SEKARANG: {label} ==="]
+    if permintaan:
+        bagian += ["", "Permintaan asli saya:"]
+        bagian += [f"  {i}. {r}" for i, r in enumerate(permintaan[:5], 1)]
+    bagian += ["", f"Rencana yang SUDAH SAYA SETUJUI ({total} langkah"
+               + (f", {selesai} sudah selesai sebelumnya" if selesai else "") + "):", "",
+               render_brief(plan), ""]
+    aktif = plan.next_step()
+    bagian += [
+        "Sekarang LAKSANAKAN rencana itu, satu langkah demi satu langkah"
+        + (f", mulai dari {aktif.id}" if aktif else "") + ":",
+        "  1. todo_write: tandai langkah itu in_progress. Pakai awalan ID-nya persis "
+        "('L1. ...') — statusnya disalin otomatis ke dokumen rencana.",
+        "  2. Baca file di kolom File, lalu ubah HANYA sesuai kolom Ubah.",
+        "  3. Jalankan perintah di kolom Verifikasi. Tandai completed hanya bila kondisi "
+        "'Selesai bila' terbukti; kalau gagal, perbaiki dulu — jangan lompat ke langkah lain.",
+        "  4. Setelah langkah terakhir, cek Kriteria selesai, lalu laporkan singkat per "
+        "langkah sebagai file:baris.",
+        "",
+        "Keputusan di rencana sudah disetujui. Kalau di tengah jalan ternyata ada langkah "
+        "yang salah atau mustahil, BERHENTI dan jelaskan ke saya — jangan mengganti "
+        "rencananya diam-diam. JANGAN menawarkan, menulis ulang, atau meringkas rencananya "
+        "lagi; langkah berikutnya adalah mengubah file, bukan menulis teks.",
+    ]
+    if dokumen:
+        bagian += [
+            "",
+            f"Dokumen lengkapnya ada di {dokumen} — jangan menulis ulang isinya ke file "
+            f"lain, dan jangan menyunting dokumen itu kecuali saya meminta.",
         ]
     return "\n".join(bagian)
 
@@ -1354,9 +1425,15 @@ def main():
         tidak mengubah apa pun". Selain itu model lokal sering gagal memanggil tool
         dengan benar — dokumen rencana tidak boleh bergantung pada itu.
         """
-        rencana = _balasan_assistant_terakhir(messages)
+        from core.plan_doc import looks_like_plan
+
+        rencana = _rencana_terakhir(messages)
         if not rencana:
             return ""
+        # Balasan percakapan biasa tidak boleh menimpa rencana yang sudah ada di disk.
+        if plan_doc["path"] and os.path.exists(plan_doc["path"]) \
+                and not looks_like_plan(rencana):
+            return plan_doc["path"]
         permintaan = _permintaan_user(messages)
         direktori = plan_dir(workspace_path)
 
@@ -1385,6 +1462,42 @@ def main():
             return ""
         return plan_doc["path"]
 
+    def rel(path: str) -> str:
+        if not path:
+            return ""
+        try:
+            return os.path.relpath(path, workspace_path)
+        except ValueError:
+            return path
+
+    def muat_rencana(path: str):
+        """
+        Menjadikan dokumen di `path` rencana yang sedang dieksekusi: langkahnya masuk
+        daftar tugas (dengan status dari kotak centang dokumen) dan papan status agent.
+        Mengembalikan Plan, atau None bila dokumennya tidak berformat langkah L1..Ln.
+        """
+        try:
+            rencana = plan_state.load(path)
+        except OSError as e:
+            console.print(f"[red]Gagal membaca rencana: {e}[/red]")
+            plan_state.clear()
+            return None
+        if not rencana.steps:
+            plan_state.clear()
+            return None
+        todo_state.items = plan_state.todo_items()
+        return rencana
+
+    def periksa_rencana(path: str) -> tuple[list[str], list[str]]:
+        """(kekurangan, pertanyaan untuk user) dari dokumen rencana di disk."""
+        from core.plan_doc import parse, validate
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                rencana = parse(f.read())
+        except OSError:
+            return [], []
+        return validate(rencana, workspace_path), rencana.questions()
+
     def set_mode(mode: Mode) -> None:
         """Berpindah mode di tengah sesi, dengan pemberitahuan yang tidak bisa dilewatkan."""
         keluar_dari_plan = sesi_mode.refuses_writes
@@ -1398,9 +1511,13 @@ def main():
         # Masuk plan mode = sesi rencana baru, jadi dokumennya juga baru.
         if sesi_mode.refuses_writes:
             plan_doc["path"] = ""
+            plan_state.clear()
 
         if keluar_dari_plan and not sesi_mode.refuses_writes:
-            serah = build_plan_handoff(messages, mode.label, plan_doc["path"])
+            # Dokumen di disk yang diserahkan, bukan teks di riwayat: user boleh
+            # menyunting rencananya sebelum menyetujui, dan suntingan itu harus menang.
+            rencana = muat_rencana(plan_doc["path"]) if plan_doc["path"] else None
+            serah = build_plan_handoff(messages, mode.label, rel(plan_doc["path"]), rencana)
             if serah:
                 sebelumnya = len(messages)
                 messages.clear()
@@ -1974,29 +2091,6 @@ def main():
                 "verify_fail", "test_disputed", "iterations", "tool_calls",
                 "prefill_s", "gen_s", "in_tokens", "out_tokens",
                 "data_changed", "data_gated", "contract_nudged", "claim_nudged", "claim_rechecked", "install_gated")})
-            if sesi_mode.refuses_writes:
-                berkas = simpan_dokumen_rencana()
-                if berkas:
-                    console.print(
-                        f"[cyan]📄 Rencana ditulis ke[/cyan] "
-                        f"[bold]{os.path.relpath(berkas, workspace_path)}[/bold]"
-                    )
-                # Inilah yang mengubah plan mode dari "mode yang melarang" menjadi
-                # gerbang persetujuan: rencana selesai, dan jalan keluarnya disebutkan
-                # di tempat user pasti melihatnya.
-                if interaktif:
-                    console.print(
-                        "[dim]Rencana selesai. Setujui dengan[/dim] [magenta]/auto[/magenta] "
-                        "[dim](laksanakan tanpa konfirmasi),[/dim] [blue]/accept[/blue] "
-                        "[dim](edit otomatis, shell berisiko tetap ditanya), atau[/dim] "
-                        "[green]/normal[/green] [dim](konfirmasi tiap perubahan file). "
-                        "Masih ingin merencanakan: lanjutkan mengetik saja.[/dim]"
-                    )
-                else:
-                    console.print(
-                        "[dim]Rencana selesai — tidak ada file yang diubah. Laksanakan "
-                        "dengan:[/dim] [magenta]aj-bot --mode auto \"...\"[/magenta]"
-                    )
             status = "selesai"
             return True
         except KeyboardInterrupt:
@@ -2009,9 +2103,92 @@ def main():
             return False
         finally:
             stop_status()
+            # Progres todo_write berawalan L<n> disalin ke kotak centang dokumen
+            # rencana — dokumen itu yang dibaca user, dan yang dimuat ulang /plan run.
+            if plan_state.active:
+                berubah = plan_state.sync_from_todos(todo_state.items)
+                if berubah:
+                    selesai, total = plan_state.plan.progress()
+                    console.print(
+                        f"[cyan]📋 Rencana {rel(plan_state.path)}: {selesai}/{total} langkah "
+                        f"selesai[/cyan] [dim](diperbarui: {', '.join(berubah)})[/dim]"
+                    )
             save_session(messages, workspace_path, model_name)
             ringkasan = _balasan_assistant_terakhir(messages) if status == "selesai" else ""
             turn_log.write(workspace_path, status, active_model(), ringkasan)
+
+    def jalankan_giliran(interaktif: bool = True) -> bool:
+        """
+        run_turn + pasca-proses plan mode: simpan dokumen, validasi formatnya, dan
+        SATU putaran perbaikan otomatis bila rencananya belum bisa dieksekusi.
+
+        Kenapa perbaikan otomatis, bukan sekadar peringatan: kekurangan yang dilaporkan
+        di sini (langkah tanpa Verifikasi, path yang tidak ada di disk) justru yang
+        membuat eksekusi meleset, dan modelnya masih memegang seluruh analisa di
+        context. Dibatasi satu kali supaya model lemah tidak berputar.
+        """
+        ok = run_turn(interaktif)
+        if not ok or not sesi_mode.refuses_writes:
+            return ok
+        berkas = simpan_dokumen_rencana()
+        if not berkas:
+            return ok
+        kurang, _ = periksa_rencana(berkas)
+        if kurang:
+            console.print(
+                f"[yellow]📋 Rencana belum bisa dieksekusi dengan tepat ({len(kurang)} "
+                f"kekurangan) — AJ-Bot memperbaikinya sekali:[/yellow]"
+            )
+            for k in kurang[:8]:
+                console.print(f"[dim]  • {escape(k)}[/dim]")
+            messages.append({"role": "user", "content": (
+                "[SISTEM] Rencana Anda belum memenuhi format yang bisa dieksekusi:\n"
+                + "\n".join(f"- {k}" for k in kurang[:12])
+                + "\n\nTulis ulang rencana LENGKAP (semua bagian, bukan hanya yang "
+                "diperbaiki) dengan kekurangan di atas sudah dibereskan. Baca file dulu "
+                "bila perlu memastikan path. Tetap jangan mengubah file apa pun."
+            )})
+            console.print("\n[bold magenta]AJ-Bot[/bold magenta]:")
+            ok = run_turn(interaktif)
+            if not ok:
+                return ok
+            berkas = simpan_dokumen_rencana() or berkas
+            kurang, _ = periksa_rencana(berkas)
+        console.print(
+            f"[cyan]📄 Rencana ditulis ke[/cyan] [bold]{rel(berkas)}[/bold]"
+        )
+        _, tanya = periksa_rencana(berkas)
+        if kurang:
+            console.print(
+                f"[yellow]⚠ Masih ada {len(kurang)} kekurangan format — rencana tetap bisa "
+                f"disetujui, tapi langkah yang kurang lengkap dieksekusi dengan tebakan:[/yellow]"
+            )
+            for k in kurang[:8]:
+                console.print(f"[dim]  • {escape(k)}[/dim]")
+        if tanya:
+            console.print("[bold yellow]❓ Rencana ini butuh keputusan Anda dulu:[/bold yellow]")
+            for t in tanya[:6]:
+                console.print(f"  • {escape(t)}")
+            console.print("[dim]Jawab dengan mengetik biasa — rencananya akan diperbarui.[/dim]")
+        # Inilah yang mengubah plan mode dari "mode yang melarang" menjadi gerbang
+        # persetujuan: rencana selesai, dan jalan keluarnya disebutkan di tempat user
+        # pasti melihatnya.
+        if interaktif:
+            console.print(
+                "[dim]Rencana selesai. Setujui dengan[/dim] [magenta]/auto[/magenta] "
+                "[dim](laksanakan tanpa konfirmasi),[/dim] [blue]/accept[/blue] "
+                "[dim](edit otomatis, shell berisiko tetap ditanya), atau[/dim] "
+                "[green]/normal[/green] [dim](konfirmasi tiap perubahan file). "
+                "Masih ingin merencanakan: lanjutkan mengetik saja. Lain kali bisa "
+                "dilanjutkan dengan[/dim] [cyan]/plan run " + escape(rel(berkas)) + "[/cyan]"
+            )
+        else:
+            console.print(
+                "[dim]Rencana selesai — tidak ada file yang diubah. Laksanakan "
+                "dengan:[/dim] [magenta]aj-bot --mode auto \"/plan run "
+                + escape(rel(berkas)) + "\"[/magenta]"
+            )
+        return ok
 
     def attach_images(paths: list[str], prompt: str) -> bool:
         """
@@ -2142,16 +2319,82 @@ def main():
         messages.append({"role": "user", "content": text})
         return True
 
+    def siapkan_eksekusi_rencana(arg: str) -> bool:
+        """
+        `/plan run <file.md>`: memuat rencana dari disk (bisa dari sesi lain) dan
+        menyerahkannya sebagai tugas. Langkah yang sudah dicentang [x] dilewati.
+        """
+        arg = arg.strip().strip("\"'").lstrip("@")
+        if not arg:
+            console.print("[dim]Penggunaan: /plan run <file-rencana.md>[/dim]")
+            return False
+        path = arg if os.path.isabs(arg) else os.path.join(workspace_path, arg)
+        if not os.path.isfile(path):
+            kandidat = os.path.join(plan_dir(workspace_path), arg)
+            path = kandidat if os.path.isfile(kandidat) else path
+        if not os.path.isfile(path):
+            console.print(f"[red]File rencana tidak ditemukan: {escape(arg)}[/red]")
+            return False
+        if sesi_mode.refuses_writes:
+            console.print(
+                "[yellow]Mode plan menolak penulisan — pindah dulu ke /auto, /accept, atau "
+                "/normal, lalu jalankan /plan run lagi.[/yellow]"
+            )
+            return False
+        rencana = muat_rencana(path)
+        if rencana is None:
+            console.print(
+                f"[red]{escape(rel(path))} tidak berisi langkah berformat "
+                f"`### [ ] L1. Judul` — tidak bisa dieksekusi per langkah.[/red] [dim]Susun "
+                f"ulang lewat /plan, atau lampirkan sebagai teks biasa: @{escape(rel(path))}[/dim]"
+            )
+            return False
+        kurang, tanya = periksa_rencana(path)
+        for k in kurang[:8]:
+            console.print(f"[yellow]  ⚠ {escape(k)}[/yellow]")
+        if tanya:
+            console.print(
+                f"[yellow]  ❓ Rencana masih punya {len(tanya)} pertanyaan terbuka — "
+                f"AJ-Bot akan berhenti bila langkahnya bergantung pada jawaban itu.[/yellow]"
+            )
+        selesai, total = rencana.progress()
+        if selesai == total:
+            console.print(f"[green]Semua {total} langkah di {escape(rel(path))} sudah selesai.[/green]")
+            return False
+        plan_doc["path"] = path
+        messages.append({"role": "user", "content": build_plan_handoff(
+            messages, sesi_mode.mode.label, rel(path), rencana)})
+        skill_state["sent"] = set()
+        console.print(
+            f"[cyan]📋 Melaksanakan {escape(rel(path))}[/cyan] [dim]({selesai}/{total} "
+            f"langkah sudah selesai; mulai dari {rencana.next_step().id})[/dim]"
+        )
+        return True
+
+    def tampilkan_status_rencana() -> None:
+        if not plan_state.active:
+            console.print("[dim]Tidak ada rencana yang sedang dieksekusi. "
+                          "Susun dengan /plan, atau lanjutkan dengan /plan run <file.md>.[/dim]")
+            return
+        from core.plan_doc import render_step
+        selesai, total = plan_state.plan.progress()
+        isi = "\n\n".join(render_step(s) for s in plan_state.plan.steps)
+        console.print(Panel(escape(isi), border_style="cyan",
+                            title=f"📋 {escape(rel(plan_state.path))} — {selesai}/{total} selesai"))
+
     # ------------------------------------------------------------ one-shot
     prompt_text = " ".join(args.prompt) if args.prompt else ""
     if prompt_text.strip():
         inject_repo_map()
-        if not queue_user_message(prompt_text):
+        if prompt_text.strip().lower().startswith("/plan run"):
+            if not siapkan_eksekusi_rencana(prompt_text.strip()[len("/plan run"):]):
+                sys.exit(1)
+        elif not queue_user_message(prompt_text):
             sys.exit(1)
         sebelum = len(messages)
         # Exit code bukan 0 bila giliran gagal: script/CI yang memanggil aj-bot
         # tidak bisa membaca layar, hanya kode keluarnya.
-        if not run_turn(interaktif=False) or gagal_karena_provider(messages[sebelum:]):
+        if not jalankan_giliran(interaktif=False) or gagal_karena_provider(messages[sebelum:]):
             sys.exit(1)
         return
 
@@ -2263,6 +2506,7 @@ def main():
         if low == "/clear":
             messages.clear()
             todo_state.reset()
+            plan_state.clear()
             file_tracker.reset()
             bug_state.reset()
             # Teks skill ikut terhapus bersama riwayat, jadi catatan "sudah terkirim"
@@ -2395,6 +2639,21 @@ def main():
                     )
             continue
 
+        # `/plan` polos = pindah mode (MODE_SHORTCUTS); dengan argumen = kelola rencana.
+        if low.startswith("/plan "):
+            sub = user_input.split(maxsplit=2)
+            aksi = sub[1].lower() if len(sub) > 1 else ""
+            if aksi in ("run", "jalankan", "lanjut"):
+                if siapkan_eksekusi_rencana(sub[2] if len(sub) > 2 else ""):
+                    console.print("\n[bold magenta]AJ-Bot[/bold magenta]:")
+                    jalankan_giliran()
+            elif aksi == "status":
+                tampilkan_status_rencana()
+            else:
+                console.print("[dim]Penggunaan: /plan (masuk mode plan) · /plan run <file.md> · "
+                              "/plan status[/dim]")
+            continue
+
         if low in MODE_SHORTCUTS:
             set_mode(MODES[MODE_SHORTCUTS[low]])
             continue
@@ -2441,7 +2700,7 @@ def main():
             continue
 
         if low == "/todo":
-            console.print(Panel(todo_state.render(), title="📋 Task", border_style="cyan"))
+            console.print(Panel(escape(todo_state.render()), title="📋 Task", border_style="cyan"))
             if todo_state.facts:
                 console.print(Panel(todo_state.render_facts(),
                                     title="📌 Fakta terkunci", border_style="green"))
@@ -2490,7 +2749,7 @@ def main():
             continue
 
         console.print("\n[bold magenta]AJ-Bot[/bold magenta]:")
-        run_turn()
+        jalankan_giliran()
 
 
 if __name__ == "__main__":

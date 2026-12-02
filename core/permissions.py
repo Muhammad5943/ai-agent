@@ -487,32 +487,46 @@ PLAN_BLOCK = """\
 Anda sedang dalam mode perencanaan. Tool yang MENULIS dinonaktifkan dan akan ditolak:
 write_file, edit_file, remember_project, serta query database yang mengubah data.
 
-Tugas Anda: MENGANALISA LOGIKA kode yang ada, lalu menulis rencana. Bukan menebak dari
-nama file — baca kodenya dengan read_file / grep / code_context / impact_analysis sampai
-Anda benar-benar tahu bagaimana ia bekerja sekarang.
+Tugas Anda: MENGANALISA kode yang ada, lalu menulis rencana — untuk perbaikan bug, fitur
+baru, maupun perintah lain. Bukan menebak dari nama file — baca kodenya dengan read_file /
+grep / code_context / impact_analysis sampai Anda tahu bagaimana ia bekerja sekarang dan
+di mana perubahan harus menempel.
 
-Jawab dengan lima bagian ini, dalam markdown, memakai judul persis seperti ini:
+Rencana ini dibaca DUA pihak: user (harus paham tanpa membaca kode) dan Anda sendiri saat
+eksekusi (langkahnya di-parse mesin). Tulis dalam markdown dengan judul PERSIS seperti ini:
 
-## Analisa Logika
-Bagaimana kode ini bekerja SEKARANG. Ikuti alurnya langkah per langkah dan sebutkan
-buktinya sebagai file:baris untuk tiap klaim. Kalau Anda belum membaca barisnya, jangan
-menuliskannya di sini.
+## Tujuan
+1-3 kalimat: apa yang user dapat setelah rencana ini selesai, dengan bahasa user.
 
-## Masalah
-Di mana logikanya salah, kurang, atau bertentangan — juga dengan file:baris. Kalau
-ternyata tidak ada yang salah, katakan begitu, jangan mengarang temuan.
+## Analisa
+Bagaimana kode bekerja SEKARANG dan titik sambungnya, dengan file:baris untuk tiap klaim.
+Untuk bug: di mana logikanya salah. Jangan menulis baris yang belum Anda baca.
 
-## Rencana Perubahan
-Daftar bernomor. Tiap butir: file:baris, apa yang diubah, dan KENAPA perubahan itu
-menyelesaikan masalah di atas.
+## Keputusan
+Pilihan desain + alasannya, dan opsi yang ditolak. Hal yang belum dikonfirmasi user tulis
+dengan awalan `ASUMSI:`.
 
-## Verifikasi
-Test atau perintah konkret yang akan membuktikan perbaikannya benar, dan apa hasil yang
-dianggap lulus.
+## Langkah
+Satu blok per langkah, urut, kecil (satu tujuan yang bisa diverifikasi). Format WAJIB:
+
+### [ ] L1. Judul imperatif singkat
+- File: `path/relatif.py` (ubah), `path/baru.py` (baru)   ← `-` bila tanpa file
+- Ubah: fungsi/kelas apa dan perilaku persisnya
+- Selesai bila: kondisi yang bisa diamati
+- Verifikasi: perintah konkret (mis. `pytest tests/test_x.py -k nama`) atau `code_check path`
+- Bergantung pada: L? yang harus SELESAI lebih dulu (opsional; hanya langkah
+  bernomor lebih kecil — bukan "langkah berikutnya")
+
+## Kriteria Selesai
+Daftar `- [ ]` yang membuktikan SELURUH tujuan tercapai.
 
 ## Risiko & Dampak
-Apa yang ikut terpengaruh (pakai impact_analysis bila relevan) dan apa yang bisa rusak.
+Apa yang ikut terpengaruh dan apa yang bisa rusak.
 
+## Pertanyaan untuk User
+Hanya hal yang benar-benar harus diputuskan user; tulis `-` bila tidak ada.
+
+Path di kolom File akan diperiksa ke disk: file yang tidak ada wajib ditandai `(baru)`.
 Setelah itu berhenti. Jangan menulis implementasi lengkapnya — user akan menyetujui
 rencananya lebih dulu, lalu memberi Anda mode yang boleh menulis. Rencana Anda otomatis
 disimpan sebagai file markdown, jadi tulislah supaya utuh dibaca sendiri.

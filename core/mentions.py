@@ -48,7 +48,7 @@ SLASH_COMMANDS = {
     "/paste": "Tempel gambar dari clipboard",
     "/img": "Kirim file gambar: /img <path>",
     "/mode": "Mode izin: /mode <nama> | next | save",
-    "/plan": "Mode plan",
+    "/plan": "Mode plan · /plan run <file.md> · /plan status",
     "/manual": "Mode manual",
     "/normal": "Mode normal",
     "/accept": "Mode auto accept",

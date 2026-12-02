@@ -643,9 +643,16 @@ class CodingAgent:
                 goal = " ".join(str(content).split())[:300]
                 break
 
+        from core.plan_doc import state as plan_state
+
         lines = ["## Status Kerja"]
         if goal:
             lines.append(f"Tujuan asli user: {goal}")
+
+        rencana = plan_state.board(workspace_path)
+        if rencana:
+            lines.append("")
+            lines.append(rencana)
 
         if todo_state.items:
             lines.append("")
@@ -1351,6 +1358,7 @@ class CodingAgent:
             "bugfix": bugfix,
             "tested": bool(guard.get("tested")),
             "design_gated": guard.get("design_gated", 0),
+            "plan_offscope": guard.get("plan_offscope", 0),
             "task_mode": guard.get("mode", "chat"),
             "task_mode_initial": guard.get("mode_initial", "chat"),
             # File data user yang berubah di giliran ini tanpa disebut user. Diambil dari
@@ -1485,6 +1493,17 @@ class CodingAgent:
             path = tool_args.get("relative_path") or ""
             if path:
                 guard.setdefault("mutated_paths", set()).add(path)
+                # Rencana terstruktur (revisi #9): file di luar rencana diberi catatan,
+                # sekali per file per giliran. Catatan, bukan penolakan — file test atau
+                # import pendukung sah ditambahkan, dan gerbang yang salah menolak lebih
+                # mahal daripada satu kalimat pengingat.
+                from core.plan_doc import state as plan_state
+                diberi = guard.setdefault("plan_noted", set())
+                note = "" if path in diberi else plan_state.scope_note(path)
+                if note and isinstance(result, str):
+                    diberi.add(path)
+                    guard["plan_offscope"] = guard.get("plan_offscope", 0) + 1
+                    result += note
             self._release_mutated(guard, path, signature)
             if isinstance(result, str) and "TIDAK BISA di-parse" in result:
                 guard["broken"] = {"path": path, "calls": 0}
