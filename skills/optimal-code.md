@@ -44,36 +44,36 @@ ada nilainya, dan kode pintar yang tidak bisa dibaca akan jadi bug orang berikut
 Urutannya penting — yang atas memberi perbaikan berkali-kali lipat, yang bawah hanya sepersen.
 
 1. **Pilih struktur data yang tepat.** Ini sumber percepatan terbesar dan paling murah:
-   - Cek keanggotaan berulang → `set`/`dict` (O(1)), bukan `list` (O(n)).
-   - Pencarian berdasarkan kunci → `dict`, bukan loop mencari.
-   - Antrean/operasi di kedua ujung → `collections.deque`, bukan `list.pop(0)`.
-   - N terkecil/terbesar → `heapq`, bukan mengurutkan seluruh data.
-   - Menghitung frekuensi/mengelompokkan → `Counter`, `defaultdict`.
+   - Cek keanggotaan berulang → set/map (O(1)), bukan list/array (O(n)): Python `set`/`dict`,
+     JS `Set`/`Map`, PHP kunci array/`isset`, Rust `HashSet`/`HashMap`, Java `HashSet`.
+   - Pencarian berdasarkan kunci → bangun map sekali, bukan loop mencari.
+   - Antrean di kedua ujung → `deque`/`VecDeque`/`ArrayDeque`, bukan hapus dari depan array.
+   - N terkecil/terbesar → heap (`heapq`, `BinaryHeap`, `PriorityQueue`), bukan sort penuh.
+   - Hitung frekuensi/kelompokkan → `Counter`/`defaultdict`, `Map` + reduce, `entry()` di Rust.
 2. **Hilangkan pekerjaan berulang, bukan mikro-optimasi.** Loop bersarang yang mencari di dalam
    list (O(n²)) → bangun indeks dict sekali, lalu lookup. Hasil perhitungan yang sama di dalam
    loop → hitung sekali di luar. Regex/objek mahal → compile/bangun sekali.
 3. **Kurangi I/O, jangan percepat CPU.** Panggilan jaringan/DB/disk dalam loop adalah biaya
    dominan: batch-kan, cache yang wajar, hindari N+1 query (satu query untuk semua id, bukan satu
    query per baris). Baca file sekali, bukan berulang di dalam loop.
-4. **Streaming untuk data besar.** Iterasi baris/chunk (generator) daripada memuat semuanya ke
-   memori. `for line in f:` bukan `f.readlines()`.
-5. **Baru setelah itu: ukur.** Jangan menebak bottleneck — `time.perf_counter()` di sekitar bagian
-   yang dicurigai, `timeit` untuk potongan kecil, `cProfile` untuk melihat gambaran penuh.
+4. **Streaming untuk data besar.** Iterasi baris/chunk daripada memuat semuanya ke memori:
+   `for line in f:` (Python), `BufRead::lines()` (Rust), `chunk()`/`lazy()` (Laravel), stream (Node).
+5. **Baru setelah itu: ukur.** Jangan menebak bottleneck — ukur waktu di sekitar bagian yang
+   dicurigai (`time.perf_counter()`/`cProfile`, `console.time`, `std::time::Instant`, query log).
    Optimasi tanpa pengukuran biasanya memperumit kode tanpa hasil.
 
 Jangan mengorbankan kejelasan untuk penghematan yang tidak terukur. Kalau sebuah optimasi membuat
 kode sulit dibaca, sertakan komentar singkat berisi alasan dan angka hasil pengukurannya.
 
-## Idiom Python yang dipakai di kode berkualitas
+## Idiom yang sering salah
 
-- Comprehension untuk transformasi sederhana; loop biasa bila logikanya bercabang.
-- `dict.get(k, default)`, `dict.setdefault`, unpacking, `enumerate`, `zip` — bukan indeks manual.
-- `pathlib.Path` atau `os.path` yang konsisten dengan proyek; jangan menyambung path dengan `+`.
-- `with` untuk apa pun yang harus ditutup; `contextlib.contextmanager` untuk pola setup/teardown.
-- `dataclass`/`NamedTuple` untuk kumpulan data, bukan dict dengan kunci yang tidak terdokumentasi.
-- Type hint pada API publik bila proyek memakainya.
-- `f-string` untuk format; jangan campur `%` dan `.format()` dalam satu file.
-- Default argument tidak boleh mutable (`def f(x=[])` adalah bug); pakai `None` lalu buat di dalam.
+Ikuti idiom bahasa proyek; konvensi lengkap per bahasa ada di skill `code-generation`.
+- Python: comprehension untuk transformasi sederhana; `with` untuk resource; `dataclass` bukan
+  dict tanpa dokumentasi; f-string; default argument mutable (`def f(x=[])`) adalah bug.
+- JS/TS: `===`; `await` tidak di dalam loop bila bisa `Promise.all`; jangan mutasi argumen/props.
+- PHP: strict comparison; query berparameter, bukan string disambung.
+- Rust: `?` bukan `unwrap()` di jalur yang bisa gagal; pinjam (`&str`) sebelum `clone()`.
+- Path: pakai API path bahasa (`pathlib`, `path.join`, `Path::join`), jangan sambung string.
 
 ## Sebelum menyatakan selesai
 

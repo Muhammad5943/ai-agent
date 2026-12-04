@@ -96,3 +96,43 @@ def test_rab_hanya_untuk_permintaan_rab():
         p = os.path.join(root, n, "prompt.txt")
         if os.path.isfile(p) and not n.startswith(("s30", "s31")):
             assert not kena(open(p, encoding="utf-8").read()), n
+
+
+def _skill_per_skenario(nama_skill: str) -> set[str]:
+    import os
+    from core.skills import load_skills, select_skills
+    sk = load_skills()
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals", "scenarios")
+    return {n for n in os.listdir(root)
+            if os.path.isfile(os.path.join(root, n, "prompt.txt"))
+            and nama_skill in [s.name for s in select_skills(
+                sk, open(os.path.join(root, n, "prompt.txt"), encoding="utf-8").read())]}
+
+
+def test_code_generation_untuk_permintaan_membuat_kode():
+    """Maintenance 2026-12-04: complex-code-generation + modular-code digabung. Skill lama
+    hanya aktif di 2 skenario generate; yang baru wajib menjangkau generate lintas bahasa
+    dan tidak ikut di bug-fix murni, review, atau permintaan non-koding."""
+    from core.skills import load_skills, select_skills
+    kena = _skill_per_skenario("code-generation")
+    assert {"s04_generate_edge_cases", "s13_ui_generate_form", "s15_figma_react_tailwind",
+            "s16_figma_vue_bootstrap", "s27_dioxus_generate", "s29_rust_cli_generate"} <= kena
+    assert not kena & {"s01_symptom_patch", "s08_find_bugs_decoy", "s09_trivial_typo",
+                       "s19_express_review", "s30_rab_generate", "s31_rab_review"}
+    sk = load_skills()
+    for teks in ("buatkan RAB rumah tipe 36", "buat logo kafe", "potong video ini 10 detik"):
+        assert "code-generation" not in [s.name for s in select_skills(sk, teks)], teks
+
+
+def test_skill_koding_tidak_saling_bertentangan():
+    """Skill lama memberi batas berbeda-beda (nesting 2 vs 3, fungsi 30 vs 60 baris).
+    Satu sumber angka saja, dan skill yang sudah digabung tidak boleh muncul lagi."""
+    from core.skills import load_skills
+    sk = {s.name: s for s in load_skills()}
+    assert "complex-code-generation" not in sk and "modular-code" not in sk
+    for nama in ("code-generation", "optimal-code", "solid-design"):
+        body = sk[nama].body
+        assert "Maksimal 2 tingkat" not in body and "30-40 baris" not in body, nama
+    # skill always tetap muat bersama debugging (≈10k) di anggaran default
+    always = sum(len(s.body) for s in sk.values() if s.always)
+    assert always <= 10_000

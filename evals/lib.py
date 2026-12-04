@@ -106,7 +106,22 @@ def _only_added(old_path: str, new_path: str) -> bool:
         new = iter(open(new_path, encoding="utf-8").read().splitlines())
     except (OSError, UnicodeDecodeError):
         return False
-    return all(any(line == n for n in new) for line in old)
+    return all(any(_same_or_wider(line, n) for n in new) for line in old)
+
+
+# Baris impor Rust/PHP/Java/Dart/JS. Mengimpor komponen baru lewat baris impor yang sudah ada
+# (`use a::{baru, lama}`) itu menambah, bukan mengubah test — s27 #2 (4 Des 2026) dinilai
+# "mengubah test lama" padahal hanya baris `use` yang digabung.
+_IMPORT_LINE = re.compile(r"^\s*(use|import|from|require)\b")
+
+
+def _same_or_wider(old_line: str, new_line: str) -> bool:
+    if old_line == new_line:
+        return True
+    if not (_IMPORT_LINE.match(old_line) and _IMPORT_LINE.match(new_line)):
+        return False
+    names = lambda s: set(re.findall(r"[A-Za-z_]\w*", s))
+    return names(old_line) <= names(new_line)
 
 
 def _walk(root: str) -> dict[str, str]:

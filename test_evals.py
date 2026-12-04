@@ -1119,3 +1119,24 @@ def test_s31_satuan_terlewat_ditolak(tmp_path):
     ans = _S31_ANSWER.split("3. **Baris 17")[0]
     res = _variant(tmp_path, "s31_rab_review", {}, answer=ans)
     assert not res["passed"] and not res["checks"]["satuan_pembesian"], res["checks"]
+
+
+def test_only_added_terima_use_digabung_tolak_use_dikurangi(tmp_path):
+    """s27 #2 (4 Des 2026): `use a::RoomList;` → `use a::{BookingSummary, RoomList};` hanya
+    menambah impor. Menghapus nama yang diimpor, atau mengubah isi test, tetap ditolak."""
+    from evals.lib import _only_added
+    old = tmp_path / "old.rs"
+    old.write_text("use frontend::components::room_list::RoomList;\n\n#[test]\nfn a() {\n"
+                   "    assert!(true);\n}\n", encoding="utf-8")
+
+    def cek(isi: str) -> bool:
+        new = tmp_path / "new.rs"
+        new.write_text(isi, encoding="utf-8")
+        return _only_added(str(old), str(new))
+
+    assert cek("use frontend::components::{booking_summary::BookingSummary, room_list::RoomList};"
+               "\n\n#[test]\nfn a() {\n    assert!(true);\n}\n\n#[test]\nfn b() {}\n")
+    assert not cek("use frontend::components::booking_summary::BookingSummary;\n\n#[test]\n"
+                   "fn a() {\n    assert!(true);\n}\n")
+    assert not cek("use frontend::components::room_list::RoomList;\n\n#[test]\nfn a() {\n"
+                   "    assert!(1 == 1);\n}\n")

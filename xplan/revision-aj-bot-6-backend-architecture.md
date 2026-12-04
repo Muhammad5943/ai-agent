@@ -14,7 +14,7 @@ atas apa yang sudah dimiliki AJ-Bot:
 - `tools/database_tools.py` + skill `database-analysis`: skema & isi DB asli, query
   destruktif diblokir.
 - Skill desain level kode: `design-patterns`, `solid-design`, `modular-code`,
-  `complex-code-generation`. Sub-agent `planner`.
+  `complex-code-generation` (dua yang terakhir digabung jadi `code-generation` pada 2026-12-04). Sub-agent `planner`.
 
 **Celah:**
 1. Tidak ada skill arsitektur level SISTEM: kontrak API & versioning, idempotency,
