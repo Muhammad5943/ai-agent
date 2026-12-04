@@ -37,8 +37,12 @@ def _rx(*patterns: str) -> re.Pattern:
 # permintaan RAB ("buatkan script excel untuk RAB").
 _RULES: tuple[tuple[str, re.Pattern], ...] = (
     ("rab", _rx(
-        r"\brab\b", r"\bahs\b", r"anggaran\s+biaya", r"rencana\s+anggaran",
-        r"analisa\s+harga\s+satuan", r"harga\s+satuan", r"\bboq\b", r"bill\s+of\s+quantit",
+        # "rab_gudang.xlsx": \b tidak memisahkan "rab" dari "_" (revisi #10). Tetap tidak
+        # cocok dengan "grab", "Arab", "rabu".
+        r"(?<![a-z])rab(?![a-z])", r"\bahsp?\b", r"anggaran\s+biaya", r"rencana\s+anggaran",
+        # "harga satuan" polos dulu menarik permintaan POS ("kolom harga satuan produk").
+        r"analisa\s+harga\s+satuan", r"harga\s+satuan\s+(pekerjaan|upah|bahan|dasar)", r"\bhspk\b",
+        r"\bboq\b", r"bill\s+of\s+quantit",
         r"cost\s+estimat", r"estimasi\s+biaya", r"\bvolume\s+(pekerjaan|beton|galian|bata|besi)",
         r"\bkurva\s*s\b", r"rekap(itulasi)?\s+biaya",
     )),

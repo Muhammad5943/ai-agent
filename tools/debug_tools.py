@@ -26,6 +26,7 @@ from tools.file_tools import resolve_path
 from tools.regression_check import changed_line_ranges, is_git_repo, regression_report, related_tests
 from tools.js_scope_check import JS_SCOPE_EXT, js_pattern_findings
 from tools.render_check import RENDER_EXT, render_report
+from tools.rab_check import RAB_EXT, rab_findings
 from tools.syntax_check import (
     CERTAIN_MARK,
     CHECKABLE_EXT,
@@ -972,7 +973,8 @@ class CodeCheckTool(BaseTool):
             "Untuk HTML/CSS (dan JS yang dimuat halaman) ia MERENDER halaman di Chrome headless "
             "pada lebar 375px & 1280px: elemen terpotong beserta css penyebabnya, luapan "
             "horizontal, error JS, file 404. Itu cara melihat tampilan; jangan memakai curl atau "
-            "memasang browser. "
+            "memasang browser. Untuk RAB/AHSP .xlsx: menghitung ulang rumus, membuktikan "
+            "jumlah = volume × harga dan rentang SUM subtotal/total. "
             "PAKAI INI setelah selesai mengedit dan sebelum menyatakan pekerjaan beres — jauh lebih "
             "cepat daripada menjalankan test, dan menangkap kerusakan yang paling memalukan."
         )
@@ -1043,7 +1045,7 @@ class CodeCheckTool(BaseTool):
 
         source_note = ""
         if not requested:
-            requested = _git_changed_files(workspace, CHECKABLE_EXT | RENDER_EXT)
+            requested = _git_changed_files(workspace, CHECKABLE_EXT | RENDER_EXT | RAB_EXT)
             source_note = "file yang berubah menurut git"
             if not requested and render_url:
                 source_note = f"render {render_url}"
@@ -1086,6 +1088,30 @@ class CodeCheckTool(BaseTool):
                 render_files.append(os.path.relpath(abs_path, workspace))
             if ext in RENDER_EXT:
                 continue                  # diperiksa lewat render di bawah
+            if ext in RAB_EXT:
+                # Revisi #10: RAB/AHSP di Excel — rumus dievaluasi, aritmetika & SUM dibuktikan.
+                checked += 1
+                display = os.path.relpath(abs_path, workspace)
+                rab_bugs, rab_notes, rab_info = rab_findings(abs_path)
+                if rab_bugs:
+                    problems += 1
+                    certain_total += sum(1 for b in rab_bugs if CERTAIN_MARK in b)
+                    parts.append(f"✗ {display} — RAB/Excel: ADA KESALAHAN HITUNG:")
+                    parts.extend(f"    {b}" for b in rab_bugs)
+                elif rab_notes:
+                    problems += 1
+                    parts.append(f"⚠ {display} — RAB/Excel: hitungan konsisten, ada catatan:")
+                else:
+                    parts.append(f"✓ {display} — RAB/Excel: hitungan konsisten")
+                if rab_notes:
+                    if rab_bugs:
+                        parts.append("  catatan lain:")
+                    parts.extend(f"    ⚠ {n}" for n in rab_notes)
+                if rab_info:
+                    parts.append("  nilai dihitung ulang dari rumus (kutip angka INI di jawaban):")
+                    parts.extend(f"    {i}" for i in rab_info)
+                parts.append("")
+                continue
             if ext not in CHECKABLE_EXT:
                 skipped.append(f"{rel} (tipe file tidak diperiksa)")
                 continue

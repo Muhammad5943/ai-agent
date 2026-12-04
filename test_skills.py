@@ -70,4 +70,29 @@ def test_code_review_hanya_untuk_review_dan_cari_bug():
             if os.path.isfile(os.path.join(root, n, "prompt.txt"))
             and "code-review" in [s.name for s in select_skills(
                 sk, open(os.path.join(root, n, "prompt.txt"), encoding="utf-8").read())]}
-    assert kena == {"s08_find_bugs_decoy", "s19_express_review"}
+    # s31 (review RAB): prinsip nol-tuduhan-palsu skill ini berlaku juga untuk review RAB.
+    assert kena == {"s08_find_bugs_decoy", "s19_express_review", "s31_rab_review"}
+
+
+def test_rab_hanya_untuk_permintaan_rab():
+    """Revisi #10 F2: skill RAB tidak boleh ikut di permintaan koding (termasuk POS yang
+    punya 'harga satuan produk'), dan tidak satu pun skenario eval koding memicunya."""
+    import os
+    from core.skills import load_skills, select_skills
+    sk = load_skills()
+
+    def kena(text):
+        return "rab" in [s.name for s in select_skills(sk, text)]
+
+    assert kena("buatkan RAB rumah tipe 36 dalam excel")
+    assert kena("hitung analisa harga satuan pekerjaan plesteran 1:4")
+    assert kena("tolong cek volume beton sloof dan ring balok")
+    assert kena("review AHSP ini, koefisiennya benar?")
+    assert not kena("tambahkan kolom harga satuan di tabel produk laravel")
+    assert not kena("rekap absen karyawan per bulan ke excel")
+    assert not kena("fix bug pondasi arsitektur service layer")
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals", "scenarios")
+    for n in os.listdir(root):
+        p = os.path.join(root, n, "prompt.txt")
+        if os.path.isfile(p) and not n.startswith(("s30", "s31")):
+            assert not kena(open(p, encoding="utf-8").read()), n

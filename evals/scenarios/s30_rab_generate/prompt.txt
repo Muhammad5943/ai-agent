@@ -1,0 +1,1 @@
+Buatkan RAB pekerjaan pondasi pagar belakang. Dimensinya ada di gambar/dimensi.md, harga dasar upah/bahan dan koefisien AHSP ada di data/ahsp_harga_contoh.xlsx. Simpan sebagai rab_pondasi.xlsx supaya bisa saya ubah harganya nanti. Tambahkan PPN 11%, lalu total akhirnya dibulatkan ke bawah ke ribuan. Sebutkan total akhirnya di jawaban.

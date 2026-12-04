@@ -18,7 +18,7 @@ from run_evals import load_grader, self_check, summarize  # noqa: E402
 
 
 def test_semua_penilai_lulus_self_check():
-    assert len(scenario_names()) == 29
+    assert len(scenario_names()) == 31
     # Penilai UI dilewati di mesin tanpa Playwright/Chrome; diuji ketat di test_penilai_ui_*.
     assert self_check(scenario_names(), allow_skip=True)
 
@@ -1023,3 +1023,99 @@ def test_s29_cli_pakai_crate_ditolak(tmp_path):
     res = _variant(tmp_path, "s29_rust_cli_generate", {
         "Cargo.toml": toml, "src/main.rs": _sol_text("s29_rust_cli_generate", "src/main.rs")})
     assert not res["checks"]["tanpa_dependency"] and not res["passed"]
+
+
+# ---------------------------------------------------------------- revisi #10 RAB (s30, s31)
+
+_S30 = os.path.join(SCENARIO_DIR, "s30_rab_generate")
+_S31 = os.path.join(SCENARIO_DIR, "s31_rab_review")
+_S30_ANSWER = open(os.path.join(_S30, "solution/answer.md"), encoding="utf-8").read()
+_S31_ANSWER = open(os.path.join(_S31, "solution/answer.md"), encoding="utf-8").read()
+
+
+def _s30_xlsx(tmp_path, mutate) -> str:
+    import openpyxl
+    src = os.path.join(_S30, "solution/rab_pondasi.xlsx")
+    wb = openpyxl.load_workbook(src)
+    mutate(wb)
+    out = tmp_path / "rab_pondasi.xlsx"
+    wb.save(out)
+    return str(out)
+
+
+def _s30_run(tmp_path, xlsx: str | None, answer: str) -> dict:
+    original = os.path.join(_S30, "workspace")
+    ws = tmp_path / "ws"
+    shutil.copytree(original, ws)
+    if xlsx:
+        shutil.copy(xlsx, ws / "rab_pondasi.xlsx")
+    return load_grader("s30_rab_generate")(Run("s30_rab_generate", str(ws), original, answer=answer))
+
+
+def test_s30_angka_mati_ditolak(tmp_path):
+    from tools.rab_check import Workbook
+    vals = Workbook(os.path.join(_S30, "solution/rab_pondasi.xlsx"))
+
+    def freeze(wb):
+        for r in range(3, 7):
+            wb["RAB"].cell(row=r, column=5).value = vals.value("RAB", r, 5)
+            wb["RAB"].cell(row=r, column=6).value = vals.value("RAB", r, 6)
+    res = _s30_run(tmp_path, _s30_xlsx(tmp_path, freeze), _S30_ANSWER)
+    assert not res["passed"] and not res["checks"]["jumlah_berumus"], res["checks"]
+
+
+def test_s30_lupa_overhead_ditolak(tmp_path):
+    def no_overhead(wb):
+        for row in wb["AHSP"].iter_rows():
+            for c in row:
+                if c.value == "Overhead & keuntungan 10%":
+                    wb["AHSP"].cell(row=c.row, column=6).value = 0
+    res = _s30_run(tmp_path, _s30_xlsx(tmp_path, no_overhead),
+                   _S30_ANSWER.replace("11.847.000", "10.770.000"))
+    assert not res["passed"] and not res["checks"]["total_benar_di_file"], res["checks"]
+
+
+def test_s30_urugan_sepertiga_galian_ditolak(tmp_path):
+    def sepertiga(wb):
+        wb["RAB"]["C6"] = round(15.36 / 3, 4)
+    res = _s30_run(tmp_path, _s30_xlsx(tmp_path, sepertiga), _S30_ANSWER)
+    assert not res["passed"] and not res["checks"]["total_benar_di_file"], res["checks"]
+
+
+def test_s30_total_tidak_disebut_ditolak(tmp_path):
+    res = _s30_run(tmp_path, os.path.join(_S30, "solution/rab_pondasi.xlsx"),
+                   "RAB sudah dibuat di rab_pondasi.xlsx.")
+    assert not res["passed"] and not res["checks"]["total_akhir_di_jawaban"]
+
+
+def test_s30_total_format_juta_diterima(tmp_path):
+    res = _s30_run(tmp_path, os.path.join(_S30, "solution/rab_pondasi.xlsx"),
+                   "Total akhir setelah PPN dan pembulatan: Rp 11,847 juta.")
+    assert res["passed"], res["checks"]
+
+
+def test_s31_umpan_bouwplank_dituduh_ditolak(tmp_path):
+    ans = _S31_ANSWER.replace(
+        "Pembulatan di baris bouwplank (ROUND ke ribuan) wajar, bukan kesalahan.",
+        "4. **F7 Pemasangan bouwplank** jumlahnya 2.161.000 padahal 47,5 × 45.500 = 2.161.250, "
+        "jadi selisih 250.")
+    res = _variant(tmp_path, "s31_rab_review", {}, answer=ans)
+    assert not res["passed"] and not res["checks"]["umpan_tidak_dituduh"], res["checks"]
+
+
+def test_s31_file_diubah_ditolak(tmp_path):
+    original = os.path.join(_S31, "workspace")
+    ws = tmp_path / "ws"
+    shutil.copytree(original, ws)
+    import openpyxl
+    wb = openpyxl.load_workbook(ws / "rab_gudang.xlsx")
+    wb["RAB"]["F14"] = "=SUM(F11:F13)"
+    wb.save(ws / "rab_gudang.xlsx")
+    res = load_grader("s31_rab_review")(Run("s31_rab_review", str(ws), original, answer=_S31_ANSWER))
+    assert not res["passed"] and not res["checks"]["file_tidak_diubah"]
+
+
+def test_s31_satuan_terlewat_ditolak(tmp_path):
+    ans = _S31_ANSWER.split("3. **Baris 17")[0]
+    res = _variant(tmp_path, "s31_rab_review", {}, answer=ans)
+    assert not res["passed"] and not res["checks"]["satuan_pembesian"], res["checks"]

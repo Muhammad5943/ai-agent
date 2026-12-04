@@ -29,6 +29,10 @@ from core.task_category import (  # noqa: E402
     ("hitung RAB rumah 2 lantai", "rab"),
     ("buatkan script excel untuk RAB gudang", "rab"),
     ("susun analisa harga satuan pekerjaan beton", "rab"),
+    ("tolong review rab_gudang.xlsx sebelum dikirim", "rab"),
+    ("cek koefisien AHSP plesteran", "rab"),
+    ("tambahkan kolom harga satuan di tabel produk laravel", "general"),  # bukan rab
+    ("jadwal rapat hari rabu", "general"),
     ("buatkan desain landing page untuk toko kue", "design"),
     ("tombol checkout terpotong di layar HP, perbaiki CSS-nya", "design"),
     ("buat logo sederhana untuk usaha laundry", "design"),
